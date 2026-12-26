@@ -1,89 +1,103 @@
 HTTP backends
 =============
 
-`recadero` runs on ``aiohttp``, ``httpx`` or ``httpx2``. The choice is made once, when the session is built: ``aiohttp`` is used when installed, then ``httpx``, then ``httpx2``. Force one with :class:`SessionConfig.http_backend <recadero.config.models.SessionConfig>` (``SESSION_HTTP_BACKEND``), or by passing a client of that library as :ref:`http_client <own-http-client>`.
+Recadero supports ``aiohttp``, ``httpx`` and ``httpx2``. The same queue,
+rate limits, retries, middleware and pipelines work with all three. Choose
+a backend based on the request options you need or the HTTP client your
+application already uses.
 
-Everything the framework does itself - queueing, priorities, retries, rate limiting, body limits, middlewares, pipelines, the shape of :class:`Response <recadero.types.session.Response>` - is identical on all of them. The differences below are the ones the client libraries impose. ``httpx2`` is a fork of ``httpx`` 0.28.1 and behaves as the ``httpx`` column describes; :ref:`httpx2 <httpx2-backend>` covers what it does differently.
+When several clients are installed, Recadero checks for ``aiohttp`` first,
+then ``httpx``, then ``httpx2``. To select a client, set
+``SESSION_HTTP_BACKEND``, configure ``SessionConfig.http_backend`` or
+:ref:`pass an existing client <own-http-client>`.
 
 Request fields
 --------------
 
+Unsupported options raise
+:class:`UnsupportedRequestOption <recadero.exceptions.UnsupportedRequestOption>`.
+
 .. list-table::
    :header-rows: 1
-   :widths: 22 39 39
+   :widths: 23 32 45
 
    * - :class:`Request <recadero.types.session.Request>` field
      - aiohttp
-     - httpx
+     - httpx and httpx2
    * - ``proxy``
-     - Applied per request; takes precedence over ``session.proxy``.
-     - :class:`UnsupportedRequestOption <recadero.exceptions.UnsupportedRequestOption>`; httpx resolves proxies per transport, so use ``session.proxy``.
+     - Overrides the session proxy.
+     - Set ``SessionConfig.proxy`` instead.
    * - ``proxy_auth``
-     - Applied per request.
-     - ``UnsupportedRequestOption``; embed the credentials in the ``session.proxy`` URL.
+     - Supports per-request credentials.
+     - Include credentials in the session proxy URL.
    * - ``proxy_headers``
-     - Applied per request.
-     - ``UnsupportedRequestOption``.
+     - Supports per-request headers.
+     - Unsupported.
    * - ``max_redirects``
-     - Applied per request.
-     - Not applied: the limit belongs to the client - ``10`` for the one `recadero` builds, whatever it was built with for a provided one. Any value other than the ``Request`` default raises ``UnsupportedRequestOption`` unless ``allow_redirects`` is ``False``.
-   * - ``timeout``
-     - Total budget for the request, the client's own; falls back to ``session.timeout``.
-     - Sent to the client, which applies it to each of connect, read, write and pool separately, and enforced by the framework as a total budget on top. Falls back to ``session.timeout``, and only ``None`` does: a value is sent as it is.
+     - Set a limit for each request.
+     - The client sets the limit. With redirects enabled, any value other
+       than the ``Request`` default of 10 raises an error.
    * - ``auth``
-     - Credentials are encoded with ``BasicAuth.encoding``, Latin-1 by default.
-     - Credentials are encoded as UTF-8; an ``encoding`` that means anything else raises ``UnsupportedRequestOption`` rather than being ignored. An unknown encoding name is rejected before any backend sees it, as :class:`InvalidRequestData <recadero.exceptions.InvalidRequestData>`, whether the request carried it from the start or a middleware set it.
-   * - ``allow_redirects``, ``params``, ``headers``, ``cookies``, ``data``, ``json_data``, ``files``
-     - Applied per request.
-     - Same.
+     - Uses ``BasicAuth.encoding``, which defaults to Latin-1.
+     - Uses UTF-8. Specifying another encoding raises an error.
+   * - ``timeout``
+     - Applies to the whole response.
+     - Applies to each phase and to the whole response.
+
+All three support ``allow_redirects``, ``params``, ``headers``, ``cookies``,
+``data``, ``json_data`` and ``files`` per request. An unknown credential
+encoding raises :class:`InvalidRequestData <recadero.exceptions.InvalidRequestData>`
+before dispatch, even if middleware set it.
 
 .. _timeout-budget:
 
-The effective timeout - ``Request.timeout``, or ``session.timeout`` without one - is a wall-clock budget for the whole response, enforced by the framework on every backend, because httpx times each phase and a body arriving chunk by chunk would otherwise never reach a limit.
+Timeouts
+--------
 
-- The read that crosses the deadline raises :class:`TransportTimeout <recadero.exceptions.TransportTimeout>`.
-- Time a callback spends between chunks counts against the budget, so a long download needs its own ``Request.timeout``.
-- A client passed as ``http_client`` gets its budget from ``Request.timeout`` alone. The exception is an ``aiohttp`` client, whose ``ClientTimeout.total`` is used when it is positive.
+``Request.timeout`` sets the total time in seconds for sending the request
+and reading the response, including the body. It must be finite and positive.
+Leaving it at ``None`` uses ``session.timeout`` (60 seconds by default) for
+clients created by Recadero. The httpx backends also apply separate timeouts
+to connection setup, reads, writes and waiting for a pooled connection.
 
-``Request.timeout`` must be a positive number of seconds. ``0``, a negative value, ``inf`` and ``NaN`` are rejected as :class:`InvalidRequestData <recadero.exceptions.InvalidRequestData>` before dispatch, rather than left for each client to interpret its own way.
+A read that crosses the deadline raises
+:class:`TransportTimeout <recadero.exceptions.TransportTimeout>`. When you
+stream a response, time spent processing earlier chunks counts toward the
+deadline. Allow enough time for both download and processing.
+
+For a client you supply, set ``Request.timeout`` to enforce a total deadline.
+If omitted, the client's own timeouts apply. Recadero also uses a positive
+``ClientTimeout.total`` from a supplied ``aiohttp`` session as a total deadline.
 
 Session settings
 ----------------
 
-.. list-table::
-   :header-rows: 1
-   :widths: 22 39 39
+When Recadero creates the client, ``SessionConfig.ssl`` accepts a boolean or
+an ``SSLContext``. Recadero passes it to the ``aiohttp`` connector or as
+``verify`` to the httpx client. All clients accept a single proxy URL.
+The httpx backends also accept a :ref:`per-scheme mapping <proxy-config>`,
+which raises an error on ``aiohttp``.
 
-   * - :class:`SessionConfig <recadero.config.models.SessionConfig>` field
-     - aiohttp
-     - httpx
-   * - ``proxy``
-     - A single URL for every request.
-     - A single URL, or a per-scheme mapping mounted on separate transports.
-   * - ``ssl``
-     - A ``bool`` or an ``SSLContext`` on the connector.
-     - The same value as httpx's ``verify``.
-   * - ``timeout``
-     - Total budget for the request.
-     - The same number for each of connect, read, write and pool, plus the framework's total budget, which is what makes it one.
-   * - ``max_response_body_size``, ``max_error_body_size``, ``retry``, ``rate_limit``
-     - Enforced by the framework, not the client.
-     - Same.
+Recadero sets the default redirect limit to 10 on the httpx clients it
+creates. An existing client keeps its own limit, proxy, TLS settings and
+connection pool.
 
 .. _transport-errors:
 
 Transport errors
 ----------------
 
-A failure to get a response is raised as a class of one hierarchy, whichever backend produced it. The client's own exception is kept as ``__cause__``, so nothing is lost by catching the neutral one.
+Recadero translates client exceptions into a common set of exceptions so
+that the same :ref:`retry policy <retry-config>` works across backends.
+You can inspect the original client exception through ``__cause__``.
 
 .. list-table::
    :header-rows: 1
    :widths: 26 37 37
 
-   * - `recadero`
+   * - Recadero
      - aiohttp
-     - httpx
+     - httpx and httpx2
    * - :class:`TransportTimeout <recadero.exceptions.TransportTimeout>`
      - ``TimeoutError``, ``ServerTimeoutError``, ``ConnectionTimeoutError``, ``SocketTimeoutError``.
      - ``TimeoutException`` and its connect/read/write/pool subclasses.
@@ -106,32 +120,43 @@ A failure to get a response is raised as a class of one hierarchy, whichever bac
      - ``InvalidURL``, ``NonHttpUrlClientError``.
      - ``InvalidURL``, ``UnsupportedProtocol``.
 
-``TransportTimeout`` is also a builtin ``TimeoutError``, the class ``asyncio`` and ``aiohttp`` raise, so code and retry policies written against it keep working. ``DNSError`` and ``ProxyError`` are ``ConnectionFailed``; ``TLSError`` is not, because the same handshake fails the same way on the next attempt - which is what :ref:`the default retry set <retry-config>` is built on. ``TooManyRedirects`` and ``InvalidURL`` are :class:`ClientException <recadero.exceptions.ClientException>` but not ``TransportError``: a response did arrive, or none was ever attempted.
+``TransportTimeout`` also inherits from ``TimeoutError``. ``DNSError`` and
+``ProxyError`` inherit from ``ConnectionFailed``. The default policy retries
+these failures. It excludes ``TLSError`` because a certificate or protocol
+mismatch usually persists across attempts. ``TooManyRedirects`` and
+``InvalidURL`` inherit from ``ClientException`` outside the ``TransportError``
+hierarchy.
 
-Body reads are covered too: a connection dropped mid-body raises the same classes, from the request itself or, with :ref:`buffer_body <body-buffering>` off, inside :meth:`iter_bytes() <recadero.types.session.Response.iter_bytes>` and :meth:`read() <recadero.types.session.Response.read>`.
+The same translation applies when a connection drops during a body read.
+With :ref:`buffering disabled <body-buffering>`, the exception can arise
+inside the callback. A malformed ``Content-Encoding`` is one case where
+clients differ. The httpx backends can raise their own ``DecodingError``.
+The aiohttp client raises ``ClientPayloadError``, which Recadero translates
+to ``ConnectionFailed``.
 
-One case stays the client's own, because the backends do not agree on what it is: a body the client could not decode. httpx raises ``DecodingError``, while aiohttp reports a broken ``Content-Encoding`` as the same ``ClientPayloadError`` it uses for a truncated body, which arrives as ``ConnectionFailed``.
+Responses and query parameters
+------------------------------
 
-Behavior
---------
-
-- **Redirects.** The httpx client is pinned to the ``Request.max_redirects`` default so every backend follows the same number of them; httpx would otherwise use its own default of 20.
-- **Response bodies.** All of them stream when :ref:`buffer_body <body-buffering>` is off: aiohttp through ``content.iter_chunked``, httpx through a ``stream=True`` send closed with the request context. :meth:`iter_bytes() <recadero.types.session.Response.iter_bytes>` and :meth:`read() <recadero.types.session.Response.read>` behave the same everywhere.
-- **Cookies.** ``Response.cookies`` is a ``SimpleCookie`` on every backend; httpx's own cookie jar is converted.
-- **Response headers.** ``Response.headers`` is a ``multidict.CIMultiDictProxy`` on every backend: ``headers[name]`` is the first value of a repeated header, ``headers.getall(name)`` all of them. httpx's own ``Headers``, which joins repeated values on lookup, is converted. Names keep the case the client parsed them with - httpx lowercases them - and lookups ignore it.
-- **URLs.** ``params`` extend the query the URL already carries on every backend, so ``?tag=old`` with ``params={"tag": "new"}`` is sent as ``?tag=old&tag=new``. On httpx they are merged into the URL before the request is built.
-
-An injected client keeps its own timeout, SSL, proxy and redirect settings, so the second table no longer describes it, and neither does the redirect limit above. The per-request fields are applied to it as they are to any client, ``Request.timeout`` included.
+- ``Response.cookies`` is a ``SimpleCookie`` on all backends.
+- ``Response.headers`` is a case-insensitive ``multidict.CIMultiDictProxy``.
+  Use ``headers[name]`` for the first value and ``headers.getall(name)``
+  for all values. The original casing depends on the client.
+- ``params`` extends the existing query. A URL ending in ``?tag=old``
+  with ``params={"tag": "new"}`` produces ``?tag=old&tag=new``.
+- ``read()`` and ``iter_bytes()`` follow the same :ref:`buffering and
+  streaming rules <response-body>` on every backend.
 
 .. _httpx2-backend:
 
 httpx2
 ------
 
-`httpx2 <https://github.com/pydantic/httpx2>`_ is a fork of ``httpx`` 0.28.1, maintained by Pydantic, on its own ``httpcore2``. It supports the httpx APIs `recadero` uses, so both tables above apply to it as written, including every ``UnsupportedRequestOption``: proxies are still resolved per transport there, and the redirect limit still belongs to the client.
+`httpx2 <https://github.com/pydantic/httpx2>`_ is a separate package.
+You can install it alongside ``httpx``. Each defines its own client and
+exception classes. Passing an ``httpx2.AsyncClient`` selects the ``httpx2``
+backend and conflicts with ``http_backend="httpx"``.
 
-What differs from ``httpx`` itself:
-
-- **Trust store.** ``ssl=True`` verifies against the certificates of the operating system through ``truststore``, where ``httpx`` uses the ones bundled in ``certifi``.
-- **Separate package.** ``httpx`` and ``httpx2`` can be installed side by side, and their clients, sentinels and exception classes are unrelated. ``httpx2.AsyncClient`` selects the ``httpx2`` backend, and ``http_backend="httpx"`` with such a client is rejected rather than silently honored. Code that catches client exceptions must catch the ones of the package in use - or the :ref:`transport errors <transport-errors>` above, which are the same on both.
-- **HTTP/2.** Available with the ``http2`` extra of the package, which ``aiohttp`` has no equivalent of. `recadero` builds its client with the default of HTTP/1.1; pass your own ``httpx2.AsyncClient(http2=True)`` as ``http_client`` to use it.
+By default, ``httpx2`` uses the operating system's certificate store through
+``truststore``, while ``httpx`` uses ``certifi``. Recadero creates HTTP/1.1
+clients by default. To use HTTP/2 with ``httpx2``, install its ``http2``
+extra and pass ``httpx2.AsyncClient(http2=True)`` as ``http_client``.

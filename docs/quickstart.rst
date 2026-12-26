@@ -1,190 +1,129 @@
 Quickstart
 ==========
 
-A first collector: fetch repository stats from GitHub's REST API, aggregate them in a pipeline, run it from the CLI.
-
-Install ``recadero`` with an HTTP backend first - see :doc:`installation`.
-
-Create your first app
----------------------
-
-Save this as ``app.py``:
+This app fetches the star counts of three public GitHub repositories and
+prints their total. Follow :doc:`installation` first, then save the code as
+``app.py``.
 
 .. code-block:: python
 
-   import logging
-   from recadero import Recadero, Request, Response, ScheduleRequest, Pipeline
    from dataclasses import dataclass
 
-   logger = logging.getLogger("github_repos")
+   from recadero import Pipeline, Recadero, Request, Response, ScheduleRequest
+
    app = Recadero()
+   repos = ("python/cpython", "django/django", "pallets/flask")
 
 
-   @dataclass(slots=True)
+   @dataclass
    class RepoStats:
        name: str
        stars: int
-       language: str
 
 
-   # registers the pipeline that handles RepoStats items
-   @app.pipeline(RepoStats)
-   class StatsPipeline:
-       def __init__(self):
-           self.total_stars = 0
-
-       async def put_item(self, item: RepoStats) -> RepoStats:
-           # runs once per extracted item: store it, queue it, validate it, or aggregate as here
-           self.total_stars += item.stars
-           logger.info("✓ %s: ⭐ %s (%s)", item.name, item.stars, item.language)
-           return item
-
-       async def close(self):
-           # runs once when the app stops: flush buffers, close connections, report totals
-           logger.info("Total stars collected: %s", self.total_stars)
-
-
-   # registers an entrypoint; schedule_request is injected by parameter name
    @app.entrypoint
-   async def get_repos(schedule_request: ScheduleRequest):
-       repos = (
-           "django/django",
-           "fastapi/fastapi",
-           "pallets/flask",
-           "encode/httpx",
-           "aio-libs/aiohttp",
-       )
-
-       for repo in repos:
+   async def fetch_repos(schedule_request: ScheduleRequest):
+       for name in repos:
            await schedule_request(
-               Request(
-                   url=f"https://api.github.com/repos/{repo}",
-                   callback=parse_repo,  # runs on a response with a status below 400
-                   errback=on_failure,  # runs on anything else: 4xx/5xx, timeouts, connection failures
-                   cb_kwargs={"repo": repo},  # extra arguments for both of them
-                   headers={"Accept": "application/vnd.github+json"},  # required by the GitHub API
-               )
+               Request(f"https://api.github.com/repos/{name}", callback=parse_repo)
            )
 
 
    async def parse_repo(response: Response, pipeline: Pipeline):
-       data = await response.json()
-       await pipeline(
-           RepoStats(
-               name=data["full_name"],
-               stars=data["stargazers_count"],
-               language=data.get("language", "Unknown"),
-           )
-       )
+       repo = await response.json()
+       await pipeline(RepoStats(repo["full_name"], repo["stargazers_count"]))
 
 
-   async def on_failure(exc: Exception, repo: str):
-       logger.error("%s: cannot parse response: %s", repo, exc)
+   @app.pipeline(RepoStats)
+   class StarCount:
+       def __init__(self):
+           self.count = 0
+           self.total = 0
 
-Run it
-------
+       async def put_item(self, item: RepoStats) -> RepoStats:
+           self.count += 1
+           self.total += item.stars
+           print(item.name, item.stars)
+           return item
 
-Execute your app from the command line:
+       async def close(self):
+           print(f"{self.count}/{len(repos)} repositories, {self.total} stars")
 
-.. code-block:: bash
+Run the batch
+-------------
 
-   recadero app --concurrent-requests=4
-
-``--concurrent-requests`` caps how many requests are in flight at once; the default is 64.
-
-What happens when it runs
--------------------------
-
-1. The ``recadero`` command imports ``app.py`` and takes the ``app`` attribute from it.
-2. ``get_repos()`` runs and queues 5 requests. ``schedule_request()`` returns as soon as a request is accepted - it does not wait for the response.
-3. The framework dispatches them, up to ``--concurrent-requests`` at a time, so responses arrive in no particular order.
-4. ``parse_repo()`` runs for each response, ``on_failure()`` for each failure that retries did not recover from.
-5. ``StatsPipeline.put_item()`` runs for every ``RepoStats`` handed to ``pipeline()``. Callbacks run concurrently, so their calls into the pipeline can overlap - what runs in order is the chain within one call.
-6. Once every request has finished, ``StatsPipeline.close()`` runs and the process exits.
-
-Common adjustments
-------------------
-
-**Change the API**
-   Replace GitHub API with your target API:
-
-   .. code-block:: python
-
-      await schedule_request(
-          Request(
-              url="https://api.example.com/products",
-              callback=parse_product,
-              headers={"Authorization": "Bearer YOUR_TOKEN"},
-          )
-      )
-
-**Add query parameters**
-   Use the ``params`` argument:
-
-   .. code-block:: python
-
-      Request(
-          url="https://api.example.com/search",
-          params={"q": "python", "limit": 100},
-          callback=parse_results,
-      )
-
-**Save to database**
-   In ``put_item()``, use your ORM or database client:
-
-   .. code-block:: python
-
-      async def put_item(self, item: RepoStats) -> RepoStats:
-          await self.db.execute(
-              "INSERT INTO repos (name, stars, language) VALUES (?, ?, ?)",
-              (item.name, item.stars, item.language)
-          )
-          return item
-
-**Handle pagination**
-   Send follow-up requests from callbacks:
-
-   .. code-block:: python
-
-      async def parse_page(response: Response, schedule_request: ScheduleRequest, page: int):
-          data = await response.json()
-          # Process items...
-
-          if data.get("next_page"):
-              await schedule_request(
-                  Request(
-                      url=data["next_page"],
-                      callback=parse_page,
-                      cb_kwargs={"page": page + 1},
-                  )
-              )
-
-Production configuration
-------------------------
-
-For production use, configure retries, rate limiting, and concurrency via environment variables:
+From the directory containing ``app.py``, run the following command.
 
 .. code-block:: bash
 
-   # Retries are on by default; tune or turn them off
-   export SESSION_RETRY_ATTEMPTS=3
+   recadero app --concurrent-requests 2
 
-   # Pace each host separately
-   export SESSION_RATE_LIMIT_PER_GROUP=true
-   export SESSION_RATE_LIMIT_INTERVAL=1.0
+The CLI imports ``app.py`` and starts the ``app`` instance. You should see
+one line per repository, then a summary starting with ``3/3 repositories``.
+The counts can change, and the lines may appear in any order. The CLI also
+writes log messages to stderr. Pass ``--no-log`` to turn them off.
 
-   # Set concurrency
-   export SCHEDULER_CONCURRENT_REQUESTS=10
+How the total is calculated
+---------------------------
 
-   recadero app
+- Recadero calls ``fetch_repos`` and supplies ``schedule_request``
+  :doc:`by parameter name <concepts/wiring>`. Each call queues a request and
+  returns as soon as the queue accepts it. The CLI flag allows two requests
+  to run at once.
+- For each successful response, ``parse_repo`` reads the JSON and passes
+  a ``RepoStats`` instance to ``pipeline``.
+- ``@app.pipeline(RepoStats)`` registers one ``StarCount`` instance for
+  the whole run. Its ``put_item`` method updates the totals and returns
+  the item so another pipeline can process it.
+- Recadero calls ``close`` once during shutdown. Even a partial run can
+  print a summary, so check the repository count and the exit code.
 
-See :doc:`cli` for all available configuration options.
+What happens if a request fails?
+--------------------------------
+
+Try adding a nonexistent repository to ``repos``. A ``404`` skips
+``parse_repo`` and the other requests continue. If the original three succeed,
+the summary covers three of four repositories and the command exits with code ``1``.
+
+Recadero retries transient failures such as timeouts and ``503`` responses
+up to three times by default. A ``404`` is outside the default retry list.
+You can :doc:`add an errback <concepts/callbacks>` if a missing repository
+is an expected outcome.
+
+Run from Python
+---------------
+
+Save this second file as ``report.py`` next to ``app.py`` and run
+``python report.py``. The script checks how many records
+reached the pipeline, so it can also flag failures handled by an errback.
+
+.. code-block:: python
+
+   import asyncio
+
+   from recadero import run
+
+   from app import app, repos
+
+
+   async def main():
+       result = await run(app)
+       if result.items_processed != len(repos):
+           print(f"Received {result.items_processed} of {len(repos)} records")
+       return 0 if result.ok and result.items_processed == len(repos) else 1
+
+
+   if __name__ == "__main__":
+       raise SystemExit(asyncio.run(main()))
+
+This check works because each repository should produce exactly one record.
+For other workloads, see :ref:`run results <unhandled-errors>`.
 
 Next steps
 ----------
 
-- **Learn about pipelines**: See :doc:`concepts/pipelines` for advanced item processing, error handling, and multiple pipelines.
-- **Add middlewares**: See :doc:`concepts/middlewares` for request/response transformation, auth, logging, and circuit breaking.
-- **Manage resources**: See :doc:`concepts/lifespan` for setting up database connections, external services, and cleanup.
-- **Dependency injection**: See :doc:`concepts/wiring` to inject custom dependencies into callbacks and pipelines.
-- **Configuration**: See :doc:`concepts/config` for programmatic configuration and advanced settings.
+- :ref:`Limit the request rate <rate-limit-config>` to match an API's quota.
+- :ref:`Request the next page <pagination>` from a callback.
+- :doc:`Write a catalog to PostgreSQL in batches <catalog>`.
+- :doc:`Save records in a pipeline <concepts/pipelines>` or
+  :doc:`manage shared resources <concepts/lifespan>`.

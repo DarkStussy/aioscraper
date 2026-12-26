@@ -1,5 +1,17 @@
-API
-===
+API reference
+=============
+
+Import the application, request and response types, and runner directly
+from ``recadero``. The reference below shows the modules where each name
+is defined.
+
+.. code-block:: python
+
+   from recadero import File, Pipeline, Recadero, Request, Response, RunResult, ScheduleRequest, run
+   from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+   from recadero.types import GroupPolicy, ItemHandler, RequestHandler
+
+See :doc:`compatibility` for the versioning policy.
 
 Core
 ----
@@ -38,6 +50,8 @@ Configuration
 Session
 -------
 
+.. autoclass:: recadero.types.session.Request
+.. autoclass:: recadero.types.session.Response
 .. autoclass:: recadero.core.session.base.BaseRequestContextManager
    :special-members: __aenter__, __aexit__
 .. autoclass:: recadero.core.session.base.BaseSession
@@ -48,8 +62,6 @@ Session
 .. autodata:: recadero.core.session.factory.SessionMaker
 .. autodata:: recadero.core.session.factory.SessionMakerFactory
 .. autodata:: recadero.core.session.factory.HttpClient
-.. autoclass:: recadero.types.session.Request
-.. autoclass:: recadero.types.session.Response
 .. autoclass:: recadero.types.session.BasicAuth
 .. autoclass:: recadero.types.session.File
 .. autoclass:: recadero.types.app.GroupPolicy
@@ -87,8 +99,8 @@ Middleware
    :special-members: __call__
 .. autodata:: recadero.types.middleware.RequestMiddlewareFactory
 
-Holders
--------
+Middleware and pipeline registration
+------------------------------------
 
 .. autoclass:: recadero.holders.middleware.MiddlewareHolder
    :members:

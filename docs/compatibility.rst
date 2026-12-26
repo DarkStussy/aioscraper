@@ -1,12 +1,38 @@
 Compatibility policy
 ====================
 
-Public API is exactly three things: the names listed in :doc:`api`, the ``SESSION_*``/``SCHEDULER_*``/``EXECUTION_*``/``PIPELINE_*`` environment variables, and the CLI flags and exit codes in :doc:`cli`. Everything else may change in any release, whether or not it is importable - a name absent from :doc:`api` is internal even when nothing marks it as such.
+The public API covers three areas.
 
-The project is pre-1.0, so a ``0.x`` release may change or remove public API without a deprecation period. Every such change is listed in the changelog under **BREAKING**, with what replaces it.
+- The names listed in the :doc:`api` reference.
+- The documented ``SESSION_*``, ``SCHEDULER_*``, ``EXECUTION_*`` and
+  ``PIPELINE_*`` environment variables.
+- The flags and exit codes in the :doc:`cli` reference.
 
-From 1.0 the versioning is `SemVer <https://semver.org/>`_, and a public API scheduled for removal is deprecated first: it keeps working and emits a ``DeprecationWarning`` naming its replacement for at least two minor releases, and is removed no earlier than the next major.
+Other importable names are internal and may change in any release.
 
-What every backend guarantees alike: the queueing, retries, rate limiting, body limits, middlewares and pipelines around a request, the shape of :class:`Response <recadero.types.session.Response>`, and the :ref:`transport error classes <transport-errors>` a failure arrives as. The differences the client libraries impose - per-request proxies, the redirect limit, credential encoding, an undecodable body - are listed in :doc:`backends`.
+Versioning
+----------
 
-Supported Python versions are the ones in ``project.requires-python``; one is dropped no earlier than its `end of life <https://devguide.python.org/versions/>`_. The ``aiohttp``, ``httpx`` and ``httpx2`` floors in the extras may be raised in a minor release, including to clear a vulnerability in the client.
+Before 1.0, releases can change or remove public APIs without a deprecation
+period. The :doc:`changelog` marks these changes as **BREAKING** and
+explains how to migrate.
+
+Starting with 1.0, Recadero follows
+`Semantic Versioning <https://semver.org/>`_. A deprecated API will
+continue to work for at least two minor releases and emit a
+``DeprecationWarning`` naming its replacement. Removal can happen only
+in a subsequent major release.
+
+Python and HTTP clients
+-----------------------
+
+``project.requires-python`` in ``pyproject.toml`` defines the supported
+Python versions. Recadero supports each version at least until its
+`end of life <https://devguide.python.org/versions/>`_. Minor releases
+may raise the minimum supported versions of HTTP clients.
+
+All backends share the same scheduling, retry, rate limiting, body size,
+middleware and pipeline behavior. They expose the same
+:class:`Response <recadero.types.session.Response>` interface and
+:ref:`transport errors <transport-errors>`. See :doc:`backends` for
+differences in proxy support, redirects, authentication and decoding.

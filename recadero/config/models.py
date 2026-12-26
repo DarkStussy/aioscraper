@@ -259,8 +259,8 @@ class ExecutionConfig:
     Args:
         timeout (float | None): Budget for the whole run, in seconds; ``None`` gives it no
             deadline. Once it expires the run is cut short and ``RunResult.timed_out`` is set.
-        shutdown_timeout (float): How long in-flight work gets to finish after SIGINT/SIGTERM or
-            an expired ``timeout``, before it is canceled.
+        shutdown_timeout (float): How long in-flight work gets to finish after SIGINT/SIGTERM or a
+            ``shutdown()`` call, before it is canceled. An expired ``timeout`` cancels it at once.
         shutdown_check_interval (float): How long the queue listener may block before rechecking
             whether the run is over. Bounds how late a shutdown is noticed.
         on_error (ErrorPolicy): Whether unhandled errors make the CLI exit non-zero.

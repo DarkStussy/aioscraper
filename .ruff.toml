@@ -1,7 +1,7 @@
 line-length = 120
 target-version = "py311"
 
-include = ["recadero/**.py", "examples/**.py", "tests/**.py"]
+include = ["recadero/**.py", "examples/**.py", "benchmarks/**.py", "tests/**.py"]
 
 force-exclude = true
 exclude = [
@@ -72,6 +72,7 @@ extend-immutable-calls = ["recadero.config.model_validator.field"]
 [lint.per-file-ignores]
 "tests/**" = ["A002", "C901", "INP001", "PLR0915", "PLR2004", "S101", "TID252"]
 "examples/**" = ["INP001", "T201"]
+"benchmarks/**" = ["INP001", "T201"]
 
 [format]
 quote-style = "double"

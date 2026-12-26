@@ -1,134 +1,72 @@
-Benchmarks
-==========
+Local benchmarks
+================
 
-Local JSON server comparisons against ``scrapy`` (10,000 requests per run).
-The scripts used for these tests are available in
-`this Gist <https://gist.github.com/DarkStussy/dc5d3c2b4029428e990ad44190f4cdbc>`_;
-results below are frozen from those runs. Both frameworks ran with ``uvloop``
-instead of the default event loop.
+Run the `benchmark suite <https://github.com/darkstussy/recadero/blob/main/benchmarks/run.py>`_
+from a checkout. It starts an HTTP server on the loopback interface and
+runs each sample in a fresh client process. No external API or database
+is required.
 
-Overall, ``recadero`` throughput stays flat across CPython 3.11–3.14, while
-``scrapy`` speeds up on newer interpreters but remains far slower once payload
-size grows.
+.. code-block:: bash
 
+   uv run --locked --extra aiohttp python benchmarks/run.py --repeat 3
 
-.. list-table::
-   :header-rows: 1
-   :widths: 26 18 18 18 18
-   :class: benchmarks-table
+Each sample sends 1,000 requests with up to 32 active at once. The server
+returns a JSON array of 10 records per successful response. A callback
+decodes the array and passes each record to a counting pipeline. The ready
+queue threshold is twice the concurrency limit.
 
-   * - Endpoint
-     - 3.11
-     - 3.12
-     - 3.13
-     - 3.14
-   * - ``/json?size=10``
-     - ``13.7x``
-     - ``12.4x``
-     - ``10.6x``
-     - ``10.6x``
-   * - ``/json?size=100``
-     - ``73.2x``
-     - ``71.7x``
-     - ``50.7x``
-     - ``40.1x``
-   * - ``/json?size=10&t=0.1``
-     - ``5.2x``
-     - ``4.7x``
-     - ``2.2x``
-     - ``2.2x``
-
-Endpoint breakdown
-------------------
-
-Legend: columns show ``elapsed`` (seconds), ``rps`` (requests/sec), and ``ips`` (items/sec) for each library.
-
-``/json?size=10``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-*10,000 requests / 100,000 items*
+Scenarios
+---------
 
 .. list-table::
    :header-rows: 1
-   :widths: 8 32 32 8
-   :class: benchmarks-table
+   :widths: 20 80
 
-   * - Python
-     - recadero
-     - scrapy
-     - Gap
-   * - 3.11
-     - ``2.1 s`` / ``4,761.9 rps`` / ``47,619.0 ips``
-     - ``28.8 s`` / ``347.2 rps`` / ``3,472.2 ips``
-     - ``13.7x``
-   * - 3.12
-     - ``2.1 s`` / ``4,761.9 rps`` / ``47,619.0 ips``
-     - ``26.1 s`` / ``383.1 rps`` / ``3,831.4 ips``
-     - ``12.4x``
-   * - 3.13
-     - ``2.1 s`` / ``4,761.9 rps`` / ``47,619.0 ips``
-     - ``22.2 s`` / ``450.5 rps`` / ``4,504.5 ips``
-     - ``10.6x``
-   * - 3.14
-     - ``2.1 s`` / ``4,761.9 rps`` / ``47,619.0 ips``
-     - ``22.2 s`` / ``450.5 rps`` / ``4,504.5 ips``
-     - ``10.6x``
+   * - Scenario
+     - Workload
+   * - ``baseline``
+     - The server responds immediately. The client has no rate limit.
+   * - ``latency``
+     - The server waits 20 ms per request by default.
+   * - ``retry``
+     - The first attempt receives ``429`` with ``Retry-After: 1``. The
+       client schedules a retry and continues sending other requests.
+   * - ``adaptive``
+     - The same response also pauses the group for one second. The
+       :ref:`adaptive limiter <adaptive-rate-limiting>` adjusts the interval
+       as subsequent responses arrive.
 
-``/json?size=100``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-*10,000 requests / 1,000,000 items*
+Both ``429`` scenarios start with a 1 ms interval per host. Compare
+``requests_during_retry_after`` to see how many additional attempts reached
+the server during that second. Requests already in flight can arrive after
+the pause begins.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 8 32 32 8
-   :class: benchmarks-table
+To vary one workload, select a scenario and change its parameters.
 
-   * - Python
-     - recadero
-     - scrapy
-     - Gap
-   * - 3.11
-     - ``2.9 s`` / ``3,448.3 rps`` / ``344,827.6 ips``
-     - ``212.2 s`` / ``47.1 rps`` / ``4,712.5 ips``
-     - ``73.2x``
-   * - 3.12
-     - ``2.8 s`` / ``3,571.4 rps`` / ``357,142.9 ips``
-     - ``200.7 s`` / ``49.8 rps`` / ``4,982.6 ips``
-     - ``71.7x``
-   * - 3.13
-     - ``2.8 s`` / ``3,571.4 rps`` / ``357,142.9 ips``
-     - ``142.0 s`` / ``70.4 rps`` / ``7,042.3 ips``
-     - ``50.7x``
-   * - 3.14
-     - ``2.8 s`` / ``3,571.4 rps`` / ``357,142.9 ips``
-     - ``112.4 s`` / ``89.0 rps`` / ``8,896.8 ips``
-     - ``40.1x``
+.. code-block:: bash
 
-``/json?size=10&t=0.1``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-*10,000 requests / 100,000 items, +100 ms delay*
+   uv run --locked --extra aiohttp python benchmarks/run.py \
+     --scenario latency --requests 5000 --items 20 --concurrency 64 \
+     --delay-ms 50 --repeat 3 > results.jsonl
 
-.. list-table::
-   :header-rows: 1
-   :widths: 8 32 32 8
-   :class: benchmarks-table
+Reading the results
+-------------------
 
-   * - Python
-     - recadero
-     - scrapy
-     - Gap
-   * - 3.11
-     - ``10.4 s`` / ``961.5 rps`` / ``9,615.4 ips``
-     - ``54.1 s`` / ``184.8 rps`` / ``1,848.4 ips``
-     - ``5.2x``
-   * - 3.12
-     - ``10.4 s`` / ``961.5 rps`` / ``9,615.4 ips``
-     - ``49.0 s`` / ``204.1 rps`` / ``2,040.8 ips``
-     - ``4.7x``
-   * - 3.13
-     - ``10.4 s`` / ``961.5 rps`` / ``9,615.4 ips``
-     - ``22.8 s`` / ``438.6 rps`` / ``4,386.0 ips``
-     - ``2.2x``
-   * - 3.14
-     - ``10.3 s`` / ``970.9 rps`` / ``9,708.7 ips``
-     - ``22.7 s`` / ``440.5 rps`` / ``4,405.3 ips``
-     - ``2.2x``
+The script writes one JSON object per sample, including the Python,
+Recadero and aiohttp versions, platform and workload settings.
+
+- ``seconds`` covers ``run(app)``, including HTTP session setup, retries,
+  callbacks, pipeline work and shutdown. Process startup and server setup
+  are outside the timed section.
+- ``requests_per_second`` counts successful requests per elapsed second.
+  ``items_per_second`` counts the individual records processed.
+- ``retries`` should be one in each ``429`` scenario and zero elsewhere.
+  The script exits with an error on unexpected counts or an incomplete run.
+- ``peak_rss_mib`` measures the client process's peak resident memory,
+  including the interpreter and imports. It excludes the server process.
+  It is available on Linux and macOS and reported as ``null`` elsewhere.
+
+Compare repeated runs on the same machine and record the commit and
+interpreter version with the results. The server and client still compete
+for CPU time. Real API quotas, payloads and storage costs can change
+throughput substantially.

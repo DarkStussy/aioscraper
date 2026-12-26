@@ -1,65 +1,48 @@
-Installation Guide
-==================
+Installation
+============
 
-Requirements
-------------
-- Python 3.11+
-- One HTTP backend: ``aiohttp`` (recommended), ``httpx`` or ``httpx2``
-- POSIX for optional ``uvloop`` (not available on Windows)
-
-Install with an HTTP backend
-----------------------------
-``recadero`` ships without an HTTP client, so install one of the extras - without it, no request can be sent:
+Recadero requires Python 3.11 or later and an HTTP client. Install
+Recadero from `PyPI <https://pypi.org/project/recadero/>`_ with the
+``aiohttp`` extra to run the :doc:`quickstart`.
 
 .. code-block:: bash
 
-   # aiohttp with its own speedups extra: aiodns for DNS resolution,
-   # Brotli and backports.zstd for decoding those response encodings
-   pip install "recadero[aiohttp-speedups]"
-
-   # aiohttp with none of those
    pip install "recadero[aiohttp]"
 
-   # httpx
-   pip install "recadero[httpx]"
+Choosing an HTTP client
+-----------------------
 
-   # httpx2, the Pydantic-maintained fork of httpx
-   pip install "recadero[httpx2]"
-
-   # several at once, to choose between them per run
-   pip install "recadero[aiohttp-speedups,httpx]"
-
-At runtime ``recadero`` will use ``aiohttp`` when available, then ``httpx``, then ``httpx2``.
-
-You can explicitly set the backend by setting the ``SESSION_HTTP_BACKEND`` environment variable to ``aiohttp``, ``httpx`` or ``httpx2``.
-
-Backend differences
--------------------
-
-httpx resolves proxies per transport and redirect limits per client, so these
-:class:`~recadero.types.Request` fields cannot vary per request on that backend - or on
-``httpx2``, which keeps its API - and raise
-:class:`~recadero.exceptions.UnsupportedRequestOption`:
-
-- ``proxy`` - set ``SessionConfig.proxy`` instead
-- ``proxy_auth`` - embed the credentials in the ``SessionConfig.proxy`` URL
-- ``proxy_headers`` - no equivalent
-- ``max_redirects`` - fixed at the ``Request`` default for the whole session
-
-Choose ``aiohttp`` if you need any of them per request. :doc:`backends` compares the three in full.
-
-Optional: install with ``uvloop`` (POSIX)
------------------------------------------
-
-``uvloop`` can speed up event loop operations on Linux/macOS:
+If you already use ``httpx`` or ``httpx2``, install the matching extra.
+For per-request proxies or redirect limits, choose ``aiohttp``.
+See :doc:`backends` for the full comparison.
 
 .. code-block:: bash
 
-   pip install "recadero[uvloop]"
+   pip install "recadero[httpx]"
+   # or
+   pip install "recadero[httpx2]"
 
-If you plan to use ``--uvloop`` in the CLI, install this extra on supported platforms.
+The base package leaves the choice of HTTP client to you. If several are
+installed, Recadero checks for ``aiohttp``, then ``httpx``, then ``httpx2``.
+Set ``SESSION_HTTP_BACKEND`` to select one explicitly.
 
-Next steps
-----------
-- Follow :doc:`quickstart` for your first app.
-- See :doc:`cli` for running via the command line (including ``--uvloop``).
+.. code-block:: bash
+
+   pip install "recadero[aiohttp,httpx]"
+   export SESSION_HTTP_BACKEND=httpx
+
+You can also :ref:`pass in a client <own-http-client>` to reuse an existing
+connection pool.
+
+Optional extras
+---------------
+
+- ``aiohttp-speedups`` installs ``aiohttp`` with its optional DNS and
+  compression dependencies.
+- ``uvloop`` lets the :doc:`cli` use the uvloop event loop on Linux and
+  macOS. Install it alongside your HTTP client and pass ``--uvloop`` to
+  the command, for example ``recadero app --uvloop``.
+
+.. code-block:: bash
+
+   pip install "recadero[aiohttp-speedups,uvloop]"

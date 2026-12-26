@@ -1,91 +1,86 @@
-Middlewares
-===========
+Request middleware
+==================
 
-Middlewares wrap the whole request lifecycle as a chain of ``call_next`` calls. Each middleware is a factory that receives any dependencies registered on the app (e.g. ``schedule_request``) and returns the actual middleware callable.
-
-The middleware signature is ``async def middleware(call_next, request) -> Response | None``:
-
-- Modify ``request`` before invoking ``call_next`` to influence dispatch (headers, auth, tracing).
-- Inspect or transform the ``Response`` returned by ``call_next`` before the callback runs.
-- Wrap ``call_next`` in ``try/except`` to handle exceptions; re-raise to route them to the request's errback.
-- Return ``None`` (with or without calling ``call_next``) to signal that the middleware handled the request itself - the orchestrator will skip both the callback and the errback for this attempt.
+Use request middleware to add headers, measure latency or inspect responses
+before callbacks run. Recadero calls each ``@app.middleware`` factory once
+at startup and supplies its :doc:`dependencies <wiring>` by name. The factory
+returns an async function that runs on each attempt, including retries.
 
 .. code-block:: python
 
-    from recadero import Recadero, Request, Response
-    from recadero.exceptions import HTTPException
-    from recadero.types import RequestHandler, RequestMiddleware, ScheduleRequest
+   from recadero import Recadero, Request, Response
+   from recadero.exceptions import HTTPException
+   from recadero.types import RequestHandler, RequestMiddleware
 
-    app = Recadero()
-
-
-    @app.middleware
-    def logging_middleware() -> RequestMiddleware:
-        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
-            print("dispatching", request.url)
-            try:
-                response = await call_next(request)
-            except HTTPException as exc:
-                print("error", exc.status_code, request.url)
-                raise
-            if response is not None:
-                print("response", response.status, "for", request.url)
-            return response
-
-        return middleware
+   app = Recadero()
+   app.add_dependencies(client_name="catalog-sync")
 
 
-    @app.middleware
-    def auth_middleware(api_token: str) -> RequestMiddleware:
-        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
-            request.headers = {**(request.headers or {}), "Authorization": f"Bearer {api_token}"}
-            return await call_next(request)
+   @app.middleware
+   def log_requests() -> RequestMiddleware:
+       async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+           print("Sending", request.url)
+           try:
+               response = await call_next(request)
+           except HTTPException as exc:
+               print("HTTP error", exc.status_code, request.url)
+               raise
+           if response is not None:
+               print("Received", response.status, request.url)
+           return response
 
-        return middleware
+       return middleware
 
-Factories receive injected dependencies via parameter names (same convention as callbacks and pipeline global middlewares). ``schedule_request`` is always available; user-registered ``app.add_dependencies(...)`` values are matched by parameter name.
 
-Flow
-----
+   @app.middleware
+   def identify_client(client_name: str) -> RequestMiddleware:
+       async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+           request.headers = {**(request.headers or {}), "User-Agent": client_name}
+           return await call_next(request)
 
-Middlewares are composed in *registration order*: the first registered factory becomes the outermost wrapper, the last registered becomes the innermost (closest to dispatch). If you need one middleware to wrap another, register it first.
+Execution order
+---------------
 
-Each middleware wraps the next one, and the innermost one wraps dispatch. A middleware receives ``call_next`` and must ``await call_next(request)`` for the request to be sent at all.
+The first middleware you register wraps all the others. In this example,
+``log_requests`` calls ``identify_client``, which sets the header and
+passes the request to the HTTP client. The response travels back through
+the same functions in reverse order.
 
-.. code-block:: text
-
-   middleware 1
-      middleware 2
-         middleware 3
-            dispatch (HTTP request) -> Response
-         middleware 3
-      middleware 2
-   middleware 1
-      callback (on success) / errback (on raise)
-
-When a queued request is dispatched:
-
-- Middlewares run outer-to-inner. Each can mutate the request before awaiting ``call_next``.
-- Dispatch issues the HTTP request. On a status of ``400`` or above it raises :class:`HTTPException <recadero.exceptions.HTTPException>`.
-- If the request's group is waiting out a ``Retry-After`` by then, nothing is sent and the chain runs again later: see :ref:`middleware-pause`.
-- The chain unwinds back outer-ward; each middleware can inspect the returned ``Response`` (or ``None``) or catch the propagating exception.
-- The request's ``callback`` runs on a non-``None`` ``Response``; ``errback`` runs if an exception reaches the top. Returning ``None`` from a middleware signals the request was handled internally — neither callback nor errback fires.
-- The response body stays readable through the entire chain and the callback, so any layer can lazily call ``await response.json()`` / ``.text()`` / ``.read()``.
+- Call ``await call_next(request)`` to continue. You can read the response
+  body before returning it to the caller. When streaming, remember that
+  :ref:`a stream can only be consumed once <response-body>`.
+- HTTP statuses of ``400`` and above raise
+  :class:`HTTPException <recadero.exceptions.HTTPException>`.
+  Uncaught exceptions go through the :ref:`retry policy <retry-config>`
+  before reaching the errback.
+- Return a response to invoke the callback, or return ``None`` from the
+  outermost middleware to skip both the callback and the errback.
 
 .. _middleware-pause:
 
 Paused groups
 -------------
 
-Under :ref:`adaptive rate limiting <adaptive-rate-limiting>` a ``Retry-After`` pauses the request's group. If that happens while a middleware is still at work, before anything was sent, ``call_next`` raises an internal signal instead of sending. The chain unwinds, the request goes back to its group without holding a scheduler slot, and the whole chain runs again once the pause is over.
+With :ref:`adaptive rate limiting <adaptive-rate-limiting>`, another request
+can receive a ``Retry-After`` while your middleware is still preparing a
+request for the same group. If the HTTP client has yet to receive the
+request, Recadero releases the scheduler slot and reruns the entire chain
+after the pause. Make sure setup code can run more than once.
 
-- The signal is a ``BaseException``: ``except Exception`` does not see it, ``finally`` and ``__aexit__`` do. Let it through. An ``asyncio.TaskGroup`` around ``call_next`` is fine.
-- An exception a middleware raises while the chain unwinds is an ordinary failure. It goes to the retry policy and the ``errback``, and the request does not come back after the pause.
-- The pause holds a request back only until it is first sent. A middleware that awaits ``call_next`` again after that, to retry on its own or to repeat the request with a fresh token, sends at once, pause or not: running the chain anew would repeat what was already sent. Raise instead, and the retry policy repeats the request after the pause.
+Recadero signals the pause through ``call_next`` with an internal
+``BaseException``. Let it propagate. An ``except Exception`` block leaves
+it alone, and ``finally`` blocks and async context managers still run.
+You can use ``asyncio.TaskGroup`` around ``call_next``. If cleanup raises a
+new exception, the retry policy handles it as a failure.
 
-Passing data along the chain
-----------------------------
+Once a request has reached the client, calling ``call_next`` a second
+time in the same attempt bypasses the pause. To respect the pause, raise
+an exception that the retry policy handles.
 
-``Request.state`` is a free-form dict a middleware can use to hand something to the layers below it and to the callback. The framework never writes to it.
+Sharing data with the callback
+------------------------------
 
-It belongs to the request **object**: sending the same ``Request`` twice, or sending it again in a later run, shares the same dict between those sends. Anything that must not be shared has to be keyed accordingly, or built from ``request`` and the response instead.
+Middleware can store values in ``request.state`` for other middleware and
+the callback. Recadero leaves this dictionary untouched. Retries and
+repeated sends of the same ``Request`` object share it, even across runs.
+Create a new request for each independent set of values.

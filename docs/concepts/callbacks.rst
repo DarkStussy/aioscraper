@@ -1,95 +1,133 @@
-Callbacks and Error Handling
+Callbacks and error handling
 ============================
 
-A callback handles a successful response; an errback handles a terminal failure, including one raised by the callback. Depending on the outcome, either, both, or neither may run.
-
-.. rubric:: Key points
-
-- ``callback`` runs on a response with a status below ``400``.
-- ``errback`` handles statuses ``>=400``, transport failures, and anything a callback or middleware raised.
-- Neither runs when the attempt was retried, when a middleware returned ``None``, or when the request set no handler for what happened.
-- A failure with no ``errback`` is logged and recorded in :ref:`RunResult <unhandled-errors>` instead.
-- Both receive ``Request.cb_kwargs`` and the run's dependencies (``schedule_request``, ``pipeline``, ...), matched by parameter name.
-- An ``errback`` that raises turns both exceptions into an ``ExceptionGroup``, which is then recorded.
-
+A request can have two async handlers. Recadero passes the response to
+``callback`` and any final error to ``errback``. Both can ask for the
+original ``request``, values from ``cb_kwargs`` and :doc:`dependencies
+<wiring>` by name.
 
 .. code-block:: python
 
-    import logging
+   from recadero import Recadero, Request, Response, ScheduleRequest
 
-    from recadero import Recadero, Request, Response, ScheduleRequest, Pipeline
-    from recadero.exceptions import HTTPException
-
-    app = Recadero()
+   app = Recadero()
 
 
-    @app.entrypoint
-    async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(
-            Request(
-                url="https://example.com/api/article",
-                callback=handle_response,
-                errback=handle_error,
-            )
-        )
+   @app.entrypoint
+   async def fetch_repos(schedule_request: ScheduleRequest):
+       for name in ("python/cpython", "django/django"):
+           await schedule_request(
+               Request(
+                   f"https://api.github.com/repos/{name}",
+                   callback=print_stars,
+                   errback=record_failure,
+                   cb_kwargs={"name": name},
+               )
+           )
 
 
-    async def handle_response(response: Response, pipeline: Pipeline):
-        # process data
-        ...
+   async def print_stars(response: Response, name: str):
+       repo = await response.json()
+       print(name, repo["stargazers_count"])
 
 
-    async def handle_error(exc: Exception, request: Request):
-        if isinstance(exc, HTTPException):
-            logging.warning("HTTP %s for %s", exc.status_code, request.url)
-        else:
-            logging.exception("Unhandled error for %s", request.url)
+   async def record_failure(exc: Exception, name: str):
+       print(f"Skipped {name}: {exc}")
 
+Which handler runs?
+-------------------
+
+- A response with a status below ``400`` goes to ``callback``.
+- An HTTP error, transport failure or exception from :doc:`request middleware
+  <middlewares>` goes through the :ref:`retry policy <retry-config>` first.
+  If Recadero schedules a retry, it skips both handlers for that attempt.
+  Otherwise it calls ``errback``.
+- If ``callback`` raises, Recadero calls ``errback`` directly. This includes
+  JSON decoding errors and failures in a pipeline that the callback awaits.
+- If middleware returns ``None``, neither handler runs.
+
+When ``record_failure`` returns normally, Recadero counts the failed request
+in ``requests_failed`` and treats the error as handled. The command can still
+exit with code ``0``. Omit ``errback`` to have Recadero log the failure and
+record it in :ref:`RunResult <unhandled-errors>`. If the errback itself raises,
+Recadero records an ``ExceptionGroup`` containing both errors.
+
+.. _pagination:
+
+Request the next page
+---------------------
+
+A callback can use ``schedule_request`` just like an entrypoint. Suppose a
+catalog returns an ``items`` array and a ``next_cursor`` field. Queue another
+request only when the server supplies a cursor.
+
+.. code-block:: python
+
+   from recadero import Recadero, Request, Response, ScheduleRequest
+
+   app = Recadero()
+   catalog = "https://api.example.com/products"
+
+
+   @app.entrypoint
+   async def fetch_catalog(schedule_request: ScheduleRequest):
+       await schedule_request(Request(catalog, callback=parse_page))
+
+
+   async def parse_page(response: Response, schedule_request: ScheduleRequest):
+       page = await response.json()
+       for product in page["items"]:
+           print(product["id"], product["name"])
+
+       if cursor := page.get("next_cursor"):
+           await schedule_request(
+               Request(catalog, params={"cursor": cursor}, callback=parse_page)
+           )
+
+The run stays active until the last page and any retries finish. A callback can
+also queue a separate detail request for each product. Keep in mind that the
+:ref:`queue size limit <scheduler-config>` only blocks entrypoints.
 
 .. _response-body:
 
 Reading the response body
 -------------------------
 
-The body is read into memory before the callback runs, stays on the
-:class:`Response <recadero.types.session.Response>` and can be read again at any time. A request with
-:ref:`buffer_body <body-buffering>` off leaves it on the open connection instead, which the backend
-closes once the middleware chain and the callback return. **Reading from the connection has to happen
-inside the callback**: a body that was never read has nothing left to read from afterwards.
+By default, Recadero reads the entire body before calling ``callback``. You
+can call ``read()``, ``text()``, ``json()`` and ``iter_bytes()`` repeatedly
+on the buffered response.
 
-- :meth:`read() <recadero.types.session.Response.read>` buffers the whole body, so ``read()``,
-  :meth:`text() <recadero.types.session.Response.text>` and
-  :meth:`json() <recadero.types.session.Response.json>` can be called repeatedly.
-- :meth:`iter_bytes() <recadero.types.session.Response.iter_bytes>` streams an unbuffered body chunk
-  by chunk and keeps nothing. Breaking out of the loop early is allowed; the rest of the body is
-  discarded when the request context closes. A buffered body is replayed from memory.
-- Mixing the two on an unbuffered body raises :class:`StreamConsumed
-  <recadero.exceptions.StreamConsumed>`: after streaming, ``read()`` has nothing left to return.
+To process a large download one chunk at a time, set
+:ref:`buffer_body=False <body-buffering>` and consume the stream inside the
+callback. The connection closes when the request finishes.
 
 .. code-block:: python
 
-    import hashlib
+   import hashlib
 
-    from recadero import Request, Response
-
-
-    async def checksum(response: Response):
-        digest = hashlib.sha256()
-        async for chunk in response.iter_bytes():
-            digest.update(chunk)
-
-        print(response.url, digest.hexdigest())
+   from recadero import Request, Response
 
 
-    request = Request("https://example.com/archive.zip", callback=checksum, buffer_body=False)
+   async def checksum(response: Response):
+       digest = hashlib.sha256()
+       async for chunk in response.iter_bytes():
+           digest.update(chunk)
+       print(response.url, digest.hexdigest())
 
-The callback runs on the event loop, so a sink that blocks - a file, a socket, a database driver
-without async support - has to be pushed off it, for example with ``asyncio.to_thread``.
 
-:ref:`max_response_body_size <body-limits>` applies either way. An oversized body raises
-:class:`ResponseTooLarge <recadero.exceptions.ResponseTooLarge>`, before the callback runs or, unbuffered,
-inside it, and reaches ``errback``.
+   request = Request("https://example.com/archive.zip", callback=checksum, buffer_body=False)
 
-.. autoclass:: recadero.types.session.Request
-   :members:
-   :no-index:
+On an unbuffered response, ``read()`` without a limit still caches the whole
+body. Streaming with ``iter_bytes()`` or reading a prefix with ``read(limit=n)``
+consumes the stream. A second read raises
+:class:`StreamConsumed <recadero.exceptions.StreamConsumed>`, even if you
+stopped iterating early.
+
+The :ref:`body size limit <body-limits>` applies to both modes. An oversized
+body raises :class:`ResponseTooLarge <recadero.exceptions.ResponseTooLarge>`
+during buffering or as the callback reads the stream. Move blocking work such
+as synchronous file writes off the event loop with ``asyncio.to_thread``.
+
+See :class:`Request <recadero.types.session.Request>` and
+:class:`Response <recadero.types.session.Response>` for the full list of
+options and methods.

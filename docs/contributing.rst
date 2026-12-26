@@ -1,78 +1,78 @@
 Contributing
 ============
 
-Thanks for considering it. Here is how to get set up and what a change is expected to come with.
+Use `uv <https://docs.astral.sh/uv/>`_ to install the project and run its
+development tools. For a large change, open an issue first to discuss the
+use case and proposed behavior.
 
-Setup
------
-
-- Install `uv <https://docs.astral.sh/uv/>`_ (the project uses ``uv`` for dependency management and command execution).
-
-- Clone the repo:
-
-  .. code-block:: bash
-
-     git clone https://github.com/darkstussy/recadero.git
-     cd recadero
-
-- Install Python interpreters used by the test matrix (uv will fetch them if missing):
-
-  .. code-block:: bash
-
-     uv python install 3.11 3.12 3.13 3.14 3.15
-
-- Sync the environment with all extras and dev dependencies:
-
-  .. code-block:: bash
-
-     uv sync --extra aiohttp-speedups --extra httpx --extra httpx2 --extra uvloop
-
-- Enable git hooks (we recommend ``prek``, a Rust alternative to ``pre-commit``; using ``pre-commit`` is fine if you prefer):
-
-  .. code-block:: bash
-
-     uv tool install prek
-     prek install
-
-Running tests
--------------
-
-- Unit/integration tests:
-
-  .. code-block:: bash
-
-     uv run pytest
-
-- Some HTTP integration tests spin up local aiohttp/httpx/httpx2 clients and may require network/socket permissions in your environment.
-
-Style, linting, typing
-----------------------
-
-- Formatting and linting use `Ruff <https://docs.astral.sh/ruff/>`_ (configured in ``.ruff.toml``).
-- Type checking uses `BasedPyright <https://docs.basedpyright.com/>`_ (configured in ``pyrightconfig.json``).
-- Please format code and add tests for new behavior.
-- Keep documentation in sync with code changes.
-
-.. note::
-   Install IDE extensions for better development experience:
-
-   - `Ruff extension <https://docs.astral.sh/ruff/editors/setup/>`_
-   - `BasedPyright extension <https://docs.basedpyright.com/latest/installation/ides/#vscode-vscodium>`_
-
-Build documentation
--------------------
-
-The project documentation is built with Sphinx. You may need ``make`` available on your system. Build the docs with:
+Local setup
+-----------
 
 .. code-block:: bash
 
-   uv run --with-requirements docs/requirements.txt sphinx-build -M html docs docs/build -W
+   git clone https://github.com/darkstussy/recadero.git
+   cd recadero
+   uv sync --extra aiohttp-speedups --extra httpx --extra httpx2 --extra uvloop
 
-After a successful build, view the generated documentation by opening ``docs/build/html/index.html`` in your browser.
+Omit ``--extra uvloop`` on Windows. To run the full Python version matrix
+locally, use ``uv python install 3.11 3.12 3.13 3.14 3.15``.
+
+To enable the repository's Git hooks, install ``prek`` or ``pre-commit``.
+For example, with ``prek`` run the following commands.
+
+.. code-block:: bash
+
+   uv tool install prek
+   prek install
+
+Tests and code quality
+----------------------
+
+.. code-block:: bash
+
+   uv run pytest
+   uv run ruff check .
+   uv run ruff format --check .
+   uv run basedpyright recadero tests
+
+Some integration tests open local sockets. Allow loopback connections
+when running them in a sandbox. The project keeps its linting and typing
+settings in ``.ruff.toml`` and ``pyrightconfig.json``.
+
+Documentation
+-------------
+
+Build the HTML with Sphinx and check the Python snippets in the README
+and guides. The following commands mirror the documentation workflow.
+
+.. code-block:: bash
+
+   uv run --python 3.12 --isolated --with-requirements docs/requirements.txt \
+     --extra aiohttp --extra httpx --extra httpx2 \
+     sphinx-build -W -b html docs docs/_build/html
+   uv run --python 3.11 --extra aiohttp --extra httpx --extra httpx2 pytest -q tests/test_docs.py
+
+Open ``docs/_build/html/index.html`` to review the result. The tests
+compile the snippets, check Recadero imports and run examples from the
+README, quickstart and guides against a local HTTP server.
+
+CI also runs the :doc:`benchmarks` with a small workload and verifies two
+passes of the :doc:`catalog` example. For the latter, set
+``RECADERO_TEST_POSTGRES_DSN`` to a test database where your user can create
+schemas. The test removes its own schema after the run. Without the
+variable, pytest skips this integration test.
+
+.. code-block:: bash
+
+   uv run --extra aiohttp --extra httpx --extra httpx2 --with "asyncpg>=0.30,<1" \
+     pytest -q tests/test_catalog_sync.py
+   uv run --extra aiohttp python benchmarks/run.py --requests 20 --items 2 --concurrency 4
 
 Submitting changes
 ------------------
 
-- Open an issue first if you’re proposing a larger change.
-- By submitting a contribution, you agree to license it under the project's `MIT License <https://github.com/darkstussy/recadero/blob/main/LICENSE>`_.
-- Keep commits focused and include a brief description of motivation and behavior.
+Keep commits focused. Describe the problem and how the change affects
+users. Include tests for new behavior and update the relevant guides.
+
+By submitting a contribution, you agree to license it under the project's
+`MIT License <https://github.com/darkstussy/recadero/blob/main/LICENSE>`_.

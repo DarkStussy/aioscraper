@@ -1,68 +1,79 @@
-recadero
+Recadero
 ========
 
-**An async Python framework for collecting data from APIs.**
+Recadero is an asyncio framework for collecting data from HTTP APIs in bulk.
+It combines a priority queue, concurrency limits, rate limiting and retries
+with a choice of :doc:`HTTP backends <backends>`. Applications run from
+the :doc:`command line <cli>` or on an existing asyncio event loop.
 
-.. warning::
-   Beta status: APIs and behavior still change between releases, so pin the version.
+How a run works
+---------------
 
-You write requests and response handlers. recadero queues the requests, limits concurrency, and
-retries failed attempts. It has no selectors and no crawling engine - parse the response however you
-like, with BeautifulSoup or anything else.
+1. An **entrypoint** queues requests. Each request can specify a callback
+   to handle the response.
+2. Recadero takes ready requests in priority order, applies the rate and
+   concurrency limits and sends them through your HTTP client. It schedules
+   retries for transient failures.
+3. A **callback** reads the response. It can queue the next page, request
+   details for each ID or pass records to a **pipeline** for storage.
+4. Once the entrypoints finish and all requests complete, Recadero closes the
+   pipelines. The CLI reports an exit code. In Python, ``await run(app)``
+   returns a :class:`RunResult <recadero.core.errors.RunResult>` with request,
+   item and error counts.
 
-It is worth reaching for when one process has to keep hundreds or thousands of requests in flight
-and you would otherwise be writing that machinery yourself. For a handful of requests, use
-``aiohttp`` or ``httpx`` directly.
+Start with :doc:`installation` and :doc:`quickstart` to fetch repository
+statistics from GitHub.
 
-What you get
+Common tasks
 ------------
 
-- Plain asyncio on top of a pluggable HTTP client (``aiohttp``, ``httpx`` or ``httpx2``), so a
-  app can also run inside an async service you already have
-- Callbacks handle responses and can pass extracted items to pipelines for processing or storage;
-  middleware runs around each stage
-- A priority queue with a global concurrency limit, and a queue size that blocks the entrypoint once
-  too many requests are waiting
-- Retries with configurable backoff, and a configurable delay between requests, applied per group of
-  targets (by hostname, or by a key of your own)
-- Optional adaptive rate limiting: the delay grows after configured errors and shrinks after
-  consecutive successful requests
-- A small API that stays testable: explicit dependencies, no global state
+- :doc:`Sync a paginated catalog to PostgreSQL <catalog>`.
+- :ref:`Set different limits for each API <rate-limit-config>` or
+  :ref:`slow down automatically after a 429 <adaptive-rate-limiting>`.
+- :doc:`Handle failed requests <concepts/callbacks>` and
+  :ref:`check whether a batch completed <unhandled-errors>`.
+- :doc:`Process records in a pipeline <concepts/pipelines>` or
+  :ref:`stream a large response <response-body>`.
+- :doc:`Run inside an asyncio service <concepts/lifespan>` and
+  :ref:`reuse its HTTP client <own-http-client>`.
 
+.. note::
+   Recadero is in beta. Pin the version you deploy and review the
+   :doc:`changelog` before upgrading.
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: Getting started
 
    installation
    quickstart
-   backends
-   benchmarks
    cli
 
 .. toctree::
    :maxdepth: 2
-   :caption: Concepts:
+   :caption: Guides
 
+   catalog
+   concepts/config
    concepts/callbacks
    concepts/pipelines
    concepts/middlewares
    concepts/wiring
    concepts/lifespan
-   concepts/config
+   backends
+   benchmarks
 
 .. toctree::
    :maxdepth: 2
-   :caption: Reference:
+   :caption: Reference
 
    api
    compatibility
    changelog
-   Contributing <contributing>
+   contributing
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Project Links:
+   :caption: Project links
 
    GitHub <https://github.com/darkstussy/recadero>
    PyPI <https://pypi.org/project/recadero>

@@ -8,6 +8,7 @@ on:
       - ".github/workflows/tests.yml"
       - "recadero/**"
       - "examples/**"
+      - "benchmarks/**"
       - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -21,6 +22,7 @@ on:
       - ".github/workflows/tests.yml"
       - "recadero/**"
       - "examples/**"
+      - "benchmarks/**"
       - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -57,8 +59,8 @@ jobs:
 
       - name: Lint code
         run: |
-          uv run --python 3.11 --no-sync ruff check --output-format=github recadero examples tests
-          uv run --python 3.11 --no-sync ruff format --check --diff recadero tests
+          uv run --python 3.11 --no-sync ruff check --output-format=github recadero examples benchmarks tests
+          uv run --python 3.11 --no-sync ruff format --check --diff recadero benchmarks tests
 
   # macOS runs weekly in macos.yml: its runners are too scarce to block a push or a release on.
   tests:

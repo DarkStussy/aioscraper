@@ -1,151 +1,132 @@
 Pipelines
 =========
 
-Pipelines are where an extracted item goes after a callback produces it. Routing is by exact Python type: the dispatcher looks up ``type(item)``, so a subclass needs its own registration.
+Use a pipeline when several callbacks need to store or transform the same
+kind of record. Calling ``await pipeline(item)`` runs the pipelines
+registered for ``type(item)`` in order. A subclass needs its own registration.
 
-Core
-----
-- Implement the :class:`BasePipeline <recadero.types.pipeline.BasePipeline>` protocol: provide ``put_item`` (persist/transform/fan out and return the item) and ``close`` for cleanup.
-- Pipelines are keyed by item type; every pipeline registered for that type runs sequentially.
-- Missing pipeline handling is controlled by ``PipelineConfig.strict`` (defaults to raising; set ``PIPELINE_STRICT=false`` to warn and continue).
-- ``app.pipeline.add(ItemType, *pipelines)`` registers instances you built yourself, which is what a pipeline needing a dependency takes.
-- ``@app.pipeline(ItemType, *args, **kwargs)`` instantiates the decorated class with those arguments and registers the instance.
+Each pipeline implements two async methods from
+:class:`BasePipeline <recadero.types.pipeline.BasePipeline>`. Return the item
+from ``put_item`` so the next pipeline receives it. Use ``close`` to flush
+buffers or release resources. Recadero calls ``close`` once per instance,
+even if several types share it.
 
+Saving records
+--------------
 
-.. code-block:: python
+The :doc:`/quickstart` uses ``@app.pipeline(RepoStats)`` to create an
+instance when Python defines the class. The decorator forwards any extra
+arguments to its constructor. Use ``app.pipeline.add`` to register an
+existing instance, for example after opening a database connection in a
+:doc:`lifespan`.
 
-    from dataclasses import dataclass
-    from recadero import Recadero, Request, ScheduleRequest, Response, Pipeline, ItemHandler
-
-    app = Recadero()
-
-
-    # stands in for a real database client
-    class DatabaseClient:
-        async def connect(self):
-            print("Connected to database")
-
-        async def save_article(self, title: str, url: str):
-            print(f"Saved: {title} -> {url}")
-
-        async def close(self):
-            print("Closed database connection")
-
-
-    @dataclass(slots=True)
-    class Article:
-        title: str
-        url: str
-
-
-    class SaveArticlePipeline:
-        def __init__(self, db: DatabaseClient):
-            self.db = db
-
-        async def put_item(self, item: Article) -> Article:
-            await self.db.save_article(item.title, item.url)
-            return item
-
-        async def close(self):
-            # the lifespan owns the client, so there is nothing to close here
-            pass
-
-
-    @app.lifespan
-    async def lifespan(app: Recadero):
-        db = DatabaseClient()
-        await db.connect()
-
-        # injected into callbacks/errbacks/middlewares under the name "db"
-        app.add_dependencies(db=db)
-        app.pipeline.add(Article, SaveArticlePipeline(db))
-
-        try:
-            yield  # the app runs here
-        finally:
-            await db.close()
-
-
-    @app.entrypoint
-    async def get_article(schedule_request: ScheduleRequest):
-        await schedule_request(Request(url="https://api.article.com", callback=callback))
-
-
-    async def callback(response: Response, pipeline: Pipeline):
-        data = await response.json()
-        await pipeline(Article(title=data["title"], url=response.url))
-
-
-
-Middlewares around pipelines
-----------------------------
-Pipeline middlewares let you step in before the first pipeline sees an item and after the last one finishes.
-Use ``@app.pipeline.middleware("pre", ItemType)`` to normalize or enrich items on the way in, and ``@app.pipeline.middleware("post", ItemType)`` to finalize, log, or fan out results on the way out.
-
-Global middlewares registered via ``@app.pipeline.global_middleware`` wrap the entire chain for every item type. Such a middleware is a factory that receives injected dependencies and returns a wrapper, which must ``await handler(item)`` for the rest of the chain to run.
-
-If you need to bail out of a pre/post stage, raise :class:`StopMiddlewareProcessing <recadero.exceptions.StopMiddlewareProcessing>` to skip the remaining middlewares in that stage but continue the rest of the flow, or raise :class:`StopItemProcessing <recadero.exceptions.StopItemProcessing>` to stop processing the current item altogether.
+This example stores repository names and star counts in a dictionary.
+The callback only needs to know how to build a record.
 
 .. code-block:: python
 
-   import logging
+   from dataclasses import dataclass
+
+   from recadero import Pipeline, Recadero, Request, Response, ScheduleRequest
+
+   app = Recadero()
+   stars = {}
+
+
+   @dataclass
+   class RepoStats:
+       name: str
+       stars: int
+
+
+   class SaveStats:
+       def __init__(self, store: dict[str, int]):
+           self.store = store
+
+       async def put_item(self, item: RepoStats) -> RepoStats:
+           self.store[item.name] = item.stars
+           return item
+
+       async def close(self):
+           print(f"Stored {len(self.store)} repositories")
+
+
+   app.pipeline.add(RepoStats, SaveStats(stars))
+
+
+   @app.entrypoint
+   async def fetch_repos(schedule_request: ScheduleRequest):
+       for name in ("python/cpython", "django/django"):
+           await schedule_request(
+               Request(f"https://api.github.com/repos/{name}", callback=parse_repo)
+           )
+
+
+   async def parse_repo(response: Response, pipeline: Pipeline):
+       data = await response.json()
+       await pipeline(RepoStats(data["full_name"], data["stargazers_count"]))
+
+Callbacks can call the same pipeline concurrently. Recadero preserves the
+order of steps for each item. If a database client allows only one write
+at a time, use a lock or a connection pool.
+
+See the :doc:`catalog sync </catalog>` for a working PostgreSQL example
+that batches writes and flushes the remaining rows on shutdown.
+
+Pipeline middleware
+-------------------
+
+Register ``pre`` and ``post`` functions to process a particular item type
+before and after its pipelines. A global middleware factory can request
+:doc:`dependencies <wiring>` and returns a wrapper for all item types.
+
+.. code-block:: python
+
    from time import monotonic
 
-   logger = logging.getLogger(__name__)
+   from recadero.types import ItemHandler
 
 
-   @app.pipeline.middleware("pre", Article)
-   async def strip_title(item: Article) -> Article:
-       item.title = item.title.strip()
+   @app.pipeline.middleware("pre", RepoStats)
+   async def normalize(item: RepoStats) -> RepoStats:
+       item.name = item.name.lower()
        return item
 
-   @app.pipeline.middleware("post", Article)
-   async def log_saved(item: Article) -> Article:
-       logger.info("saved %s", item.url)
+
+   @app.pipeline.middleware("post", RepoStats)
+   async def report(item: RepoStats) -> RepoStats:
+       print("Saved", item.name)
        return item
+
 
    @app.pipeline.global_middleware
    def time_items():
-       async def middleware(handler: ItemHandler, item: Article) -> Article:
+       async def middleware(handler: ItemHandler, item):
            started = monotonic()
            try:
                return await handler(item)
            finally:
-               logger.info("%s took %.3fs", type(item).__name__, monotonic() - started)
+               print(f"{type(item).__name__} took {monotonic() - started:.3f}s")
 
        return middleware
 
-Every middleware here returns the item: whatever a pre-middleware returns is what the pipelines
-receive, and whatever the chain returns is what ``await pipeline(item)`` gives back. Returning
-``None`` replaces the item with ``None`` for everything downstream.
+Execution order
+---------------
 
-Flow
--------------------
-Global middlewares wrap everything, the innermost of them wrapping the per-type chain. They are
-composed in registration order, so the **last** registered one ends up outermost - the opposite of
-:doc:`request middlewares <middlewares>`, where the first is. A wrapper receives ``handler`` and must
-``await handler(item)`` for the chain inside it to run.
+1. Global wrappers run from the last registered to the first. Each wrapper
+   calls ``await handler(item)`` to continue. A wrapper can skip this call
+   or catch exceptions from any later step, including type lookup.
+2. Recadero looks up ``type(item)``. If the type has no registration,
+   it raises :class:`PipelineException <recadero.exceptions.PipelineException>`.
+   With ``PIPELINE_STRICT=false`` it logs a warning and returns the item.
+3. Recadero runs the pre-processing functions, the pipelines, then the
+   post-processing functions. Each stage follows registration order.
+4. The result passes back through the wrappers. The outermost wrapper's
+   return value becomes the result of ``await pipeline(item)``.
 
-.. code-block:: text
-
-   global mw 3 (registered last)
-      global mw 2
-        global mw 1 (registered first)
-          pre middlewares -> pipelines -> post middlewares
-        global mw 1
-      global mw 2
-   global mw 3
-
-When you call ``await pipeline(item)``:
-
-- Global middlewares run outer-to-inner, before the item's type is looked at. A middleware that
-  never awaits ``handler(item)`` keeps the type lookup from happening at all, and one that wraps the
-  call in ``try/except`` also catches what that lookup raises.
-- The dispatcher then picks the container by ``type(item)``; if none is registered it raises
-  :class:`PipelineException <recadero.exceptions.PipelineException>` or warns and returns the item,
-  depending on ``PipelineConfig.strict``.
-- Inside the core chain: run all pre-middlewares in registration order (each can mutate/replace the item).
-- Run each pipeline instance in order; each must return the (possibly mutated) item for the next step.
-- Run all post-middlewares in registration order.
-- The result travels back out through the global middlewares in reverse order. What ``pipeline()``
-  returns is whatever the outermost one produced.
+Each step passes its return value to the next, including ``None``.
+In a pre-processing or post-processing function, raise
+:class:`StopMiddlewareProcessing <recadero.exceptions.StopMiddlewareProcessing>`
+to skip the rest of that stage, or
+:class:`StopItemProcessing <recadero.exceptions.StopItemProcessing>`
+to stop processing the item.
