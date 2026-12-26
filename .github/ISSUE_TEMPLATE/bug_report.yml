@@ -91,7 +91,8 @@ body:
       options:
         - aiohttp
         - httpx
-        - both
+        - httpx2
+        - more than one
         - not sure
     validations:
       required: true
