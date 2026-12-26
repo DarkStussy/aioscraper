@@ -93,7 +93,8 @@ class Request:
 
         buffer_body (bool | None): Read the body before the callback runs, which puts a failure
             reading it inside the retry policy; ``None`` uses :attr:`SessionConfig.buffer_body
-            <aioscraper.config.models.SessionConfig>`
+            <aioscraper.config.models.SessionConfig>`, on by default. ``False`` leaves the body on
+            the connection, for a callback that streams it with :meth:`Response.iter_bytes`
         delay (float | None): Seconds to hold the request back before it becomes ready to send,
             finite and non-negative, or :class:`~aioscraper.exceptions.InvalidRequestData` is raised
         retryable (bool | None): Overrides the retry policy's method check; ``None`` defers to
@@ -184,10 +185,11 @@ class Attempt:
 
 class Response:
     """
-    A response whose headers have arrived and whose body has not.
+    What a request came back with.
 
-    The body is streamed from the connection, which the backend closes once the middleware
-    chain and the callback return, so it has to be read inside the callback.
+    The body is in memory by the time the callback runs. With ``buffer_body`` off it is still on
+    the connection, which the backend closes once the middleware chain and the callback return, so
+    it has to be read inside the callback.
 
     Args:
         url (str): Final URL of the response.
@@ -291,8 +293,9 @@ class Response:
         """
         Stream the body chunk by chunk, buffering nothing.
 
-        Breaking out of the loop early is allowed; the connection is released when the request
-        context closes. A body already buffered by :meth:`read` is replayed from memory.
+        Needs ``buffer_body`` off: a body already buffered, by that setting or by :meth:`read`, is
+        replayed from memory. Breaking out of the loop early is allowed; the connection is released
+        when the request context closes.
 
         Args:
             chunk_size (int): Maximum size of a single chunk in bytes.

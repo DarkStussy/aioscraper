@@ -108,7 +108,7 @@ A failure to get a response is raised as a class of one hierarchy, whichever bac
 
 ``TransportTimeout`` is also a builtin ``TimeoutError``, the class ``asyncio`` and ``aiohttp`` raise, so code and retry policies written against it keep working. ``DNSError`` and ``ProxyError`` are ``ConnectionFailed``; ``TLSError`` is not, because the same handshake fails the same way on the next attempt - which is what :ref:`the default retry set <retry-config>` is built on. ``TooManyRedirects`` and ``InvalidURL`` are :class:`ClientException <aioscraper.exceptions.ClientException>` but not ``TransportError``: a response did arrive, or none was ever attempted.
 
-Body reads are covered too: a connection dropped mid-body raises the same classes inside :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` and :meth:`read() <aioscraper.types.session.Response.read>`.
+Body reads are covered too: a connection dropped mid-body raises the same classes, from the request itself or, with :ref:`buffer_body <body-buffering>` off, inside :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` and :meth:`read() <aioscraper.types.session.Response.read>`.
 
 One case stays the client's own, because the backends do not agree on what it is: a body the client could not decode. httpx raises ``DecodingError``, while aiohttp reports a broken ``Content-Encoding`` as the same ``ClientPayloadError`` it uses for a truncated body, which arrives as ``ConnectionFailed``.
 
@@ -116,7 +116,7 @@ Behavior
 --------
 
 - **Redirects.** The httpx client is pinned to the ``Request.max_redirects`` default so every backend follows the same number of them; httpx would otherwise use its own default of 20.
-- **Response bodies.** All of them stream: aiohttp through ``content.iter_chunked``, httpx through a ``stream=True`` send closed with the request context. :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` and :meth:`read() <aioscraper.types.session.Response.read>` behave the same everywhere.
+- **Response bodies.** All of them stream when :ref:`buffer_body <body-buffering>` is off: aiohttp through ``content.iter_chunked``, httpx through a ``stream=True`` send closed with the request context. :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` and :meth:`read() <aioscraper.types.session.Response.read>` behave the same everywhere.
 - **Cookies.** ``Response.cookies`` is a ``SimpleCookie`` on every backend; httpx's own cookie jar is converted.
 - **Response headers.** ``Response.headers`` is a ``multidict.CIMultiDictProxy`` on every backend: ``headers[name]`` is the first value of a repeated header, ``headers.getall(name)`` all of them. httpx's own ``Headers``, which joins repeated values on lookup, is converted. Names keep the case the client parsed them with - httpx lowercases them - and lookups ignore it.
 - **URLs.** ``params`` extend the query the URL already carries on every backend, so ``?tag=old`` with ``params={"tag": "new"}`` is sent as ``?tag=old&tag=new``. On httpx they are merged into the URL before the request is built.

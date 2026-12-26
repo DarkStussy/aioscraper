@@ -40,7 +40,9 @@ class StreamingScraper:
         self.errors: list[Exception] = []
 
     async def __call__(self, schedule_request: ScheduleRequest):
-        await schedule_request(Request(url=self._stream_url, callback=self.stream, errback=self.on_error))
+        await schedule_request(
+            Request(url=self._stream_url, callback=self.stream, errback=self.on_error, buffer_body=False),
+        )
 
     async def stream(self, response: Response, schedule_request: ScheduleRequest):
         async for chunk in response.iter_bytes(self._chunk_size):

@@ -218,32 +218,35 @@ error message.
 That product is what a run holds, not what it peaks at. Assembling a body into ``bytes`` needs about twice
 its size while the copy is made, and :meth:`text() <aioscraper.types.session.Response.text>` and
 :meth:`json() <aioscraper.types.session.Response.json>` hold the decoded string alongside it. Size a
-memory limit above the product, or stream with :meth:`iter_bytes()
-<aioscraper.types.session.Response.iter_bytes>`, which buffers nothing.
+memory limit above the product, or turn :ref:`buffer_body <body-buffering>` off and stream with
+:meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>`, which buffers nothing.
 
 .. _body-buffering:
 
 Body buffering
 --------------
 
-A response reaches its callback with the body still on the socket, so a connection that dies mid-body
-fails inside the callback - past the retry policy, which ends when the handler returns. The failure
-reaches the errback unretried, and the adaptive rate limiter has already recorded the request as a
-success at the latency of its headers.
+``buffer_body`` (``SESSION_BUFFER_BODY``), on by default, reads the body before the callback runs. The
+read is part of the request: a connection that dies mid-body is retried like any other transport
+failure, and the latency the adaptive rate limiter records covers the whole response.
+:meth:`read() <aioscraper.types.session.Response.read>` and :meth:`iter_bytes()
+<aioscraper.types.session.Response.iter_bytes>` replay the buffer.
 
-``buffer_body`` (``SESSION_BUFFER_BODY``) reads the body first, moving both inside the request: the read
-is retried like any other transport failure, and the recorded latency covers the whole response.
+The body stays in memory for the whole callback. A callback that streams a large download to disk, or
+one that never looks at the body, turns the buffering off for its request:
 
 .. code-block:: python
 
     from aioscraper import Request
 
-    request = Request("https://api.example.com/data", buffer_body=True)
+    request = Request("https://api.example.com/export", callback=save, buffer_body=False)
 
-:meth:`read() <aioscraper.types.session.Response.read>` and :meth:`iter_bytes()
-<aioscraper.types.session.Response.iter_bytes>` replay the buffer, and ``max_response_body_size`` still
-applies. It is off by default: a buffered body stays in memory for the whole callback, which a callback
-streaming a large download to disk does not want.
+The callback then gets the response with the body still on the socket. A connection that dies mid-body
+fails inside the callback, past the retry policy: the failure reaches the errback unretried, and the
+adaptive rate limiter has already recorded the request as a success at the latency of its headers.
+
+``max_response_body_size`` applies either way. With the cap disabled and the buffering on, a body of any
+size is read into memory whole.
 
 See :ref:`reading the response body <response-body>` for the streaming contract these limits apply to.
 

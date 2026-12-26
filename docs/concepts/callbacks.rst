@@ -51,20 +51,18 @@ A callback handles a successful response; an errback handles a terminal failure,
 Reading the response body
 -------------------------
 
-The body is streamed from the open connection, which the backend closes once the middleware chain and
-the callback return. **Reading from the connection has to happen inside the callback**: a
-:class:`Response <aioscraper.types.session.Response>` whose body was never read has nothing left to
-read from afterwards. A body already buffered - by :meth:`read() <aioscraper.types.session.Response.read>`
-in the callback, or before it under :ref:`buffer_body <body-buffering>` - stays on the response and
-can be read again at any time, connection or no connection.
+The body is read into memory before the callback runs, stays on the
+:class:`Response <aioscraper.types.session.Response>` and can be read again at any time. A request with
+:ref:`buffer_body <body-buffering>` off leaves it on the open connection instead, which the backend
+closes once the middleware chain and the callback return. **Reading from the connection has to happen
+inside the callback**: a body that was never read has nothing left to read from afterwards.
 
 - :meth:`read() <aioscraper.types.session.Response.read>` buffers the whole body, so ``read()``,
   :meth:`text() <aioscraper.types.session.Response.text>` and
   :meth:`json() <aioscraper.types.session.Response.json>` can be called repeatedly.
-- :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` streams it chunk by chunk and
-  buffers nothing. Breaking out of the loop early is allowed; the rest of the body is discarded when
-  the request context closes. Iterating a body that :meth:`read` already buffered replays it from
-  memory.
+- :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` streams an unbuffered body chunk
+  by chunk and keeps nothing. Breaking out of the loop early is allowed; the rest of the body is
+  discarded when the request context closes. A buffered body is replayed from memory.
 - Mixing the two on an unbuffered body raises :class:`StreamConsumed
   <aioscraper.exceptions.StreamConsumed>`: after streaming, ``read()`` has nothing left to return.
 
@@ -72,22 +70,25 @@ can be read again at any time, connection or no connection.
 
     import hashlib
 
-    from aioscraper.types import Response
+    from aioscraper import Request, Response
 
 
-    async def checksum(response: Response) -> str:
+    async def checksum(response: Response):
         digest = hashlib.sha256()
         async for chunk in response.iter_bytes():
             digest.update(chunk)
 
-        return digest.hexdigest()
+        print(response.url, digest.hexdigest())
+
+
+    request = Request("https://example.com/archive.zip", callback=checksum, buffer_body=False)
 
 The callback runs on the event loop, so a sink that blocks - a file, a socket, a database driver
 without async support - has to be pushed off it, for example with ``asyncio.to_thread``.
 
-:ref:`max_response_body_size <body-limits>` applies to both reads, so an oversized body raises
-:class:`ResponseTooLarge <aioscraper.exceptions.ResponseTooLarge>` inside the callback, which routes it
-to ``errback``.
+:ref:`max_response_body_size <body-limits>` applies either way. An oversized body raises
+:class:`ResponseTooLarge <aioscraper.exceptions.ResponseTooLarge>`, before the callback runs or, unbuffered,
+inside it, and reaches ``errback``.
 
 .. autoclass:: aioscraper.types.session.Request
    :members:

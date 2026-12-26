@@ -239,7 +239,7 @@ class RequestManager:
         max_error_body_size: int = DEFAULT_MAX_ERROR_BODY_SIZE,
         stats: RunStats | None = None,
         *,
-        buffer_body: bool = False,
+        buffer_body: bool = True,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
     ):

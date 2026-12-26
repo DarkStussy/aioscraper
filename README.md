@@ -96,7 +96,6 @@ async def get_repos(schedule_request: ScheduleRequest):
 
 
 async def parse_repo(response: Response, pipeline: Pipeline):
-    # the body has to be read here: the connection is released when the callback returns
     data = await response.json()
     await pipeline(
         RepoStats(

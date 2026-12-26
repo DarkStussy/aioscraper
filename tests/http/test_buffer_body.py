@@ -62,10 +62,10 @@ def _configure(scraper: MockAIOScraper, **session_kwargs: object):
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_body_is_retried_when_buffered(mock_aioscraper: MockAIOScraper):
+async def test_a_truncated_body_is_retried_by_default(mock_aioscraper: MockAIOScraper):
     handler, attempts = _truncate_until(succeed_from=2)
     mock_aioscraper.server.add(_URL, handler=handler, repeat=2)
-    scraper = _Scraper(buffer_body=True)
+    scraper = _Scraper()
     mock_aioscraper(scraper)
     _configure(mock_aioscraper)
 
@@ -85,7 +85,7 @@ async def test_a_truncated_body_is_not_retried_without_buffering(mock_aioscraper
     mock_aioscraper.server.add(_URL, handler=handler, repeat=2)
     scraper = _Scraper()
     mock_aioscraper(scraper)
-    _configure(mock_aioscraper)
+    _configure(mock_aioscraper, buffer_body=False)
 
     async with mock_aioscraper:
         result = await mock_aioscraper.wait()

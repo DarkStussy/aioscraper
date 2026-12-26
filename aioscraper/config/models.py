@@ -188,8 +188,9 @@ class SessionConfig:
         max_response_body_size (int | None): Cap on a response body in bytes, 32 MiB by default;
             ``None`` disables it
         max_error_body_size (int): Bytes of a failed response read into the ``HTTPException`` message
-        buffer_body (bool): Whether to read a response body before the callback runs;
-            ``Request.buffer_body`` overrides it per request
+        buffer_body (bool): Whether to read a response body before the callback runs, on by default:
+            a failure reading it is then retried. ``Request.buffer_body`` overrides it per request,
+            which a callback streaming a large body needs
         retry (RequestRetryConfig): Controls built-in retry behavior
         rate_limit (RateLimitConfig): Controls built-in rate limiting behavior
     """
@@ -207,7 +208,7 @@ class SessionConfig:
         default=DEFAULT_MAX_ERROR_BODY_SIZE,
         validator=RangeValidator(min_value=0),
     )
-    buffer_body: bool = False
+    buffer_body: bool = True
     retry: RequestRetryConfig = RequestRetryConfig()
     rate_limit: RateLimitConfig = RateLimitConfig()
 
