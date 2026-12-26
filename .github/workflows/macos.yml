@@ -40,7 +40,7 @@ jobs:
         run: uv sync --python ${{ matrix.python-version }} --extra aiohttp --extra httpx --extra httpx2
 
       - name: Type check
-        run: uv run --python ${{ matrix.python-version }} basedpyright aioscraper tests
+        run: uv run --python ${{ matrix.python-version }} basedpyright recado tests
 
       - name: Run tests
         run: uv run --python ${{ matrix.python-version }} pytest -v

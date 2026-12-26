@@ -8,13 +8,13 @@ import pytest
 from aiohttp import ClientTimeout
 from aiohttp.helpers import BasicAuth
 
-from aioscraper.core.session._httpx import BaseHttpxSession
-from aioscraper.core.session.aiohttp import AiohttpSession
-from aioscraper.core.session.httpx import HttpxSession
-from aioscraper.core.session.httpx2 import Httpx2Session
-from aioscraper.exceptions import UnsupportedRequestOption
-from aioscraper.types import Request
-from aioscraper.types.session import DEFAULT_MAX_REDIRECTS
+from recado.core.session._httpx import BaseHttpxSession
+from recado.core.session.aiohttp import AiohttpSession
+from recado.core.session.httpx import HttpxSession
+from recado.core.session.httpx2 import Httpx2Session
+from recado.exceptions import UnsupportedRequestOption
+from recado.types import Request
+from recado.types.session import DEFAULT_MAX_REDIRECTS
 
 UNSUPPORTED_BY_HTTPX = (
     pytest.param({"proxy": "http://proxy:8080"}, "proxy", id="proxy"),

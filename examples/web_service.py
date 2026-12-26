@@ -7,7 +7,7 @@ FastAPI-specific: any framework with a startup/shutdown hook wires up the same w
 
 Requires fastapi:
 
-    $ pip install "aioscraper[aiohttp]" "fastapi[standard]"
+    $ pip install "recado[aiohttp]" "fastapi[standard]"
 
 Run it:
 
@@ -27,7 +27,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, HTTPException
 from fastapi import Request as WebRequest
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest
+from recado import AIOScraper, Request, Response, ScheduleRequest
 
 logger = logging.getLogger("web_service")
 

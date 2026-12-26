@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from aioscraper.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

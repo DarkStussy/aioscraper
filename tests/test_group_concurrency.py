@@ -4,13 +4,13 @@ import warnings
 
 import pytest
 
-from aioscraper.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
-from aioscraper.core.request_manager import RequestManager
-from aioscraper.core.session import BaseRequestContextManager, BaseSession
-from aioscraper.core.stats import RunStats
-from aioscraper.exceptions import TransportTimeout
-from aioscraper.holders import MiddlewareHolder
-from aioscraper.types import GroupPolicy, Request, Response
+from recado.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
+from recado.core.request_manager import RequestManager
+from recado.core.session import BaseRequestContextManager, BaseSession
+from recado.core.stats import RunStats
+from recado.exceptions import TransportTimeout
+from recado.holders import MiddlewareHolder
+from recado.types import GroupPolicy, Request, Response
 from tests.helpers import wait_and_settle, wait_for
 from tests.mocks import make_response
 

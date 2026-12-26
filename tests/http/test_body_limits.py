@@ -1,9 +1,9 @@
 import pytest
 from aiohttp import web
 
-from aioscraper.config import Config, SessionConfig
-from aioscraper.exceptions import HTTPException, ResponseTooLarge
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import Config, SessionConfig
+from recado.exceptions import HTTPException, ResponseTooLarge
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 BODY_SIZE = 256 * 1024

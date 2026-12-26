@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug or unexpected behavior in aioscraper
+description: Report a bug or unexpected behavior in recado
 labels: ["potential bug"]
 body:
   - type: markdown
@@ -22,7 +22,7 @@ body:
       label: Steps to Reproduce
       description: Provide a minimal code example to reproduce the issue.
       placeholder: |
-        from aioscraper import AIOScraper, Request, Response, ScheduleRequest
+        from recado import AIOScraper, Request, Response, ScheduleRequest
 
         scraper = AIOScraper()
 
@@ -68,8 +68,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: aioscraper version
-      description: "Output of: `pip show aioscraper | grep Version`"
+      label: recado version
+      description: "Output of: `pip show recado | grep Version`"
       placeholder: "0.1.0"
     validations:
       required: true
@@ -109,9 +109,9 @@ body:
     id: dependencies
     attributes:
       label: Dependencies
-      description: "Output of: `pip list | grep -E '(aioscraper|aiohttp|httpx|aiojobs)'`"
+      description: "Output of: `pip list | grep -E '(recado|aiohttp|httpx|aiojobs)'`"
       placeholder: |
-        aioscraper    0.1.0
+        recado        0.1.0
         aiohttp       3.9.0
         aiojobs       1.2.0
       render: shell
@@ -154,7 +154,7 @@ body:
       options:
         - label: I have searched existing issues to avoid duplicates
           required: true
-        - label: I have tested with the latest version of aioscraper
+        - label: I have tested with the latest version of recado
           required: true
         - label: I have provided a minimal reproducible example
           required: true

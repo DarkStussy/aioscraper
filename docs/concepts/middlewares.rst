@@ -12,9 +12,9 @@ The middleware signature is ``async def middleware(call_next, request) -> Respon
 
 .. code-block:: python
 
-    from aioscraper import AIOScraper, Request, Response
-    from aioscraper.exceptions import HTTPException
-    from aioscraper.types import RequestHandler, RequestMiddleware, ScheduleRequest
+    from recado import AIOScraper, Request, Response
+    from recado.exceptions import HTTPException
+    from recado.types import RequestHandler, RequestMiddleware, ScheduleRequest
 
     scraper = AIOScraper()
 
@@ -66,7 +66,7 @@ Each middleware wraps the next one, and the innermost one wraps dispatch. A midd
 When a queued request is dispatched:
 
 - Middlewares run outer-to-inner. Each can mutate the request before awaiting ``call_next``.
-- Dispatch issues the HTTP request. On a status of ``400`` or above it raises :class:`HTTPException <aioscraper.exceptions.HTTPException>`.
+- Dispatch issues the HTTP request. On a status of ``400`` or above it raises :class:`HTTPException <recado.exceptions.HTTPException>`.
 - If the request's group is waiting out a ``Retry-After`` by then, nothing is sent and the chain runs again later: see :ref:`middleware-pause`.
 - The chain unwinds back outer-ward; each middleware can inspect the returned ``Response`` (or ``None``) or catch the propagating exception.
 - The request's ``callback`` runs on a non-``None`` ``Response``; ``errback`` runs if an exception reaches the top. Returning ``None`` from a middleware signals the request was handled internally — neither callback nor errback fires.

@@ -2,10 +2,10 @@ from dataclasses import dataclass
 
 import pytest
 
-from aioscraper.config import Config, RequestRetryConfig, SessionConfig
-from aioscraper.core import AIOScraper
-from aioscraper.core.errors import RunResult
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import Config, RequestRetryConfig, SessionConfig
+from recado.core import AIOScraper
+from recado.core.errors import RunResult
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

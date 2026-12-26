@@ -1,5 +1,5 @@
-from aioscraper._helpers.http import parse_retry_after
-from aioscraper.exceptions import HTTPException
+from recado._helpers.http import parse_retry_after
+from recado.exceptions import HTTPException
 
 
 def test_parse_retry_after_seconds():

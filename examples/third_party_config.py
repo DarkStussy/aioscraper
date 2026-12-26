@@ -6,12 +6,12 @@ group_by and should_retry are AIOScraper arguments, not config fields. The field
 object indirectly need a converter: session.ssl takes a CA bundle path, and the exception tuples
 take dotted paths.
 
-This one uses dature, which needs Python 3.12 - one minor above aioscraper's own floor - and its
+This one uses dature, which needs Python 3.12 - one minor above recado's own floor - and its
 TOML extra:
 
-    $ pip install "aioscraper[aiohttp]" "dature[toml]"
+    $ pip install "recado[aiohttp]" "dature[toml]"
 
-Write aioscraper.toml next to this file:
+Write recado.toml next to this file:
 
     [session]
     timeout = 20.0
@@ -22,8 +22,8 @@ Write aioscraper.toml next to this file:
     attempts = 5
     backoff = "exponential_jitter"
     exceptions = [
-        "aioscraper.exceptions.TransportTimeout",
-        "aioscraper.exceptions.ConnectionFailed",
+        "recado.exceptions.TransportTimeout",
+        "recado.exceptions.ConnectionFailed",
     ]
 
     [session.rate_limit]
@@ -46,10 +46,10 @@ import ssl
 
 import dature
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest, run_scraper
-from aioscraper.config import Config
-from aioscraper.config.converters import parse_exception, parse_ssl
-from aioscraper.types import GroupPolicy
+from recado import AIOScraper, Request, Response, ScheduleRequest, run_scraper
+from recado.config import Config
+from recado.config.converters import parse_exception, parse_ssl
+from recado.types import GroupPolicy
 
 # the two fields a file can only name, not hold
 TYPE_LOADERS = {ssl.SSLContext: parse_ssl, type[BaseException]: parse_exception}
@@ -70,15 +70,15 @@ def should_retry(request: Request, exc: Exception, retries: int) -> bool | None:
 
 
 def load() -> Config:
-    """Read the TOML file, then let AIOSCRAPER_-prefixed variables override it.
+    """Read the TOML file, then let RECADO_-prefixed variables override it.
 
-    dature nests with a double underscore, so AIOSCRAPER_SESSION__RETRY__ATTEMPTS=9 sets
+    dature nests with a double underscore, so RECADO_SESSION__RETRY__ATTEMPTS=9 sets
     session.retry.attempts. The names load_config() reads are unrelated and are not consulted here.
     The field validators run either way.
     """
     return dature.load(
-        dature.Toml11Source(file="aioscraper.toml"),
-        dature.EnvSource(prefix="AIOSCRAPER_"),
+        dature.Toml11Source(file="recado.toml"),
+        dature.EnvSource(prefix="RECADO_"),
         schema=Config,
         type_loaders=TYPE_LOADERS,
     )

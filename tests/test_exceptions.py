@@ -6,7 +6,7 @@ from typing import Callable
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from aioscraper.exceptions import (
+from recado.exceptions import (
     AIOScraperException,
     ConnectionFailed,
     HTTPException,

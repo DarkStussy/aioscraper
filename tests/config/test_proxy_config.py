@@ -4,13 +4,13 @@ from typing import AsyncIterator
 
 import pytest
 
-from aioscraper.config import HttpBackend, SessionConfig
-from aioscraper.core.session import get_sessionmaker
-from aioscraper.core.session._httpx import BaseHttpxSession
-from aioscraper.core.session.httpx import HttpxSession
-from aioscraper.core.session.httpx2 import Httpx2Session
-from aioscraper.exceptions import TransportError
-from aioscraper.types.session import DEFAULT_MAX_REDIRECTS, Request
+from recado.config import HttpBackend, SessionConfig
+from recado.core.session import get_sessionmaker
+from recado.core.session._httpx import BaseHttpxSession
+from recado.core.session.httpx import HttpxSession
+from recado.core.session.httpx2 import Httpx2Session
+from recado.exceptions import TransportError
+from recado.types.session import DEFAULT_MAX_REDIRECTS, Request
 
 
 @pytest.fixture(params=[HttpxSession, Httpx2Session], ids=["httpx", "httpx2"])

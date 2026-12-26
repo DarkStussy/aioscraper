@@ -1,7 +1,7 @@
 import pytest
 
-from aioscraper.exceptions import TooManyRedirects
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.exceptions import TooManyRedirects
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

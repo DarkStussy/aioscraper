@@ -1,6 +1,6 @@
 import pytest
 
-from aioscraper.exceptions import ResponseTooLarge, StreamConsumed
+from recado.exceptions import ResponseTooLarge, StreamConsumed
 from tests.mocks import make_response
 
 

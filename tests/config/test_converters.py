@@ -2,21 +2,21 @@ import ssl
 
 import pytest
 
-from aioscraper.config.converters import parse_exception, parse_ssl
-from aioscraper.exceptions import TransportTimeout
+from recado.config.converters import parse_exception, parse_ssl
+from recado.exceptions import TransportTimeout
 
 
 def test_parse_exception_imports_a_dotted_path():
-    assert parse_exception("aioscraper.exceptions.TransportTimeout") is TransportTimeout
+    assert parse_exception("recado.exceptions.TransportTimeout") is TransportTimeout
 
 
 @pytest.mark.parametrize(
     ("path", "match", "cause"),
     [
         ("TransportTimeout", "fully qualified", None),
-        ("aioscraper.nonexistent.Boom", "Cannot import", ModuleNotFoundError),
-        ("aioscraper.exceptions.NoSuchError", "Cannot import", AttributeError),
-        ("aioscraper.config.Config", "not an exception type", None),
+        ("recado.nonexistent.Boom", "Cannot import", ModuleNotFoundError),
+        ("recado.exceptions.NoSuchError", "Cannot import", AttributeError),
+        ("recado.config.Config", "not an exception type", None),
     ],
 )
 def test_parse_exception_rejects_a_bad_path(path: str, match: str, cause: type[Exception] | None):

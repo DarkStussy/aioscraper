@@ -3,7 +3,7 @@ from typing import AsyncIterator, Callable
 
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from aioscraper.types import Response
+from recado.types import Response
 
 
 def byte_stream(body: bytes, *, calls: list[int] | None = None) -> Callable[[int], AsyncIterator[bytes]]:

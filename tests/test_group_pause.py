@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
 
-from aioscraper.config import (
+from recado.config import (
     AdaptiveRateLimitConfig,
     Config,
     RateLimitConfig,
@@ -13,13 +13,13 @@ from aioscraper.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from aioscraper.core.request_manager import RequestManager
-from aioscraper.core.session import BaseRequestContextManager, BaseSession
-from aioscraper.core.stats import RunStats
-from aioscraper.exceptions import HTTPException
-from aioscraper.holders import MiddlewareHolder
-from aioscraper.types import Request, RequestHandler, Response, ScheduleRequest
-from aioscraper.types.session import Attempt
+from recado.core.request_manager import RequestManager
+from recado.core.session import BaseRequestContextManager, BaseSession
+from recado.core.stats import RunStats
+from recado.exceptions import HTTPException
+from recado.holders import MiddlewareHolder
+from recado.types import Request, RequestHandler, Response, ScheduleRequest
+from recado.types.session import Attempt
 from tests.helpers import wait_and_settle, wait_for
 from tests.mocks import MockAIOScraper, MockResponse, make_response
 

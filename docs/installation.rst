@@ -9,27 +9,27 @@ Requirements
 
 Install with an HTTP backend
 ----------------------------
-``aioscraper`` ships without an HTTP client, so install one of the extras - without it, no request can be sent:
+``recado`` ships without an HTTP client, so install one of the extras - without it, no request can be sent:
 
 .. code-block:: bash
 
    # aiohttp with its own speedups extra: aiodns for DNS resolution,
    # Brotli and backports.zstd for decoding those response encodings
-   pip install "aioscraper[aiohttp-speedups]"
+   pip install "recado[aiohttp-speedups]"
 
    # aiohttp with none of those
-   pip install "aioscraper[aiohttp]"
+   pip install "recado[aiohttp]"
 
    # httpx
-   pip install "aioscraper[httpx]"
+   pip install "recado[httpx]"
 
    # httpx2, the Pydantic-maintained fork of httpx
-   pip install "aioscraper[httpx2]"
+   pip install "recado[httpx2]"
 
    # several at once, to choose between them per run
-   pip install "aioscraper[aiohttp-speedups,httpx]"
+   pip install "recado[aiohttp-speedups,httpx]"
 
-At runtime ``aioscraper`` will use ``aiohttp`` when available, then ``httpx``, then ``httpx2``.
+At runtime ``recado`` will use ``aiohttp`` when available, then ``httpx``, then ``httpx2``.
 
 You can explicitly set the backend by setting the ``SESSION_HTTP_BACKEND`` environment variable to ``aiohttp``, ``httpx`` or ``httpx2``.
 
@@ -37,9 +37,9 @@ Backend differences
 -------------------
 
 httpx resolves proxies per transport and redirect limits per client, so these
-:class:`~aioscraper.types.Request` fields cannot vary per request on that backend - or on
+:class:`~recado.types.Request` fields cannot vary per request on that backend - or on
 ``httpx2``, which keeps its API - and raise
-:class:`~aioscraper.exceptions.UnsupportedRequestOption`:
+:class:`~recado.exceptions.UnsupportedRequestOption`:
 
 - ``proxy`` - set ``SessionConfig.proxy`` instead
 - ``proxy_auth`` - embed the credentials in the ``SessionConfig.proxy`` URL
@@ -55,7 +55,7 @@ Optional: install with ``uvloop`` (POSIX)
 
 .. code-block:: bash
 
-   pip install "aioscraper[uvloop]"
+   pip install "recado[uvloop]"
 
 If you plan to use ``--uvloop`` in the CLI, install this extra on supported platforms.
 

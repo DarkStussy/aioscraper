@@ -2,8 +2,8 @@ import logging
 
 import pytest
 
-from aioscraper.config import load_config
-from aioscraper.exceptions import ConfigValidationError
+from recado.config import load_config
+from recado.exceptions import ConfigValidationError
 
 
 def test_load_config_reads_env_overrides(monkeypatch):

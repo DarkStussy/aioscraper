@@ -1,9 +1,9 @@
 from dataclasses import replace
 
-from aioscraper.config import Config, RequestRetryConfig
-from aioscraper.core import AIOScraper
-from aioscraper.core.errors import RunResult
-from aioscraper.types import Scraper
+from recado.config import Config, RequestRetryConfig
+from recado.core import AIOScraper
+from recado.core.errors import RunResult
+from recado.types import Scraper
 
 from .server import MockServer
 

@@ -1,7 +1,7 @@
 import pytest
 
-from aioscraper.exceptions import ClientException, HTTPException
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.exceptions import ClientException, HTTPException
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

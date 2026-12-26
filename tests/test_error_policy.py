@@ -6,8 +6,8 @@ from textwrap import dedent
 
 import pytest
 
-from aioscraper.cli.__main__ import main
-from aioscraper.config import (
+from recado.cli.__main__ import main
+from recado.config import (
     Config,
     ErrorPolicy,
     ExecutionConfig,
@@ -16,12 +16,12 @@ from aioscraper.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from aioscraper.core import AIOScraper
-from aioscraper.core.errors import ErrorCollector, RunResult
-from aioscraper.core.request_manager import RequestManager
-from aioscraper.core.runner import _run_scraper
-from aioscraper.holders import MiddlewareHolder
-from aioscraper.types import Request, Response
+from recado.core import AIOScraper
+from recado.core.errors import ErrorCollector, RunResult
+from recado.core.request_manager import RequestManager
+from recado.core.runner import _run_scraper
+from recado.holders import MiddlewareHolder
+from recado.types import Request, Response
 from tests.mocks import MockAIOScraper, MockResponse
 from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
@@ -158,8 +158,8 @@ def _entrypoint(tmp_path: Path, policy: ErrorPolicy | None = None) -> Path:
     path = tmp_path / "failing_scraper.py"
     path.write_text(
         dedent(f"""
-        from aioscraper import AIOScraper, Request
-        from aioscraper.config import Config, ErrorPolicy, ExecutionConfig, RequestRetryConfig, SessionConfig
+        from recado import AIOScraper, Request
+        from recado.config import Config, ErrorPolicy, ExecutionConfig, RequestRetryConfig, SessionConfig
 
         scraper = AIOScraper(config=Config({session}{execution}))
 
@@ -199,8 +199,8 @@ def _slow_entrypoint(tmp_path: Path) -> Path:
         dedent("""
         import asyncio
 
-        from aioscraper import AIOScraper
-        from aioscraper.config import Config, ExecutionConfig
+        from recado import AIOScraper
+        from recado.config import Config, ExecutionConfig
 
         scraper = AIOScraper(config=Config(execution=ExecutionConfig(timeout=0.05)))
 
@@ -226,7 +226,7 @@ def test_cli_exits_zero_without_errors(tmp_path: Path):
     path = tmp_path / "clean_scraper.py"
     path.write_text(
         dedent("""
-        from aioscraper import AIOScraper
+        from recado import AIOScraper
 
         scraper = AIOScraper()
         """),
@@ -337,7 +337,7 @@ def test_cli_exits_130_when_stopped_by_signal(tmp_path: Path, monkeypatch: pytes
     async def fake_run_scraper(scraper) -> RunResult:
         return RunResult(interrupted=True)
 
-    monkeypatch.setattr("aioscraper.cli.__main__.run_scraper", fake_run_scraper)
+    monkeypatch.setattr("recado.cli.__main__.run_scraper", fake_run_scraper)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.FAIL))]) == 130
 
@@ -346,7 +346,7 @@ def test_cli_does_not_waive_a_canceled_run(tmp_path: Path, monkeypatch: pytest.M
     async def fake_run_scraper(scraper) -> RunResult:
         return RunResult(canceled=True)
 
-    monkeypatch.setattr("aioscraper.cli.__main__.run_scraper", fake_run_scraper)
+    monkeypatch.setattr("recado.cli.__main__.run_scraper", fake_run_scraper)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.LOG)), "--allow-partial-success"]) == 1
 

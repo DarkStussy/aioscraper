@@ -7,13 +7,13 @@ from aiohttp.web import BaseRequest
 from httpx import AsyncClient
 from httpx2 import AsyncClient as AsyncClient2
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest
-from aioscraper.config import Config, HttpBackend, SessionConfig
-from aioscraper.core.session import BaseSession, get_sessionmaker
-from aioscraper.core.session.aiohttp import AiohttpSession
-from aioscraper.core.session.httpx import HttpxSession
-from aioscraper.core.session.httpx2 import Httpx2Session
-from aioscraper.exceptions import AIOScraperException
+from recado import AIOScraper, Request, Response, ScheduleRequest
+from recado.config import Config, HttpBackend, SessionConfig
+from recado.core.session import BaseSession, get_sessionmaker
+from recado.core.session.aiohttp import AiohttpSession
+from recado.core.session.httpx import HttpxSession
+from recado.core.session.httpx2 import Httpx2Session
+from recado.exceptions import AIOScraperException
 from tests.mocks import MockResponse, MockServer
 from tests.mocks.client import patch_aiohttp, patch_httpx, patch_httpx2
 
@@ -69,7 +69,7 @@ async def test_injected_aiohttp_client_sends_and_stays_open(aiohttp_server: Mock
         await _scrape(AIOScraper(config=Config(), http_client=client), bodies)
         assert client.closed is False
 
-    # the client's own defaults reach the server: aioscraper does not rebuild it
+    # the client's own defaults reach the server: recado does not rebuild it
     assert seen == ["abc"]
     assert bodies == [{"ok": True}]
 

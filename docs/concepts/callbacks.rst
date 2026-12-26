@@ -17,8 +17,8 @@ A callback handles a successful response; an errback handles a terminal failure,
 
     import logging
 
-    from aioscraper import AIOScraper, Request, Response, ScheduleRequest, Pipeline
-    from aioscraper.exceptions import HTTPException
+    from recado import AIOScraper, Request, Response, ScheduleRequest, Pipeline
+    from recado.exceptions import HTTPException
 
     scraper = AIOScraper()
 
@@ -52,25 +52,25 @@ Reading the response body
 -------------------------
 
 The body is read into memory before the callback runs, stays on the
-:class:`Response <aioscraper.types.session.Response>` and can be read again at any time. A request with
+:class:`Response <recado.types.session.Response>` and can be read again at any time. A request with
 :ref:`buffer_body <body-buffering>` off leaves it on the open connection instead, which the backend
 closes once the middleware chain and the callback return. **Reading from the connection has to happen
 inside the callback**: a body that was never read has nothing left to read from afterwards.
 
-- :meth:`read() <aioscraper.types.session.Response.read>` buffers the whole body, so ``read()``,
-  :meth:`text() <aioscraper.types.session.Response.text>` and
-  :meth:`json() <aioscraper.types.session.Response.json>` can be called repeatedly.
-- :meth:`iter_bytes() <aioscraper.types.session.Response.iter_bytes>` streams an unbuffered body chunk
+- :meth:`read() <recado.types.session.Response.read>` buffers the whole body, so ``read()``,
+  :meth:`text() <recado.types.session.Response.text>` and
+  :meth:`json() <recado.types.session.Response.json>` can be called repeatedly.
+- :meth:`iter_bytes() <recado.types.session.Response.iter_bytes>` streams an unbuffered body chunk
   by chunk and keeps nothing. Breaking out of the loop early is allowed; the rest of the body is
   discarded when the request context closes. A buffered body is replayed from memory.
 - Mixing the two on an unbuffered body raises :class:`StreamConsumed
-  <aioscraper.exceptions.StreamConsumed>`: after streaming, ``read()`` has nothing left to return.
+  <recado.exceptions.StreamConsumed>`: after streaming, ``read()`` has nothing left to return.
 
 .. code-block:: python
 
     import hashlib
 
-    from aioscraper import Request, Response
+    from recado import Request, Response
 
 
     async def checksum(response: Response):
@@ -87,9 +87,9 @@ The callback runs on the event loop, so a sink that blocks - a file, a socket, a
 without async support - has to be pushed off it, for example with ``asyncio.to_thread``.
 
 :ref:`max_response_body_size <body-limits>` applies either way. An oversized body raises
-:class:`ResponseTooLarge <aioscraper.exceptions.ResponseTooLarge>`, before the callback runs or, unbuffered,
+:class:`ResponseTooLarge <recado.exceptions.ResponseTooLarge>`, before the callback runs or, unbuffered,
 inside it, and reaches ``errback``.
 
-.. autoclass:: aioscraper.types.session.Request
+.. autoclass:: recado.types.session.Request
    :members:
    :no-index:

@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from aioscraper.config.field_validators import (
+from recado.config.field_validators import (
     ChainValidator,
     ChoicesValidator,
     CustomValidator,

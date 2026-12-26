@@ -1,21 +1,21 @@
-# aioscraper
+# recado
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/DarkStussy/aioscraper/main/docs/static/aioscraper.png" alt="aioscraper logo" width="340">
+  <img src="https://raw.githubusercontent.com/darkstussy/recado/main/docs/static/recado.png" alt="recado logo" width="340">
 </p>
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![GitHub License](https://img.shields.io/github/license/darkstussy/aioscraper?color=brightgreen)
-[![PyPI - Version](https://img.shields.io/pypi/v/aioscraper?color=brightgreen)](https://pypi.org/project/aioscraper/)
-[![PyPI - Downloads](https://img.shields.io/pepy/dt/aioscraper?style=flat&label=downloads&color=brightgreen)](https://pepy.tech/project/aioscraper)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkstussy/aioscraper/tests.yml?style=flat&label=Tests)
-[![codecov](https://codecov.io/gh/darkstussy/aioscraper/branch/main/graph/badge.svg)](https://codecov.io/gh/darkstussy/aioscraper)
-[![Read the Docs](https://img.shields.io/readthedocs/aioscraper?color=brightgreen)](https://aioscraper.readthedocs.io/)
-![GitHub last commit](https://img.shields.io/github/last-commit/darkstussy/aioscraper?color=brightgreen)
+![GitHub License](https://img.shields.io/github/license/darkstussy/recado?color=brightgreen)
+[![PyPI - Version](https://img.shields.io/pypi/v/recado?color=brightgreen)](https://pypi.org/project/recado/)
+[![PyPI - Downloads](https://img.shields.io/pepy/dt/recado?style=flat&label=downloads&color=brightgreen)](https://pepy.tech/project/recado)
+![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkstussy/recado/tests.yml?style=flat&label=Tests)
+[![codecov](https://codecov.io/gh/darkstussy/recado/branch/main/graph/badge.svg)](https://codecov.io/gh/darkstussy/recado)
+[![Read the Docs](https://img.shields.io/readthedocs/recado?color=brightgreen)](https://recado.readthedocs.io/)
+![GitHub last commit](https://img.shields.io/github/last-commit/darkstussy/recado?color=brightgreen)
 
 ### An async Python framework for collecting data from APIs.
 
-You write requests and response handlers. aioscraper queues the requests, limits concurrency, and
+You write requests and response handlers. recado queues the requests, limits concurrency, and
 retries failed attempts. It has no selectors and no crawling engine - parse the response however you
 like, with BeautifulSoup or anything else (see [examples/quotes.py](examples/quotes.py)).
 
@@ -30,11 +30,11 @@ and you would otherwise be writing that machinery yourself. For a handful of req
 The core ships without an HTTP client, so pick one:
 
 ```bash
-pip install "aioscraper[aiohttp]"  # or [httpx], or [httpx2] - the Pydantic fork of httpx
+pip install "recado[aiohttp]"  # or [httpx], or [httpx2] - the Pydantic fork of httpx
 ```
 
 With one installed it is picked up automatically. Install several
-(`"aioscraper[aiohttp,httpx]"`) and `SESSION_HTTP_BACKEND` chooses between them - otherwise
+(`"recado[aiohttp,httpx]"`) and `SESSION_HTTP_BACKEND` chooses between them - otherwise
 `aiohttp` wins. `[aiohttp-speedups]` is the same backend plus aiohttp's own speedups extra:
 `aiodns`, `Brotli` and `backports.zstd`.
 
@@ -43,7 +43,7 @@ With one installed it is picked up automatically. Install several
 Create `scraper.py`:
 ```python
 import logging
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest, Pipeline
+from recado import AIOScraper, Request, Response, ScheduleRequest, Pipeline
 from dataclasses import dataclass
 
 logger = logging.getLogger("github_repos")
@@ -114,7 +114,7 @@ async def on_failure(exc: Exception, repo: str):
 
 Run it:
 ```bash
-aioscraper scraper
+recado scraper
 ```
 
 What's happening?
@@ -126,7 +126,7 @@ What's happening?
 5. `StatsPipeline.close()` runs once at the end, after every request has finished
 
 Retries are on by default. Rate limiting is not - turn it on, along with concurrency and timeouts, through
-[environment variables](https://aioscraper.readthedocs.io/en/latest/cli.html#configuration) before running this against a real API.
+[environment variables](https://recado.readthedocs.io/en/latest/cli.html#configuration) before running this against a real API.
 The settings that matter most at that point:
 
 - `SCHEDULER_CONCURRENT_REQUESTS` - how many requests are in flight at once, 64 by default.
@@ -140,7 +140,7 @@ The settings that matter most at that point:
   after consecutive successes.
 
 The CLI is one way to run a scraper; `run_scraper()` and the async context manager are the others,
-so aioscraper can also live inside a service you already have - see
+so recado can also live inside a service you already have - see
 [examples/web_service.py](examples/web_service.py).
 
 ## Examples
@@ -156,23 +156,23 @@ Runnable, commented scrapers live in [examples/](examples/):
 ## How it compares
 
 **Scrapy** is a crawler: selectors, link following, and a large ecosystem of built-in middleware. Use
-it to walk a website. aioscraper targets collecting data from APIs - it parses nothing for you, and
+it to walk a website. recado targets collecting data from APIs - it parses nothing for you, and
 a callback can schedule further requests from what it read, as [quotes.py](examples/quotes.py) does
 to follow pagination. It is plain asyncio, so it drops into an existing async app instead of owning
 the process.
 
 **`aiohttp` or `httpx` with your own semaphore and retry loop** works fine until you need per-group
 pacing, backpressure between the producer and the fetchers, backoff that respects `Retry-After`, and
-somewhere to put the results. That is roughly the code aioscraper already contains.
+somewhere to put the results. That is roughly the code recado already contains.
 
 ## Performance
 
 Throughput is stable across CPython 3.11-3.14; the numbers and the harness are in the
-[benchmarks](https://aioscraper.readthedocs.io/en/latest/benchmarks.html).
+[benchmarks](https://recado.readthedocs.io/en/latest/benchmarks.html).
 
 ## Documentation
 
-Full documentation at [aioscraper.readthedocs.io](https://aioscraper.readthedocs.io)
+Full documentation at [recado.readthedocs.io](https://recado.readthedocs.io)
 
 ## Changelog
 
@@ -180,7 +180,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
 ## Contributing
 
-Please see the [Contributing guide](https://aioscraper.readthedocs.io/en/latest/contributing.html) for workflow, tooling, and review expectations.
+Please see the [Contributing guide](https://recado.readthedocs.io/en/latest/contributing.html) for workflow, tooling, and review expectations.
 
 ## License
 

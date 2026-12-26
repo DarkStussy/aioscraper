@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from aioscraper.exceptions import InvalidURL
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.exceptions import InvalidURL
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 
