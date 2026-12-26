@@ -110,6 +110,8 @@ class AIOScraper:
         self._task: asyncio.Task[None] | None = None
         self._state = _State.CREATED
         self._timed_out = False
+        self._completed = False
+        self._cancel_requested = False
         self._closed = asyncio.Event()
         self._lifecycle = asyncio.Lock()
 
@@ -259,6 +261,7 @@ class AIOScraper:
         try:
             logger.debug("Starting executor")
             await executor.run()
+            self._completed = True
             logger.debug("Scraper execution completed successfully")
         finally:
             logger.debug("Closing executor resources")
@@ -317,9 +320,7 @@ class AIOScraper:
         if not done:
             logger.log(log_level, "wait timeout exceeded (%ss) - forcing shutdown", timeout)
             self._timed_out = True
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await self._cancel_run(task)
         elif not task.cancelled():
             # asyncio.wait does not surface the task's exception, so raise what the run failed with
             task.result()
@@ -328,6 +329,24 @@ class AIOScraper:
             return await self._closed_result()
 
         return self._result()
+
+    async def _cancel_run(self, task: asyncio.Task[None]):
+        "Cancel the run unless it is over, and wait until it settles."
+        if not task.done():
+            self._cancel_requested = True
+            task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await task
+
+    @property
+    def _canceled(self) -> bool:
+        "Whether the run was cut short. A cancellation landing in teardown, with the work done, is not that."
+        if self._completed:
+            return False
+
+        # a scraper raising CancelledError cancels the run with nobody asking for it
+        return self._cancel_requested or (self._task is not None and self._task.cancelled())
 
     @property
     def result(self) -> RunResult:
@@ -344,6 +363,7 @@ class AIOScraper:
             errors=self.errors,
             error_counts=self.error_counts,
             timed_out=self._timed_out,
+            canceled=self._canceled,
             requests_started=self._stats.requests_started,
             requests_succeeded=self._stats.requests_succeeded,
             requests_failed=self._stats.requests_failed,
@@ -372,9 +392,7 @@ class AIOScraper:
             self._state = _State.CLOSING
             try:
                 if self._task is not None:
-                    self._task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await self._task
+                    await self._cancel_run(self._task)
             finally:
                 self._state = _State.CLOSED
                 self._closed.set()

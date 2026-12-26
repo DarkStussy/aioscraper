@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from aioscraper.config import Config, SchedulerConfig
+from aioscraper.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
 from aioscraper.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
@@ -36,3 +36,35 @@ async def test_request_priority_order(mock_aioscraper: MockAIOScraper):
 
     assert scraper.order == [1, 2, 3]
     mock_aioscraper.server.assert_all_routes_handled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("per_group", [False, True])
+async def test_equal_priorities_are_first_in_first_out(mock_aioscraper: MockAIOScraper, per_group: bool):
+    order: list[int] = []
+
+    async def parse(index: int):
+        order.append(index)
+
+    @mock_aioscraper
+    async def run(schedule_request: ScheduleRequest):
+        for index in range(12):
+            await schedule_request(
+                Request(
+                    url="https://api.test.com/v1",
+                    callback=parse,
+                    cb_kwargs={"index": index},
+                    priority=-1 if index == 11 else 0,
+                ),
+            )
+
+    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="OK"), repeat=12)
+    mock_aioscraper.config = Config(
+        scheduler=SchedulerConfig(concurrent_requests=1),
+        session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group)),
+    )
+
+    async with mock_aioscraper:
+        await mock_aioscraper.wait()
+
+    assert order == [11, *range(11)]

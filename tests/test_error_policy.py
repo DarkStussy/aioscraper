@@ -342,6 +342,15 @@ def test_cli_exits_130_when_stopped_by_signal(tmp_path: Path, monkeypatch: pytes
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.FAIL))]) == 130
 
 
+def test_cli_does_not_waive_a_canceled_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    async def fake_run_scraper(scraper) -> RunResult:
+        return RunResult(canceled=True)
+
+    monkeypatch.setattr("aioscraper.cli.__main__.run_scraper", fake_run_scraper)
+
+    assert main([str(_entrypoint(tmp_path, ErrorPolicy.LOG)), "--allow-partial-success"]) == 1
+
+
 async def test_the_retained_error_cap_is_configurable(mock_aioscraper: MockAIOScraper):
     """Counts stay exact; only the exceptions kept alive with their tracebacks are dropped."""
     mock_aioscraper.server.add(

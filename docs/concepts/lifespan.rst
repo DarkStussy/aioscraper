@@ -76,7 +76,7 @@ A failed start is not a run: if the lifespan raises, it is unwound and the insta
 
 - On a closed scraper they return the recorded :class:`RunResult <aioscraper.core.errors.RunResult>`; on one that was never started they raise ``RuntimeError``, rather than reporting a clean run.
 - Both wait for teardown before reporting, so errors recorded while the executor closed are included.
-- The result describes the run, not the call: ``timed_out`` stays set on every later result.
+- The result describes the run, not the call: ``timed_out`` and ``canceled`` stay set on every later result.
 - A ``close()`` landing while ``wait()`` is in flight is reported the same way instead of canceling the call.
 
 :meth:`close() <aioscraper.core.scraper.AIOScraper.close>` can be called any number of times and from several tasks at once:

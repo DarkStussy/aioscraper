@@ -92,6 +92,10 @@ Three things end a run early, and they do not share a grace period:
 - **``shutdown()`` called in code** - waits ``execution.shutdown_timeout`` for the run to finish,
   then closes the scraper either way.
 
+A canceled run, and a ``close()`` on an unfinished one, drop the requests still queued. Requests in
+flight are canceled once the scrapers have cleaned up, and a ``schedule_request`` called by that cleanup
+drops its request without waiting for a free slot. The result comes back with ``canceled`` set.
+
 ``execution.shutdown_check_interval`` is the pause between drain checks while waiting for the
 scheduler and the queue to empty. The lifespan is shielded in every case, so teardown runs.
 
@@ -114,11 +118,13 @@ not recorded: handling it is the point of the callback.
   (``EXECUTION_MAX_RETAINED_ERRORS``, 100 by default) so a run failing millions of requests does not keep
   every traceback alive. ``0`` keeps none; the counts stay exact either way.
 - ``interrupted`` / ``timed_out`` - whether a signal or ``execution.timeout`` ended the run.
+- ``canceled`` - whether the run was cut short with work still to do, whatever the cause: a ``close()``
+  before it finished, an expired timeout, or a signal whose grace period ran out.
 - ``ok`` - true only when the run finished on its own with nothing recorded. A failure your ``errback``
   handled is not recorded, so it leaves ``ok`` true.
 - ``all_requests_succeeded`` - true when no request ended in failure, handled or not. It follows
   ``requests_failed``, so a failure a retry recovered from does not count, and work the run never
-  attempted is not covered - that is what ``interrupted`` and ``timed_out`` are for.
+  attempted is not covered - that is what ``canceled`` is for.
 - ``requests_started`` / ``requests_succeeded`` / ``requests_failed`` - attempts rather than requests: a
   retry starts another one, and only the attempt that ends a request counts as succeeded or failed.
   ``requests_failed`` covers failures an ``errback`` handled, which ``error_counts`` deliberately leaves out.
@@ -298,7 +304,7 @@ It is a ceiling, not a reservation. Groups still draw from the same ``scheduler.
 **Configuration options:**
 
 - ``per_group``: Pace each group separately rather than the run as a whole (default: ``False``).
-- ``default_interval``: Delay in seconds between requests - within each group, or across the whole run when ``per_group`` is off (default: ``0.0``).
+- ``default_interval``: Delay in seconds between requests - within each group, or across the whole run when ``per_group`` is off (default: ``0.0``, no pause).
 - ``cleanup_timeout``: Timeout in seconds for cleaning up inactive request groups (default: ``60.0``).
 - ``group_concurrency``: Ceiling on one group's requests in flight, ``0`` for no ceiling (default: ``0``). Requires ``per_group``.
 - ``adaptive``: Enable :ref:`adaptive rate limiting <adaptive-rate-limiting>` (default: ``None``). Requires ``per_group``.
@@ -342,8 +348,8 @@ goes to :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` and not to ``Ra
 A policy that leaves ``concurrency`` unset takes ``group_concurrency`` from the config; ``0`` asks for no ceiling on that group.
 
 A ``group_by`` that raises or returns a malformed policy fails the run with
-:class:`~aioscraper.exceptions.AIOScraperException`. An interval of zero or less becomes 10ms; a
-negative concurrency falls back to ``group_concurrency``.
+:class:`~aioscraper.exceptions.AIOScraperException`. An interval of zero means no pause and
+a negative one becomes 10ms; a negative concurrency falls back to ``group_concurrency``.
 
 When ``per_group=False`` (default), ``group_by`` is not consulted and ``default_interval`` becomes a single delay between all requests.
 
@@ -362,7 +368,8 @@ paced by next:
   when ``respect_retry_after`` is on.
 - Anything else counts as a success. From the ``success_threshold``-th consecutive one on, every
   further success subtracts ``decrease_step``, until a trigger outcome resets the streak.
-- The result is clamped between ``min_interval`` and ``max_interval``, the ``Retry-After`` included.
+- The result is clamped between ``min_interval`` and ``max_interval``, the ``Retry-After`` included. A
+  ``default_interval`` of zero therefore lasts until the first outcome, then becomes ``min_interval``.
 
 Each group keeps its own interval and its own streaks, so a host pushing back does not slow the rest.
 

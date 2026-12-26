@@ -319,6 +319,15 @@ class TestExecutionConfig:
         with pytest.raises(ConfigValidationError, match=r"max_retained_errors.*minimum is 0"):
             ExecutionConfig(max_retained_errors=-1)
 
+    def test_accepts_int_for_an_optional_float(self):
+        config = ExecutionConfig(timeout=30)
+        assert config.timeout == 30.0
+        assert isinstance(config.timeout, float)
+
+    def test_rejects_bool_for_an_optional_float(self):
+        with pytest.raises(ConfigValidationError, match="timeout"):
+            ExecutionConfig(timeout=True)
+
     def test_validates_shutdown_timeout_min(self):
         with pytest.raises(ConfigValidationError, match=r"shutdown_timeout.*minimum is 0.001"):
             ExecutionConfig(shutdown_timeout=0.0)

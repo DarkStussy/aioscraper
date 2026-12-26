@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass, field
 from http import HTTPMethod
 from http.cookies import BaseCookie, Morsel, SimpleCookie
+from itertools import count
 from typing import (
     Any,
     AsyncIterator,
@@ -97,7 +98,8 @@ class Request:
             finite and non-negative, or :class:`~aioscraper.exceptions.InvalidRequestData` is raised
         retryable (bool | None): Overrides the retry policy's method check; ``None`` defers to
             :attr:`RequestRetryConfig.methods <aioscraper.config.models.RequestRetryConfig.methods>`
-        priority (int): Order among requests ready at the same time; the lowest goes first
+        priority (int): Order among requests ready at the same time; the lowest goes first, and equal
+            ones go in the order they were scheduled
         callback (Callable[..., Awaitable] | None): Awaited on a successful response, with the
             arguments it names - ``response``, ``request``, the run's dependencies, and the entries
             of ``cb_kwargs``
@@ -160,6 +162,7 @@ class Attempt:
             limit group that admitted this attempt, when the group has a ceiling.
         group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
             a middleware can change the request it came from.
+        seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
 
     priority: float
@@ -168,6 +171,7 @@ class Attempt:
     retries: int = field(default=0, compare=False)
     permit_release: Callable[[], None] | None = field(default=None, compare=False)
     group_key: Hashable | None = field(default=None, compare=False)
+    seq: int = field(default_factory=count().__next__)
 
     def release_permit(self):
         "Give the group's permit back, at most once for this attempt."

@@ -1,10 +1,9 @@
 import asyncio
 import logging
-import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
-from math import isfinite
+from math import inf, isfinite
 from time import monotonic
 from typing import Any, Awaitable, Callable, Hashable, Self
 
@@ -18,6 +17,9 @@ from aioscraper.types.session import Attempt, Request
 from .errors import ErrorCollector
 
 logger = logging.getLogger(__name__)
+
+# told apart by identity: any URL can come from a user
+_STOP_REQUEST = Request(url="stop")
 
 
 @dataclass(slots=True)
@@ -235,7 +237,7 @@ class RequestGroup:
 
     Args:
         key (Hashable): What the requests were grouped by, a hostname by default.
-        interval (float): Seconds to wait after handing off one attempt.
+        interval (float): Seconds to wait after handing off one attempt; ``0`` for no pause.
         cleanup_timeout (float): Idle time before the group gives up its worker. Raised to twice
             ``interval`` when that is longer, so a slow group is not collected mid-stream.
         schedule (Callable[[Attempt], Awaitable[None]]): Hands an attempt to the scheduler.
@@ -265,7 +267,7 @@ class RequestGroup:
         self._concurrency = concurrency
         self._permits = asyncio.Semaphore(concurrency) if concurrency else None
         self._in_flight = 0
-        # keyed by identity: Attempt orders by priority, so equal attempts are not the same one
+        # keyed by identity: Attempt is not hashable
         self._admitted: dict[int, Attempt] = {}
         self._admission: asyncio.Task[None] | None = None
 
@@ -364,7 +366,7 @@ class RequestGroup:
                 break
 
             # the sentinel RateLimitManager.shutdown() queues behind the real work
-            if attempt.request.url == "stub":
+            if attempt.request is _STOP_REQUEST:
                 break
 
             await self._acquire_permit(attempt)
@@ -564,7 +566,7 @@ class RateLimitManager:
                     ",".join(str(group.key) for group in groups),
                 )
                 for group in groups:
-                    await group.put(Attempt(priority=sys.maxsize, request=Request(url="stub")))
+                    await group.put(Attempt(priority=inf, request=_STOP_REQUEST))
 
             self._stopped = True
             return True
@@ -625,8 +627,8 @@ class RateLimitManager:
     async def _handle_with_group(self, attempt: Attempt):
         group_key, interval, concurrency = self._resolve_policy(attempt.request)
 
-        # a custom group_by can hand back zero or less, which would spin the group's worker
-        if interval <= 0:
+        # zero is no pause; a custom group_by can hand back less, which means nothing
+        if interval < 0:
             logger.debug("Adjusting invalid interval %.3f to 0.01s for group %r", interval, group_key)
             interval = 0.01
 

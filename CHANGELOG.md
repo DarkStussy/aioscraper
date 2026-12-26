@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.
+
+### Fixed
+- `execution.timeout`, `AIOScraper.close()` and `AIOScraper.shutdown()` stop the run instead of sending everything still queued first. A run with `timeout=2.0` went on until its queue was empty. A `close()` without a `wait()` therefore no longer runs the queue to the end: call `wait()` first. Nothing new is sent while the scrapers clean up, nor under `asyncio.eager_task_factory` while the scheduler closes.
+- `schedule_request` returns at once in a run that is being stopped, and the request is dropped. A scraper scheduling from its `finally` with `ready_queue_max_size` reached could hang `close()`.
+- With several scrapers, none outlives the run. When one failed or was canceled, the others could go on after `close()` returned. They are now canceled and their cleanup is waited for. After a failure what was already accepted is still sent, retries and callbacks included. A scraper that kept producing could hold the failure back forever. A timeout or a `close()` landing while the rest is sent is reported the same way with and without `per_group`; without it, the failure was raised instead.
+- Requests of equal priority are sent in the order they were scheduled. The order was arbitrary, and an early request could starve behind later ones.
+- An interval of zero means no pause under `per_group`, from `default_interval` and from a `group_by`. It was raised to 10ms, which held a group that only needed `group_concurrency` to about 90 requests per second.
+- A request whose URL is `stub` no longer stops its rate limit group. The request was lost and the run reported `ok`.
+- An `int` is accepted for `ExecutionConfig.timeout` and `SchedulerConfig.close_timeout`, as for every other `float` setting.
+
 ## 1.0.0rc1 (2026-10-18)
 
 ### Migrating from 0.16

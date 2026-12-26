@@ -178,6 +178,14 @@ class TestValidateDecorator:
         assert config.ratio == 42.0
         assert isinstance(config.ratio, float)
 
+    def test_int_is_kept_when_the_union_lists_it(self):
+        @dataclass
+        @validate
+        class Config:
+            value: float | int | None = None
+
+        assert type(Config(value=5).value) is int
+
     def test_validates_nested_dataclass(self):
         @dataclass
         @validate

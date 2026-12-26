@@ -77,6 +77,10 @@ def _validate_and_cast(value: Any, annotation: type) -> Any:
             elif isinstance(value, str):
                 return _try_cast(value, t)
 
+        # last, so that a union listing int keeps it; bool is an int subclass
+        if float in args and isinstance(value, int) and not isinstance(value, bool):
+            return float(value)
+
         raise TypeError(f"Value '{value}' does not match any type in {annotation}")
 
     return value

@@ -35,6 +35,8 @@ class RunResult:
         error_counts (Mapping[str, int]): Exact number of unhandled errors per context.
         interrupted (bool): SIGINT/SIGTERM stopped the run.
         timed_out (bool): ``execution.timeout`` expired before the run finished.
+        canceled (bool): The run was cut short, so work it still had was dropped. Set whatever the
+            cause: a ``close()``, an expired timeout, or a signal whose grace period ran out.
         requests_started (int): Attempts handed to the middleware chain.
         requests_succeeded (int): Attempts whose response was returned by the chain and processed
             by the callback.
@@ -49,6 +51,7 @@ class RunResult:
     error_counts: Mapping[str, int] = field(default_factory=dict)
     interrupted: bool = False
     timed_out: bool = False
+    canceled: bool = False
     requests_started: int = 0
     requests_succeeded: int = 0
     requests_failed: int = 0
@@ -63,7 +66,7 @@ class RunResult:
     @property
     def ok(self) -> bool:
         "Whether the run finished on its own with nothing unhandled recorded. A handled failure keeps it ``True``."
-        return not self.error_counts and not self.interrupted and not self.timed_out
+        return not (self.error_counts or self.interrupted or self.timed_out or self.canceled)
 
     @property
     def all_requests_succeeded(self) -> bool:

@@ -61,32 +61,50 @@ class _PendingSlots:
     def __init__(self, limit: int):
         self._limit = limit
         self._count = 0
-        self._space = asyncio.Condition()
+        self._space = asyncio.Event()
+        self._entrypoint_closed = False
+        self._closed = False
 
     @property
     def count(self) -> int:
         return self._count
 
+    def accepts(self, *, wait: bool) -> bool:
+        "Whether requests are still admitted from this sender. Only the entrypoint one waits."
+        return not (self._closed or (wait and self._entrypoint_closed))
+
     async def acquire(self, *, wait: bool) -> bool:
+        "Take a slot, reporting whether one was taken: none is without a limit, or once refused."
         if not self._limit:
             return False
 
-        async with self._space:
-            if wait:
-                await self._space.wait_for(lambda: self._count < self._limit)
+        while wait and self.accepts(wait=wait) and self._count >= self._limit:
+            self._space.clear()
+            await self._space.wait()
 
-            self._count += 1
+        if not self.accepts(wait=wait):
+            return False
 
+        self._count += 1
         return True
 
-    async def release(self, attempt: Attempt):
+    def release(self, attempt: Attempt):
         if not attempt.holds_slot:
             return
 
         attempt.holds_slot = False
-        async with self._space:
-            self._count -= 1
-            self._space.notify_all()
+        self._count -= 1
+        self._space.set()
+
+    def close_entrypoint(self):
+        "Admit nothing more from the entrypoint, and let go of everyone waiting for a slot."
+        self._entrypoint_closed = True
+        self._space.set()
+
+    def close(self):
+        "Admit nothing more from anyone."
+        self._closed = True
+        self.close_entrypoint()
 
 
 async def _admit(
@@ -98,11 +116,17 @@ async def _admit(
     delay: float | None,
     wait_for_slot: bool,
     retries: int = 0,
-) -> None:
-    "Queue one attempt of a request, on the delayed heap when it must wait first."
+) -> bool:
+    "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
     # Taken before the slot is acquired: waiting for admission must not extend the delay.
     now = monotonic()
     holds_slot = await slots.acquire(wait=wait_for_slot)
+
+    if not slots.accepts(wait=wait_for_slot):
+        logger.debug("Dropping request, the run is stopping: %s %s", request.method, request.url)
+        # a producer looping over this call must still let the loop run
+        await asyncio.sleep(0)
+        return False
 
     if delay:
         heapq.heappush(
@@ -113,6 +137,8 @@ async def _admit(
         queue.put_nowait(
             Attempt(priority=request.priority, request=request, holds_slot=holds_slot, retries=retries),
         )
+
+    return True
 
 
 def _log_url(request: Request) -> str:
@@ -265,7 +291,9 @@ class RequestManager:
         self._retry_policy = RetryPolicy(retry_config, should_retry=should_retry)
         self._middlewares: list[RequestMiddleware] = self._instantiate_middlewares()
         self._initialized = False
+        self._stopped = False
         self._task: asyncio.Task[None] | None = None
+        self._hand_off: asyncio.Task[None] | None = None
         # last: a failure after it would leave it unclosed
         self._session = sessionmaker()
 
@@ -280,6 +308,12 @@ class RequestManager:
         :func:`execute_coroutine` at the spawn: that builds the inner coroutine before the job is
         accepted, and a job the scheduler never runs leaves it unawaited.
         """
+        # A closing scheduler starts the jobs it still holds before canceling them, and an eager
+        # task runs up to its first suspension right there.
+        if self._stopped:
+            attempt.release_permit()
+            return
+
         await execute_coroutine(
             self._send_request(attempt),
             on_error=partial(self._error_collector.record, "request"),
@@ -296,7 +330,7 @@ class RequestManager:
             job.close()
             raise
         finally:
-            await self._pending_slots.release(attempt)
+            self._pending_slots.release(attempt)
 
     @property
     def error_collector(self) -> ErrorCollector:
@@ -382,7 +416,7 @@ class RequestManager:
         logger.debug("Retrying %s %s in %0.10gs (retry %d)", request.method, request.url, delay, retries)
         # Never waits for a slot: this runs inside a request job, and slots free up through
         # the scheduler.
-        await _admit(
+        admitted = await _admit(
             self._ready_queue,
             self._delayed_heap,
             self._pending_slots,
@@ -391,6 +425,9 @@ class RequestManager:
             wait_for_slot=False,
             retries=retries,
         )
+        if not admitted:
+            return False
+
         # counted once the attempt is queued: a canceled admission is not a retry
         self._stats.request_retried()
         return True
@@ -554,10 +591,17 @@ class RequestManager:
             except asyncio.TimeoutError:
                 continue
 
+            if self._stopped:
+                logger.debug("Queue listener stopped")
+                return
+
+            hand_off = asyncio.create_task(self._rate_limiter_manager(attempt))
             try:
-                await asyncio.shield(self._rate_limiter_manager(attempt))
+                await asyncio.shield(hand_off)
             except asyncio.CancelledError:
                 logger.debug("Queue listener canceled")
+                # the shield leaves it running, and close() has to settle it
+                self._hand_off = hand_off
                 break
 
         logger.info("Queue listener completed: all requests processed")
@@ -579,8 +623,36 @@ class RequestManager:
         timeout = self._delayed_heap[0].priority - monotonic()
         return max(0.0, min(timeout, self._shutdown_check_interval))
 
+    def stop_accepting(self):
+        """Drop what the scrapers schedule from here on.
+
+        What was accepted before is still sent, along with its retries and what its callbacks schedule.
+        """
+        self._pending_slots.close_entrypoint()
+
+    def stop(self):
+        """Send nothing more. Requests in flight go on, every attempt not started yet is dropped.
+
+        So is anything scheduled from here on, without waiting for a slot: what would free one may
+        itself be waiting for the caller to clean up.
+        """
+        self._stopped = True
+        self._pending_slots.close()
+
+    async def _settle_hand_off(self):
+        "Cancel the hand-off the canceled listener left running, so no coroutine is left unawaited."
+        hand_off, self._hand_off = self._hand_off, None
+        if hand_off is None:
+            return
+
+        hand_off.cancel()
+        await asyncio.wait((hand_off,))
+        if not hand_off.cancelled():
+            hand_off.result()
+
     async def close(self):
-        """Stop the queue listener and close the underlying resources."""
+        """Stop the queue listener and close the underlying resources. Anything still queued is dropped."""
+        self.stop()
         # Without this a listener left running after close() fails on closed resources,
         # and the exception surfaces later as an unretrieved task exception.
         if self._task is not None and not self._task.done():
@@ -589,6 +661,7 @@ class RequestManager:
                 await self._task
 
         await execute_coroutines(
+            self._settle_hand_off(),
             self._rate_limiter_manager.close(),
             self._scheduler.close(),
             self._session.close(),

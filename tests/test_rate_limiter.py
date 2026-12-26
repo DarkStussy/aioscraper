@@ -1,4 +1,6 @@
 import asyncio
+import sys
+from time import monotonic
 from typing import Hashable
 from unittest.mock import AsyncMock
 
@@ -677,24 +679,53 @@ class TestRateLimitManager:
             assert "runs with concurrency=2" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_rate_limiter_zero_interval_adjusted_to_minimum(self, mock_schedule):
-        """Test that zero or negative intervals are adjusted to minimum."""
+    @pytest.mark.parametrize(("interval", "expected"), [(0.0, 0.0), (-1.0, 0.01)])
+    async def test_rate_limiter_non_positive_interval(self, mock_schedule, interval: float, expected: float):
+        """Test that a zero interval means no pause and a negative one is adjusted to minimum."""
 
-        def zero_interval_group_by(request: Request) -> GroupPolicy:
-            return GroupPolicy("zero", 0.0)
+        def group_by(request: Request) -> GroupPolicy:
+            return GroupPolicy("group", interval)
 
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
-            group_by=zero_interval_group_by,
+            group_by=group_by,
             retry_config=RequestRetryConfig(),
             schedule=mock_schedule,
         ) as manager:
             attempt = Attempt(priority=1, request=Request(url="https://example.com/page"))
             await manager(attempt)
-            # Group should be created with minimum interval
-            assert "zero" in manager._groups
-            group = manager._groups["zero"]
-            assert group._interval == 0.01  # Minimum interval
+            assert manager._groups["group"].interval == expected
+
+    @pytest.mark.asyncio
+    async def test_default_interval_of_zero_does_not_pace_a_group(self, mock_schedule):
+        """Test that per_group alone, as group_concurrency needs it, adds no pause between requests."""
+        async with RateLimitManager(
+            config=RateLimitConfig(per_group=True, group_concurrency=8),
+            retry_config=RequestRetryConfig(),
+            schedule=mock_schedule,
+        ) as manager:
+            started = monotonic()
+            for i in range(200):
+                await manager(Attempt(priority=0, request=Request(url=f"https://example.com/{i}")))
+
+            await wait_for(lambda: mock_schedule.await_count == 200)
+
+            # 2s at the 10ms it used to be raised to
+            assert monotonic() - started < 1.0
+
+    @pytest.mark.asyncio
+    async def test_shutdown_stops_a_group_behind_any_priority(self, mock_schedule):
+        """Test that the stop sentinel sorts after every request, whatever its priority."""
+        async with RateLimitManager(
+            config=RateLimitConfig(per_group=True),
+            retry_config=RequestRetryConfig(),
+            schedule=mock_schedule,
+        ) as manager:
+            await manager(Attempt(priority=sys.maxsize + 1, request=Request(url="https://example.com/page")))
+            await manager.shutdown()
+            await wait_for(lambda: not manager._groups)
+
+            mock_schedule.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_rate_limiter_handles_url_without_host(self, mock_schedule):

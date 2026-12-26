@@ -82,6 +82,10 @@ async def _run(
         logger.error("Stopped by execution timeout (%0.10gs)", scraper.config.execution.timeout)
         return 124
 
+    if result.canceled:
+        logger.error("Canceled before the run finished")
+        return 1
+
     return 1 if counts and fail_on_error else 0
 
 

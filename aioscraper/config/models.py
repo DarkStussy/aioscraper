@@ -65,7 +65,8 @@ class RateLimitConfig:
     Args:
         per_group (bool): Pace each group separately rather than the run as a whole. Off by default,
             and ``default_interval`` applies in both cases.
-        default_interval (float): Seconds between requests under the built-in hostname grouping.
+        default_interval (float): Seconds between requests under the built-in hostname grouping,
+            ``0`` for no pause.
             An ``AIOScraper(group_by=...)`` of your own returns the interval itself, so this is not
             consulted; with ``per_group`` off it is the flat delay between all requests.
         cleanup_timeout (float): Idle time after which a group is dropped.

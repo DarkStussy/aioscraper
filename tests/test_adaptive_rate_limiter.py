@@ -471,7 +471,7 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
                     min_interval=0.01,
                     max_interval=1.0,
                     increase_factor=2.0,
-                    decrease_step=0.01,
+                    decrease_step=0.05,
                     success_threshold=2,  # Decrease after 2 successes
                     respect_retry_after=True,
                 ),
@@ -488,29 +488,13 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
     assert len(scraper.errors) == 3
     assert len(scraper.responses) == 7
 
-    # Analyze intervals - note that these measure time between request completions,
-    # not between scheduling. The adaptive strategy adjusts the RequestGroup interval.
+    # The queue is first in, first out, so the three failures come first and take the interval
+    # from 50ms to 100ms (Retry-After), 200ms and 400ms; the successes then step it down to 200ms.
+    # The interval is read before the outcome arrives, so each one shows up a gap later.
     intervals = scraper.intervals
     assert len(intervals) == 9
 
-    # Key validation: intervals should show an increasing trend during failures,
-    # then stabilize/decrease during successes
-
-    failure_intervals = intervals[:3]  # During failures
-    success_intervals = intervals[3:]  # During successes
-
-    # During failure phase, intervals should generally be increasing or staying high
-    # (as adaptive throttle backs off)
-    assert len(failure_intervals) == 3
-
-    # During success phase, verify system recovered and is processing requests
-    # Intervals should be more stable and eventually decrease
-    assert len(success_intervals) == 6
-    avg_success_interval = sum(success_intervals) / len(success_intervals)
-
-    # Success intervals should be smaller on average than max failure interval
-    # (showing that system adapted down after recovery)
-    max_failure_interval = max(failure_intervals)
-    assert avg_success_interval < max_failure_interval * 1.5, (
-        f"Expected recovery: max_failure={max_failure_interval:.3f}, avg_success={avg_success_interval:.3f}"
-    )
+    peak = max(intervals)
+    assert peak >= 0.38, f"Expected the failures to back off to 400ms: {intervals}"
+    assert intervals[0] < peak / 2, f"Expected the interval to grow: {intervals}"
+    assert intervals[-1] < peak * 0.75, f"Expected the interval to recover: {intervals}"

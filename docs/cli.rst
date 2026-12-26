@@ -112,7 +112,8 @@ Exit codes
 ~~~~~~~~~~
 
 - ``0`` - the run finished, with nothing recorded or with errors the policy waives.
-- ``1`` - the run finished but recorded unhandled errors under ``ErrorPolicy.FAIL`` (the default).
+- ``1`` - the run finished but recorded unhandled errors under ``ErrorPolicy.FAIL`` (the default), or it was canceled
+  from code before it finished, which neither the policy nor the flag waives.
 - ``124`` - ``execution.timeout`` expired, so the run never finished. Not waivable by the policy or the flag.
 - ``130`` - SIGINT/SIGTERM stopped the run. Takes precedence over the rest.
 

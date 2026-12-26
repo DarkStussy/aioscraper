@@ -19,15 +19,6 @@ from .stats import RunStats
 logger = getLogger(__name__)
 
 
-async def _cancel_gather(gathered: asyncio.Future[Any]):
-    "Cancel and wait until the scrapers' cleanup is over; their outcome is discarded."
-    gathered.cancel()
-    await asyncio.wait((gathered,))
-    if not gathered.cancelled():
-        # otherwise asyncio logs it as never retrieved
-        gathered.exception()
-
-
 class ScraperExecutor:
     "Runs the scraper callables and owns the request manager they send through."
 
@@ -47,6 +38,8 @@ class ScraperExecutor:
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
         self._config = config
         self._scrapers = scrapers
+        self._scraper_tasks: list[asyncio.Future[None]] = []
+        self._scrapers_canceled = False
         # backstop for a direct build; AIOScraper checks before it wires anything
         reject_reserved(dependencies, RESERVED_DEPENDENCIES, "Dependency names")
         self._dependencies = {"config": config, "pipeline": pipeline_dispatcher.put_item, **dependencies}
@@ -73,36 +66,65 @@ class ScraperExecutor:
         }
 
     async def run(self):
-        "Run every scraper at once, then wait for the requests they scheduled, retries included."
+        """Run every scraper at once, then wait for the requests they scheduled, retries included.
+
+        A failed scraper cancels the others, and what is already queued is still sent. A canceled run
+        drops it. No scraper outlives the call either way.
+        """
         self._request_manager.start_listening()
         try:
-            logger.debug("Running %d scraper(s) concurrently", len(self._scrapers))
-            await self._run_scrapers()
-            logger.debug("Waiting for pending requests")
-            await self._request_manager.wait()
-            logger.info("Executor finished: all scrapers and requests completed")
-        finally:
-            await self._request_manager.shutdown()
+            try:
+                logger.debug("Running %d scraper(s) concurrently", len(self._scrapers))
+                await self._run_scrapers()
+                logger.debug("Waiting for pending requests")
+                await self._request_manager.wait()
+                logger.info("Executor finished: all scrapers and requests completed")
+            except Exception:
+                # before the queue is drained: a scraper still producing would keep it from emptying
+                self._request_manager.stop_accepting()
+                self._cancel_scrapers()
+                if self._scraper_tasks:
+                    # unlike gather, lets a cancellation through at once, to stop the queue below
+                    await asyncio.wait(self._scraper_tasks)
 
-    async def _run_scrapers(self):
-        "Run the scrapers; if the listener stops first, cancel them and raise its error."
-        scrapers = asyncio.gather(
-            *[scraper(**get_func_kwargs(scraper, **self._scraper_dependencies)) for scraper in self._scrapers],
-        )
-        listener = self._request_manager.listener
-        try:
-            await asyncio.wait((scrapers, listener), return_when=asyncio.FIRST_COMPLETED)
+                await self._request_manager.wait()
+                raise
         except BaseException:
-            # asyncio.wait leaves the gather running
-            await _cancel_gather(scrapers)
+            # the scrapers' cleanup can take a while, and nothing new may be sent meanwhile
+            self._request_manager.stop()
+            self._cancel_scrapers()
+            # Another cancellation landing here reaches the cleanup too, and is raised once it is
+            # over. Finished ones are included: asyncio logs an exception nobody retrieved.
+            await asyncio.gather(*self._scraper_tasks, return_exceptions=True)
             raise
 
-        if scrapers.done():
-            scrapers.result()
+    async def _run_scrapers(self):
+        "Run the scrapers until all are done, or raise what the first of them, or the listener, failed with."
+        for scraper in self._scrapers:
+            kwargs = get_func_kwargs(scraper, **self._scraper_dependencies)
+            self._scraper_tasks.append(asyncio.ensure_future(scraper(**kwargs)))
+
+        listener = self._request_manager.listener
+        pending = set(self._scraper_tasks)
+        while pending:
+            done, _ = await asyncio.wait((*pending, listener), return_when=asyncio.FIRST_COMPLETED)
+            for task in self._scraper_tasks:
+                if task in done:
+                    task.result()
+
+            pending -= done
+            if pending and listener in done:
+                listener.result()
+                raise RuntimeError("The queue listener stopped before the scrapers finished")
+
+    def _cancel_scrapers(self):
+        "Cancel the scrapers still running, once: a second time would interrupt their cleanup."
+        if self._scrapers_canceled:
             return
 
-        await _cancel_gather(scrapers)
-        await listener
+        self._scrapers_canceled = True
+        for task in self._scraper_tasks:
+            task.cancel()
 
     async def close(self):
         "Close the request manager and the pipelines. A failure to close is recorded, not raised."
