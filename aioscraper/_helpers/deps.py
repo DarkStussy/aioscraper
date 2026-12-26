@@ -1,7 +1,8 @@
 from typing import Iterable
 
-# passed positionally at the call site, so cb_kwargs cannot carry them either
-CALLBACK_ARGUMENTS = frozenset({"request", "response", "exc"})
+# passed at the call site, so cb_kwargs cannot carry them either; result is not passed yet, and is
+# held back so that adding it breaks nobody
+CALLBACK_ARGUMENTS = frozenset({"request", "response", "exc", "result"})
 # injected from the dependency map; config is missing on purpose, it is documented as overridable
 RESERVED_DEPENDENCIES = CALLBACK_ARGUMENTS | {"schedule_request", "pipeline"}
 

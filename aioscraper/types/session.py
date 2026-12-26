@@ -112,7 +112,7 @@ class Request:
 
     Raises:
         ValueError: ``cb_kwargs`` takes ``request``, ``response`` or ``exc``, which the framework
-            passes to the callback itself
+            passes to the callback itself, or ``result``, which is reserved for later use
     """
 
     url: str = field(kw_only=False)
