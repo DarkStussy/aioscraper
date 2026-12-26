@@ -33,7 +33,7 @@ html_theme = "furo"
 html_favicon = "static/recado_favicon.png"
 html_theme_options = {
     "light_logo": "recado.png",
-    "dark_logo": "recado.png",
+    "dark_logo": "recado_dark.png",
     "sidebar_hide_name": True,
 }
 
