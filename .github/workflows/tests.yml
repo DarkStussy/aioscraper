@@ -60,13 +60,13 @@ jobs:
           uv run --python 3.11 --no-sync ruff check --output-format=github aioscraper examples tests
           uv run --python 3.11 --no-sync ruff format --check --diff aioscraper tests
 
+  # macOS runs weekly in macos.yml: its runners are too scarce to block a push or a release on.
   tests:
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
           - windows-latest
         python-version:
           - "3.11"
