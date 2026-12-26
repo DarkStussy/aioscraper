@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.0 (2026-12-27)
+
+Adds typed endpoints next to `Request(callback=...)`, which works as before.
+
+### Added
+- `Call`: a request and how to read its response. An endpoint is a regular function or method that returns one. It runs again for every attempt, so a retry or a request held back by `Retry-After` is sent with a fresh token or signature.
+- `Schedule`, injected as `schedule` wherever `schedule_request` is: queues a call to an endpoint and checks its arguments, both in the type checker and when it is called. `using` passes extra values to the handlers, `options` sets `priority`, `delay`, `retryable` and the handlers of one call.
+- `Recadero.on` and `Recadero.on_error` register the handlers of an endpoint's result and of its final failure.
+- `Router` collects these handlers outside the application, and `include` adds them to it.
+- An error raised while parsing the response of a call goes through the retry policy and `should_retry`, so an error an API reports in the body of a `200` can be retried.
+- `examples/typed_api.py`.
+
 ## 0.18.0 (2026-12-27)
 
 The project is renamed from aioscraper to recadero: it is a framework for sending requests to APIs in bulk, not a scraper. Apart from the names and what is listed below, nothing behaves differently. The old names have no aliases.
