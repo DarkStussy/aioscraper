@@ -9,7 +9,7 @@ from recadero.core.session import get_sessionmaker
 from recadero.core.session._httpx import BaseHttpxSession
 from recadero.core.session.httpx import HttpxSession
 from recadero.core.session.httpx2 import Httpx2Session
-from recadero.exceptions import TransportError
+from recadero.exceptions import RecaderoError, TransportError
 from recadero.types.session import DEFAULT_MAX_REDIRECTS, Request
 
 
@@ -126,3 +126,18 @@ async def test_an_unsupported_environment_proxy_is_ignored_by_default(monkeypatc
     monkeypatch.setenv("ALL_PROXY", "socks5h://localhost:1080")
 
     await get_sessionmaker(SessionConfig(http_backend=backend))().close()
+
+
+@pytest.mark.parametrize("http_backend", [HttpBackend.AIOHTTP, None], ids=["aiohttp", "auto"])
+def test_aiohttp_rejects_a_proxy_mapping(http_backend: HttpBackend | None):
+    # dropped silently, it would send the requests directly, from the caller's own address
+    config = SessionConfig(http_backend=http_backend, proxy={"http": "http://user:secret@proxy:8080"})
+
+    with pytest.raises(RecaderoError, match="aiohttp backend does not support a proxy mapping") as exc_info:
+        get_sessionmaker(config)
+
+    assert "secret" not in str(exc_info.value)
+
+
+def test_aiohttp_accepts_a_mapping_that_names_no_proxy():
+    get_sessionmaker(SessionConfig(http_backend=HttpBackend.AIOHTTP, proxy={"http": None, "https": None}))
