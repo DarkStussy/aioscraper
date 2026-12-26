@@ -7,7 +7,8 @@ is defined.
 
 .. code-block:: python
 
-   from recadero import File, Pipeline, Recadero, Request, Response, RunResult, ScheduleRequest, run
+   from recadero import Call, File, Pipeline, Recadero, Request, Response, Router, RunResult
+   from recadero import Schedule, ScheduleRequest, run
    from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
    from recadero.types import GroupPolicy, ItemHandler, RequestHandler
 
@@ -17,6 +18,9 @@ Core
 ----
 
 .. autoclass:: recadero.core.app.Recadero
+   :members:
+
+.. autoclass:: recadero.core.router.Router
    :members:
 
 .. autofunction:: recadero.core.runner.run
@@ -75,6 +79,15 @@ Session
 .. autodata:: recadero.types.session.RequestHeaders
 .. autodata:: recadero.types.session.RequestFiles
 .. autodata:: recadero.types.session.ResponseHeaders
+
+Endpoints
+---------
+
+.. autoclass:: recadero.types.call.Call
+.. autoclass:: recadero.types.call.Schedule
+   :members:
+   :special-members: __call__
+.. autodata:: recadero.types.call.CallHandler
 
 Pipeline
 --------

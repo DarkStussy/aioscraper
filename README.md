@@ -78,6 +78,8 @@ up to three times. If a request still fails, the other requests continue and
 the command exits with code `1` once the run finishes.
 The [quickstart](https://recadero.readthedocs.io/en/latest/quickstart.html)
 shows how to aggregate results in a pipeline and check for missing data.
+For an API with several methods, see
+[typed endpoints](https://recadero.readthedocs.io/en/latest/concepts/endpoints.html).
 
 ## Control the request rate
 

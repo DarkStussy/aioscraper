@@ -4,7 +4,8 @@ Callbacks and error handling
 A request can have two async handlers. Recadero passes the response to
 ``callback`` and any final error to ``errback``. Both can ask for the
 original ``request``, values from ``cb_kwargs`` and :doc:`dependencies
-<wiring>` by name.
+<wiring>` by name. For an API with several endpoints or typed results, see
+:doc:`endpoints`.
 
 .. code-block:: python
 

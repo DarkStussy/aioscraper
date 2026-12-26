@@ -46,24 +46,32 @@ supply a fake client. For resources that need cleanup, register them in a
 Available arguments
 -------------------
 
-- Entrypoints, callbacks, errbacks and request middleware factories receive
-  the dependencies they ask for, including ``schedule_request``, ``pipeline``
-  and ``config``. Registering your own ``config`` overrides the injected
-  value while ``app.config`` still controls the run.
+- Entrypoints, callbacks, errbacks, :doc:`endpoint handlers <endpoints>` and
+  request middleware factories receive the dependencies they ask for, including
+  ``schedule_request``, ``schedule``, ``pipeline`` and ``config``. Registering
+  your own ``config`` overrides the injected value while ``app.config`` still
+  controls the run.
 - Callbacks can also request ``request`` and ``response``. Errbacks can
   request ``request`` and ``exc``. In both cases, entries in
   ``Request.cb_kwargs`` take precedence over dependencies with the same name.
+- Endpoint handlers receive the result or the exception as their first positional
+  argument. By name, they can request ``request``, the endpoint's arguments and
+  values from ``schedule.using``, which take precedence over dependencies.
+  ``on`` handlers can also request ``response``.
 - Global pipeline middleware factories receive values registered with
   ``add_dependencies``. Pass dependencies directly to
   :doc:`pipeline constructors <pipelines>`. Per-type pipeline middleware
   takes the item as its only argument.
+
+.. _reserved-names:
 
 Reserved names
 --------------
 
 ``add_dependencies`` rejects ``request``, ``response``, ``exc``, ``result``,
 ``schedule_request``, ``schedule`` and ``pipeline`` with ``ValueError``.
-Recadero reserves ``result`` and ``schedule`` for future use.
+Recadero reserves ``result`` for future use. The same names are off limits for
+endpoint arguments and ``schedule.using``.
 
 ``Request.cb_kwargs`` rejects ``request``, ``response``, ``exc`` and ``result``.
 Recadero checks these names when you create, schedule and send the request
