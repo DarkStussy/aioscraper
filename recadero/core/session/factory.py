@@ -46,6 +46,15 @@ def _reject_backend_mismatch(config: SessionConfig, backend: HttpBackend):
         raise RecaderoError(f"http_backend is set to {config.http_backend}, but the provided client is a {backend} one")
 
 
+def _reject_proxy_mapping(config: SessionConfig):
+    "aiohttp takes one proxy for every scheme. A mapping it dropped would send the requests directly."
+    if isinstance(config.proxy, dict) and any(config.proxy.values()):
+        raise RecaderoError(
+            "The aiohttp backend does not support a proxy mapping. "
+            "Set SessionConfig.proxy to one URL, or use the httpx or httpx2 backend."
+        )
+
+
 def _sessionmaker_for_client(config: SessionConfig, client: HttpClient) -> SessionMaker:
     "Wrap a client the caller owns, leaving it open when the app closes its session."
     try:
@@ -120,8 +129,8 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             and stays open when the run ends.
 
     Raises:
-        RecaderoError: No backend is installed, or ``client`` is of an unsupported type or
-            contradicts ``config.http_backend``.
+        RecaderoError: No backend is installed, ``client`` is of an unsupported type or contradicts
+            ``config.http_backend``, or ``config.proxy`` is a mapping and the backend is ``aiohttp``.
     """
     if client is not None:
         return _sessionmaker_for_client(config, client)
@@ -130,6 +139,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
         try:
             from .aiohttp import AiohttpSession, ClientTimeout, TCPConnector
 
+            _reject_proxy_mapping(config)
             _log_session(HttpBackend.AIOHTTP, config)
             return lambda: AiohttpSession(
                 timeout=ClientTimeout(total=config.timeout),

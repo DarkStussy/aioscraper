@@ -182,7 +182,8 @@ class SessionConfig:
         timeout (float): Budget in seconds for the whole response - send, headers and body - unless
             the request carries its own; enforced by the framework on every backend
         ssl (ssl.SSLContext | bool): SSL handling; bool toggles verification, SSLContext can carry custom CAs
-        proxy (str | dict[str, str | None] | None): Default proxy passed to the HTTP client
+        proxy (str | dict[str, str | None] | None): Default proxy passed to the HTTP client. The run
+            fails on a mapping with ``aiohttp``, which takes one URL
         trust_env (bool): Let the HTTP client read proxy environment variables, plus what its own
             ``trust_env`` covers: ``.netrc`` on ``aiohttp``, ``SSL_CERT_FILE``/``SSL_CERT_DIR`` on ``httpx``
         http_backend (HttpBackend | None): Force ``aiohttp``/``httpx``/``httpx2``; ``None`` lets the factory auto-detect

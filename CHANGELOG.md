@@ -24,6 +24,7 @@ The project is renamed from aioscraper to recadero: it is a framework for sendin
 - `run` is a short name: a function of your own called `run` in the same module hides it.
 - Run `recadero` instead of `aioscraper` on the command line. Without `:attr` it looks for an `app` attribute instead of `scraper`: rename the variable, or pass `module:scraper`.
 - Rename a dependency called `schedule`.
+- On `aiohttp`, set `SessionConfig.proxy` to one URL instead of a per-scheme mapping, or switch to `httpx` or `httpx2`.
 - Loggers are named `recadero.*` instead of `aioscraper.*`. Logging configuration that names the old ones silently stops applying.
 - Update dotted paths kept in configuration, such as `aioscraper.exceptions.TransportTimeout` in `SESSION_RETRY_EXCEPTIONS`. The names of the environment variables are the same.
 
@@ -33,6 +34,7 @@ The project is renamed from aioscraper to recadero: it is a framework for sendin
 - **BREAKING:** an application is no longer callable. `Recadero.entrypoint` registers an entrypoint and returns it, as `AIOScraper.__call__` did.
 - **BREAKING:** the CLI looks for an `app` attribute when the entrypoint names none.
 - **BREAKING:** `schedule` is a reserved name: `add_dependencies` raises `ValueError` on it. Nothing is passed under it yet.
+- **BREAKING:** a per-scheme `SessionConfig.proxy` mapping on the `aiohttp` backend fails the run with `RecaderoError`. It was ignored, and requests went out without a proxy.
 
 ## 0.17.0 (2026-12-26)
 
