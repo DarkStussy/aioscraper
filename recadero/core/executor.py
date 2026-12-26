@@ -7,7 +7,7 @@ from recadero._helpers.asyncio import execute_coroutines
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero._helpers.func import get_func_kwargs
 from recadero.config import Config
-from recadero.holders import MiddlewareHolder
+from recadero.holders import HandlerHolder, MiddlewareHolder
 from recadero.types import Entrypoint, GroupBy, ShouldRetry
 
 from .errors import ErrorCollector
@@ -34,6 +34,7 @@ class Executor:
         stats: RunStats | None = None,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
+        handler_holder: HandlerHolder | None = None,
     ):
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
         self._config = config
@@ -56,12 +57,14 @@ class Executor:
             sessionmaker=sessionmaker,
             dependencies=self._dependencies,
             middleware_holder=middleware_holder,
+            handler_holder=handler_holder,
             error_collector=self._error_collector,
             stats=stats,
         )
-        # the entrypoint sender waits for a free admission slot; the callbacks' does not
+        # the entrypoint senders wait for a free admission slot; the callbacks' do not
         self._entrypoint_dependencies = {
             "schedule_request": self._request_manager.sender,
+            "schedule": self._request_manager.call_sender,
             **self._dependencies,
         }
 

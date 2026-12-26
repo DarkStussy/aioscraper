@@ -647,6 +647,23 @@ class RateLimitManager:
         group = self._groups.get(attempt.group_key)
         return group is not None and group.paused
 
+    def find_reroute(self, attempt: Attempt) -> GroupPolicy | RecaderoError | None:
+        """Check the request built for an attempt against the group that let the attempt through.
+
+        Returns:
+            GroupPolicy | RecaderoError | None: The policy of the other group it belongs to, or what
+                ``group_by`` failed with; ``None`` when the attempt can go on.
+        """
+        if not self._enabled:
+            return None
+
+        try:
+            policy = self._resolve_policy(attempt.request)
+        except RecaderoError as exc:
+            return exc
+
+        return None if policy.key == attempt.group_key else policy
+
     def take_back(self, attempt: Attempt):
         "Return an attempt to its group, which is not retired while it has one in flight."
         self._groups[attempt.group_key].take_back(attempt)
@@ -715,7 +732,14 @@ class RateLimitManager:
         return policy
 
     async def _handle_with_group(self, attempt: Attempt):
-        policy = self._resolve_policy(attempt.request)
+        # not resolved twice: a hook that failed once could answer the next time, and hide the failure
+        policy, attempt.reroute = attempt.reroute, None
+        if isinstance(policy, RecaderoError):
+            raise policy
+
+        if policy is None:
+            policy = self._resolve_policy(attempt.request)
+
         group_key, interval = policy.key, policy.interval
         concurrency = self._group_concurrency if policy.concurrency is None else policy.concurrency
 

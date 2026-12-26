@@ -4,13 +4,13 @@ from enum import Enum, auto
 from functools import partial
 from logging import getLogger
 from types import TracebackType
-from typing import Any, AsyncGenerator, Callable, Mapping, Self
+from typing import Any, AsyncGenerator, Awaitable, Callable, Concatenate, Mapping, ParamSpec, Self, TypeVar
 
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero._helpers.log import get_log_name
 from recadero.config import Config, load_config
-from recadero.holders import MiddlewareHolder, PipelineHolder
-from recadero.types import Entrypoint, GroupBy, ShouldRetry
+from recadero.holders import HandlerHolder, MiddlewareHolder, PipelineHolder
+from recadero.types import Call, Entrypoint, GroupBy, ShouldRetry
 
 from .errors import ErrorCollector, RunError, RunResult
 from .executor import Executor
@@ -19,6 +19,10 @@ from .session import HttpClient, SessionMakerFactory, get_sessionmaker
 from .stats import RunStats
 
 logger = getLogger(__name__)
+
+P = ParamSpec("P")
+R = TypeVar("R")
+T = TypeVar("T")
 
 Lifespan = Callable[["Recadero"], AsyncGenerator[None, None]]
 
@@ -103,6 +107,7 @@ class Recadero:
         self._lifespan = asynccontextmanager(lifespan) if lifespan is not None else default_lifespan
         self._lifespan_exit_stack = AsyncExitStack()
 
+        self._handler_holder = HandlerHolder()
         self._middleware_holder = MiddlewareHolder()
         self._pipeline_holder = PipelineHolder()
 
@@ -119,6 +124,59 @@ class Recadero:
         logger.debug("Adding entrypoint %s", get_log_name(entrypoint))
         self.entrypoints.append(entrypoint)
         return entrypoint
+
+    def on(
+        self,
+        endpoint: Callable[..., Call[T]],
+    ) -> Callable[[Callable[Concatenate[T, P], Awaitable[R]]], Callable[Concatenate[T, P], Awaitable[R]]]:
+        """Return a decorator registering the handler of an endpoint's result.
+
+        The result is the first positional argument, whatever its name. The rest is injected by
+        name: the endpoint's arguments, the ``using`` context, the dependencies, ``request`` and
+        ``response``.
+
+        Args:
+            endpoint (Callable[..., Call[T]]): A function or a method; ``Api.method`` and
+                ``api.method`` are the same endpoint.
+
+        Raises:
+            ValueError: The endpoint already has one, or an argument of it has a reserved name.
+            TypeError: The handler has no positional parameter for the result.
+        """
+
+        def decorator(handler: Callable[Concatenate[T, P], Awaitable[R]]) -> Callable[Concatenate[T, P], Awaitable[R]]:
+            self._handler_holder.add(endpoint, handler)
+            return handler
+
+        return decorator
+
+    def on_error(
+        self,
+        endpoint: Callable[..., Call[Any]],
+    ) -> Callable[
+        [Callable[Concatenate[Exception, P], Awaitable[R]]],
+        Callable[Concatenate[Exception, P], Awaitable[R]],
+    ]:
+        """Return a decorator registering the handler of an endpoint's final failure.
+
+        The exception is the first positional argument, whatever its name. The rest is injected as
+        for :meth:`on`, without ``response``.
+
+        Args:
+            endpoint (Callable[..., Call[Any]]): A function or a method, as in :meth:`on`.
+
+        Raises:
+            ValueError: The endpoint already has one, or an argument of it has a reserved name.
+            TypeError: The handler has no positional parameter for the exception.
+        """
+
+        def decorator(
+            handler: Callable[Concatenate[Exception, P], Awaitable[R]],
+        ) -> Callable[Concatenate[Exception, P], Awaitable[R]]:
+            self._handler_holder.add_error(endpoint, handler)
+            return handler
+
+        return decorator
 
     def add_dependencies(self, **kwargs: Any):
         """Register objects injected by parameter name into entrypoints, callbacks, errbacks and
@@ -251,6 +309,7 @@ class Recadero:
                 stats=self._stats,
                 group_by=self.group_by,
                 should_retry=self.should_retry,
+                handler_holder=self._handler_holder,
             )
         except BaseException:
             # no executor to close them

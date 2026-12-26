@@ -6,20 +6,22 @@ from functools import partial
 from logging import getLogger
 from math import isfinite
 from time import monotonic
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from aiojobs import Scheduler
 
 from recadero._helpers.asyncio import execute_coroutine, execute_coroutines
 from recadero._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved_cb_kwargs
-from recadero._helpers.func import get_func_kwargs
+from recadero._helpers.func import get_func_kwargs, get_handler_kwargs
 from recadero._helpers.http import parse_retry_after, parse_url
 from recadero.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
 from recadero.exceptions import HTTPException, InvalidRequestData, InvalidURL, RecaderoError
-from recadero.holders import MiddlewareHolder
-from recadero.types import GroupBy, RequestHandler, RequestMiddleware, Response, ShouldRetry
+from recadero.holders import HandlerHolder, MiddlewareHolder
+from recadero.holders.handler import get_endpoint_name
+from recadero.types import Call, GroupBy, RequestHandler, RequestMiddleware, Response, Schedule, ShouldRetry
 from recadero.types.session import DEFAULT_MAX_ERROR_BODY_SIZE, Attempt, Request, ScheduleRequest
 
+from .calls import CallScheduler, EnqueueCall, ScheduledCall
 from .errors import ErrorCollector
 from .rate_limiter import RateLimitManager, RequestOutcome
 from .retry import RetryPolicy
@@ -32,9 +34,13 @@ logger = getLogger(__name__)
 _RequestQueue = asyncio.PriorityQueue[Attempt]
 _RequestHead = list[Attempt]
 
+# A token refreshed or a host replaced while an attempt waits changes its group once in a while. An endpoint
+# that rotates through groups does so every time it is built, and could be passed around forever.
+_MAX_REROUTES = 3
+
 
 class _HeldBack(BaseException):
-    "Unwinds the middleware chain of an attempt whose group is paused. No failure, so not an Exception."
+    "Unwinds an attempt that has to wait again, its group paused or left. No failure, so not an Exception."
 
 
 def _get_failure(exc: BaseException) -> BaseException | None:
@@ -141,6 +147,7 @@ async def _admit(
     delay: float | None,
     wait_for_slot: bool,
     retries: int = 0,
+    call: ScheduledCall | None = None,
 ) -> bool:
     "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
     # Taken before the slot is acquired: waiting for admission must not extend the delay.
@@ -156,11 +163,11 @@ async def _admit(
     if delay:
         heapq.heappush(
             heap,
-            Attempt(priority=now + delay, request=request, holds_slot=holds_slot, retries=retries),
+            Attempt(priority=now + delay, request=request, holds_slot=holds_slot, retries=retries, call=call),
         )
     else:
         queue.put_nowait(
-            Attempt(priority=request.priority, request=request, holds_slot=holds_slot, retries=retries),
+            Attempt(priority=request.priority, request=request, holds_slot=holds_slot, retries=retries, call=call),
         )
 
     return True
@@ -227,8 +234,24 @@ def _get_request_sender(
     return sender
 
 
+def _get_call_sender(
+    queue: _RequestQueue,
+    heap: _RequestHead,
+    slots: _PendingSlots,
+    *,
+    wait_for_slot: bool,
+) -> EnqueueCall:
+    "The same for a call, which the attempt keeps to build its request again."
+
+    async def sender(request: Request, call: ScheduledCall):
+        _validate(request)
+        await _admit(queue, heap, slots, request, delay=request.delay, wait_for_slot=wait_for_slot, call=call)
+
+    return sender
+
+
 class RequestManager:
-    """Carries a request from ``schedule_request`` to its callback.
+    """Carries a request from ``schedule_request`` to its callback, or a call from ``schedule`` to its handler.
 
     Accepted requests wait in a priority queue, or on a heap when they were given a delay. A
     listener task moves them through the rate limiter to the scheduler, which runs the middleware
@@ -251,6 +274,7 @@ class RequestManager:
         buffer_body (bool): Whether to read a body before the callback runs, unless the request says.
         group_by (GroupBy | None): Maps a request to its rate limit group, interval and ceiling.
         should_retry (ShouldRetry | None): Decides a failure the retry config cannot express.
+        handler_holder (HandlerHolder | None): The registered handlers of endpoints.
     """
 
     def __init__(
@@ -269,6 +293,7 @@ class RequestManager:
         buffer_body: bool = True,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
+        handler_holder: HandlerHolder | None = None,
     ):
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
         self._stats = RunStats() if stats is None else stats
@@ -303,8 +328,22 @@ class RequestManager:
             self._pending_slots,
             wait_for_slot=False,
         )
+        handlers = HandlerHolder() if handler_holder is None else handler_holder
+        self._call_sender, job_call_sender = (
+            CallScheduler(
+                handlers,
+                _get_call_sender(
+                    self._ready_queue,
+                    self._delayed_heap,
+                    self._pending_slots,
+                    wait_for_slot=wait_for_slot,
+                ),
+            )
+            for wait_for_slot in (True, False)
+        )
         self._dependencies: dict[str, Any] = {
             "schedule_request": self._job_sender,
+            "schedule": job_call_sender,
             **dependencies,
         }
         self._middleware_holder = middleware_holder
@@ -327,6 +366,11 @@ class RequestManager:
     @property
     def sender(self) -> ScheduleRequest:
         return self._request_sender
+
+    @property
+    def call_sender(self) -> Schedule:
+        "The ``schedule`` of the entrypoints, waiting for a free slot like :attr:`sender`."
+        return self._call_sender
 
     async def _run_attempt(self, attempt: Attempt):
         """Run one attempt as a scheduler job.
@@ -365,10 +409,52 @@ class RequestManager:
             self._pending_slots.release(attempt)
 
     def _take_back(self, attempt: Attempt):
-        "Return an attempt whose group is paused to that group. The job ends, and its slot goes to another."
-        logger.debug("Rate limit group %r is paused, holding %s", attempt.group_key, attempt.request.url)
-        self._rate_limiter_manager.take_back(attempt)
+        """Queue again an attempt that sent nothing. The job ends, and its slot goes to another.
+
+        One whose group is paused returns to that group, one that left its group is routed again.
+        """
+        if attempt.reroute is not None:
+            logger.debug("Request left rate limit group %r: %s", attempt.group_key, attempt.request.url)
+            # queued first, as in a group: in neither place, it would let the run finish without it
+            self._ready_queue.put_nowait(attempt)
+            attempt.release_permit()
+        else:
+            logger.debug("Rate limit group %r is paused, holding %s", attempt.group_key, attempt.request.url)
+            self._rate_limiter_manager.take_back(attempt)
+
         self._pending_slots.reclaim(attempt)
+
+    def _build_call(self, attempt: Attempt) -> Call[Any] | None:
+        """Give an attempt of a call its own request. One scheduled as a request keeps what it has.
+
+        Raises:
+            _HeldBack: The new request belongs to another rate limit group, so it waits for its turn there.
+                Or ``group_by`` failed on it, which is raised when the attempt is routed again.
+            RecaderoError: The group keeps changing, or the endpoint built a request that cannot be sent.
+        """
+        if attempt.call is None:
+            return None
+
+        call = attempt.call.build()
+        # Before group_by sees it, now or when a retry is routed: a request that cannot be sent fails on its
+        # own, while a failing hook fails the run.
+        _validate(call.request)
+        attempt.request = call.request
+
+        reroute = self._rate_limiter_manager.find_reroute(attempt)
+        if reroute is None:
+            return call
+
+        if attempt.reroutes >= _MAX_REROUTES and not isinstance(reroute, RecaderoError):
+            raise RecaderoError(
+                f"Endpoint {get_endpoint_name(attempt.call.endpoint)} belongs to another rate limit group each time "
+                "it is called: pass what the group depends on as an argument",
+            )
+
+        attempt.reroutes += 1
+        attempt.reroute = reroute
+        attempt.held = True
+        raise _HeldBack
 
     @property
     def error_collector(self) -> ErrorCollector:
@@ -474,6 +560,7 @@ class RequestManager:
             delay=delay,
             wait_for_slot=False,
             retries=retries,
+            call=attempt.call,
         )
         if not admitted:
             return False
@@ -524,9 +611,20 @@ class RequestManager:
             async with AsyncExitStack() as stack:
                 handler = self._build_handler(stack, attempt)
 
-                logger.debug("Sending request: %s %s", request.method, url)
                 try:
+                    # Every time the chain runs, a run after a pause included. When the endpoint fails
+                    # or builds what cannot be sent, the retry decision and on_error get the last valid request.
+                    call = self._build_call(attempt)
+                    if call is not None:
+                        request = call.request
+                        url = _log_url(request)
+
+                    logger.debug("Sending request: %s %s", request.method, url)
                     response = await handler(request)
+                    result = None
+                    # not in dispatch: a middleware can replace the response, or swallow the pause signal
+                    if call is not None and response is not None and not attempt.held:
+                        result = await call.parse(response)
                 except (Exception, BaseExceptionGroup, _HeldBack) as exc:
                     failure = _get_failure(exc)
                     if failure is None:
@@ -534,8 +632,9 @@ class RequestManager:
                         return
 
                     # Wraps the chain rather than dispatch, so a middleware turning a 200 into a
-                    # failure is retried too. The callback below stays outside: failing to process
-                    # a response is no reason to fetch it again.
+                    # failure is retried too. So is a call's parse, which finds the errors an API puts
+                    # into a 200. The callback below stays outside: failing to process a response is no
+                    # reason to fetch it again.
                     if isinstance(failure, Exception) and await self._retry(attempt, failure):
                         return
 
@@ -562,12 +661,16 @@ class RequestManager:
                     monotonic() - start_time,
                 )
 
-                await self._callback(request, response)
+                if attempt.call is None:
+                    await self._callback(request, response)
+                else:
+                    await self._handle_result(attempt.call, request, response, result)
+
                 self._stats.request_succeeded()
         except Exception as exc:
             self._stats.request_failed()
             logger.debug("Request exception: %s %s - %s: %s", request.method, url, type(exc).__name__, exc)
-            await self._handle_exception(request, exc)
+            await self._handle_exception(attempt.request, exc, attempt.call)
         finally:
             # Covers the same span as the scheduler slot, callback included, so that a group's
             # ceiling means the same thing as its share of concurrent_requests.
@@ -588,13 +691,39 @@ class RequestManager:
         kwargs = {**self._dependencies, **request.cb_kwargs, "request": request, "response": response}
         await request.callback(**get_func_kwargs(request.callback, **kwargs))
 
-    async def _handle_exception(self, request: Request, exc: Exception):
-        if request.errback is not None:
-            # dropped rather than rejected: raising here would hide the failure being handled
-            cb_kwargs = {name: value for name, value in request.cb_kwargs.items() if name not in CALLBACK_ARGUMENTS}
-            kwargs = {**self._dependencies, **cb_kwargs, "request": request, "exc": exc}
+    async def _handle_result(self, call: ScheduledCall, request: Request, response: Response, result: Any):
+        kwargs = {**self._dependencies, **call.values, "request": request, "response": response}
+        await call.on(result, **get_handler_kwargs(call.on, **kwargs))
+
+    def _get_errback(
+        self,
+        request: Request,
+        exc: Exception,
+        call: ScheduledCall | None,
+    ) -> Callable[[], Awaitable[Any]] | None:
+        "What handles the failure, with its arguments filled in when it is called, or ``None``."
+        if call is not None:
+            on_error = call.on_error
+            if on_error is None:
+                return None
+
+            kwargs = {**self._dependencies, **call.values, "request": request}
+            return lambda: on_error(exc, **get_handler_kwargs(on_error, **kwargs))
+
+        errback = request.errback
+        if errback is None:
+            return None
+
+        # dropped rather than rejected: raising here would hide the failure being handled
+        cb_kwargs = {name: value for name, value in request.cb_kwargs.items() if name not in CALLBACK_ARGUMENTS}
+        kwargs = {**self._dependencies, **cb_kwargs, "request": request, "exc": exc}
+        return lambda: errback(**get_func_kwargs(errback, **kwargs))
+
+    async def _handle_exception(self, request: Request, exc: Exception, call: ScheduledCall | None = None):
+        errback = self._get_errback(request, exc, call)
+        if errback is not None:
             try:
-                await request.errback(**get_func_kwargs(request.errback, **kwargs))
+                await errback()
             except Exception as errback_exc:
                 logger.exception(
                     "Errback failed for %s %s: original=%s, errback=%s",
