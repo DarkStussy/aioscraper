@@ -4,6 +4,7 @@ from http import HTTPMethod
 from http.cookies import BaseCookie, Morsel, SimpleCookie
 from itertools import count
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncIterator,
     Awaitable,
@@ -19,6 +20,12 @@ from multidict import MultiMapping
 
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero.exceptions import ResponseTooLarge, StreamConsumed
+
+if TYPE_CHECKING:
+    from recadero.core.calls import ScheduledCall
+    from recadero.exceptions import RecaderoError
+
+    from .app import GroupPolicy
 
 QueryParams = MutableMapping[str, str | int | float]
 RequestCookies = MutableMapping[str, str | BaseCookie[str] | Morsel[Any]]
@@ -164,7 +171,11 @@ class Attempt:
         group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
             a middleware can change the request it came from.
         held (bool): Whether the last run through the middleware chain met a paused group, and so sent
-            nothing. Excludes having sent something in that run.
+            nothing, or ended before it with a ``reroute``. Excludes having sent something in that run.
+        reroute (GroupPolicy | RecaderoError | None): What ``group_by`` made of the request built for this
+            attempt, when it has to be routed again: the policy of another group, or the failure of the hook.
+        reroutes (int): How many times this attempt was passed on to another rate limit group.
+        call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
 
@@ -175,6 +186,9 @@ class Attempt:
     permit_release: Callable[[], None] | None = field(default=None, compare=False)
     group_key: Hashable | None = field(default=None, compare=False)
     held: bool = field(default=False, compare=False)
+    reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
+    reroutes: int = field(default=0, compare=False)
+    call: "ScheduledCall | None" = field(default=None, compare=False)
     seq: int = field(default_factory=count().__next__)
 
     def release_permit(self):

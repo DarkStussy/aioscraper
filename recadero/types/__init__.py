@@ -1,4 +1,5 @@
 from .app import Entrypoint, GroupBy, GroupPolicy, ShouldRetry
+from .call import Call, CallHandler, Schedule
 from .middleware import RequestHandler, RequestMiddleware, RequestMiddlewareFactory
 from .pipeline import (
     BasePipeline,
@@ -24,6 +25,8 @@ from .session import (
 __all__ = (
     "BasePipeline",
     "BasicAuth",
+    "Call",
+    "CallHandler",
     "Entrypoint",
     "File",
     "GlobalPipelineMiddleware",
@@ -43,6 +46,7 @@ __all__ = (
     "RequestMiddleware",
     "RequestMiddlewareFactory",
     "Response",
+    "Schedule",
     "ScheduleRequest",
     "ShouldRetry",
 )
