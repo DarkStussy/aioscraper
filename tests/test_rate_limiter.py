@@ -1,7 +1,7 @@
 import asyncio
 import sys
 from time import monotonic
-from typing import Hashable
+from typing import Awaitable, Callable, Hashable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -37,6 +37,23 @@ def on_group_finished_factory(captured_groups):
         return on_finished
 
     return factory
+
+
+def _group(
+    schedule: Callable[[Attempt], Awaitable[None]],
+    *,
+    concurrency: int = 0,
+    cleanup_timeout: float = 5.0,
+    on_finished: Callable[[Hashable, RequestGroup], None] = lambda key, group: None,
+) -> RequestGroup:
+    return RequestGroup(
+        key="group",
+        interval=0.001,
+        cleanup_timeout=cleanup_timeout,
+        schedule=schedule,
+        on_finished=on_finished,
+        concurrency=concurrency,
+    )
 
 
 class TestRequestGroup:
@@ -398,6 +415,98 @@ class TestGroupConcurrency:
         assert group.in_flight == 0
         assert group._permits is not None
         assert group._permits._value == 2
+
+
+class TestGroupPause:
+    @pytest.mark.asyncio
+    async def test_a_pause_holds_the_queue_and_keeps_the_priorities(self):
+        """Test that nothing is sent during a pause, and that what came in meanwhile is sorted into the queue."""
+        sent: list[tuple[str, float]] = []
+
+        async def schedule(attempt: Attempt):
+            sent.append((attempt.request.url, monotonic()))
+            attempt.release_permit()
+
+        group = _group(schedule)
+        group.start_listening()
+        # let the worker block on the empty queue: the pause has to reach it there
+        await asyncio.sleep(0.01)
+
+        paused_at = monotonic()
+        group.pause(0.2)
+        await group.put(Attempt(priority=2, request=Request(url="https://example.com/late")))
+        await asyncio.sleep(0.05)
+        assert group.active
+        await group.put(Attempt(priority=1, request=Request(url="https://example.com/urgent")))
+
+        await wait_for(lambda: len(sent) == 2)
+        await group.close()
+
+        assert [url for url, _ in sent] == ["https://example.com/urgent", "https://example.com/late"]
+        assert sent[0][1] - paused_at >= 0.19
+        assert group.in_flight == 0
+
+    @pytest.mark.asyncio
+    async def test_a_pause_reaches_an_attempt_waiting_for_a_permit(self):
+        """Test that the failure pausing the group does not let the next attempt out with its permit."""
+        sent: list[tuple[Attempt, float]] = []
+
+        async def schedule(attempt: Attempt):
+            sent.append((attempt, monotonic()))
+
+        group = _group(schedule, concurrency=1)
+        group.start_listening()
+        for i in range(2):
+            await group.put(Attempt(priority=i, request=Request(url=f"https://example.com/{i}")))
+
+        await wait_for(lambda: group.in_flight == 2)
+
+        paused_at = monotonic()
+        group.pause(0.2)
+        sent[0][0].release_permit()
+
+        await wait_for(lambda: len(sent) == 2)
+        assert sent[1][1] - paused_at >= 0.19
+
+        sent[1][0].release_permit()
+        assert group.in_flight == 0
+        await group.close()
+
+    @pytest.mark.asyncio
+    async def test_a_shorter_pause_does_not_cut_a_longer_one(self, mock_schedule):
+        group = _group(mock_schedule)
+        group.pause(0.2)
+        group.pause(0.01)
+        await asyncio.sleep(0.05)
+
+        assert group.paused
+
+    @pytest.mark.asyncio
+    async def test_a_paused_group_outlives_its_idle_timeout(self, mock_schedule):
+        """Test that the pause is not lost while the requests wait for their retry elsewhere."""
+        finished: list[Hashable] = []
+        group = _group(mock_schedule, cleanup_timeout=0.05, on_finished=lambda key, _: finished.append(key))
+        group.start_listening()
+        await asyncio.sleep(0.01)
+
+        group.pause(0.4)
+        await asyncio.sleep(0.2)
+        assert group.worker_alive
+        assert not finished
+
+        await wait_for(lambda: finished == ["group"])
+
+    @pytest.mark.asyncio
+    async def test_a_paused_group_closes_at_once(self, mock_schedule):
+        group = _group(mock_schedule)
+        group.pause(60.0)
+        group.start_listening()
+        await group.put(Attempt(priority=1, request=Request(url="https://example.com/1")))
+        await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(group.close(), timeout=1.0)
+
+        mock_schedule.assert_not_called()
 
 
 class TestRateLimitManager:

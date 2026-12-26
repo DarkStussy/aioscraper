@@ -10,11 +10,13 @@ from aioscraper.core.rate_limiter import (
     AdaptiveMetrics,
     AdaptiveStrategy,
     RateLimitManager,
+    RequestGroup,
     RequestOutcome,
 )
 from aioscraper.exceptions import HTTPException
 from aioscraper.types import Response, ScheduleRequest
 from aioscraper.types.session import Attempt, Request
+from tests.helpers import wait_for
 from tests.mocks import MockAIOScraper, MockResponse
 
 
@@ -93,13 +95,14 @@ class TestAdaptiveStrategy:
             success_threshold=5,
         )
 
-        outcome = RequestOutcome(group_key="test", latency=1.0, status_code=503)
+        outcome = RequestOutcome(group_key="test", started_at=0.0, latency=1.0, status_code=503)
 
         # First failure: 0.1 * 2.0 = 0.2
         new_interval = strategy.calculate_interval("test", current_interval=0.1, outcome=outcome)
         assert new_interval == 0.2
 
-        # Second failure: 0.2 * 2.0 = 0.4
+        # Second failure, sent after the first came back: 0.2 * 2.0 = 0.4
+        outcome = RequestOutcome(group_key="test", started_at=1.5, latency=1.0, status_code=503)
         new_interval = strategy.calculate_interval("test", current_interval=0.2, outcome=outcome)
         assert new_interval == 0.4
 
@@ -113,7 +116,7 @@ class TestAdaptiveStrategy:
             success_threshold=3,
         )
 
-        outcome = RequestOutcome(group_key="test", latency=0.5)
+        outcome = RequestOutcome(group_key="test", started_at=0.0, latency=0.5)
 
         current_interval = 1.0
 
@@ -143,13 +146,13 @@ class TestAdaptiveStrategy:
         )
 
         # Test max bound
-        failure_outcome = RequestOutcome(group_key="test", latency=1.0, status_code=429)
+        failure_outcome = RequestOutcome(group_key="test", started_at=0.0, latency=1.0, status_code=429)
 
         new_interval = strategy.calculate_interval("test", current_interval=0.5, outcome=failure_outcome)
         assert new_interval <= 1.0  # Should not exceed max
 
         # Build up success count
-        success_outcome = RequestOutcome(group_key="test", latency=0.1)
+        success_outcome = RequestOutcome(group_key="test", started_at=1.5, latency=0.1)
         for _ in range(5):
             strategy.calculate_interval("test", 0.5, success_outcome)
 
@@ -157,49 +160,75 @@ class TestAdaptiveStrategy:
         new_interval = strategy.calculate_interval("test", current_interval=0.02, outcome=success_outcome)
         assert new_interval >= 0.01  # Should not go below min
 
-    def test_retry_after_override(self):
-        """Test that Retry-After header overrides AIMD logic."""
-        strategy = AdaptiveStrategy(
-            min_interval=0.001,
-            max_interval=5.0,
-            respect_retry_after=True,
-        )
+    def test_a_burst_of_failures_counts_once(self):
+        """Test that requests in flight when the interval went up do not raise it again."""
+        strategy = AdaptiveStrategy(increase_factor=2.0)
+        # sent 0.1s apart, each failing 2s later: all of them were in flight at the first failure
+        interval = 0.1
+        for i in range(20):
+            outcome = RequestOutcome(group_key="test", started_at=i * 0.1, latency=2.0, status_code=429)
+            interval = strategy.calculate_interval("test", interval, outcome)
 
-        outcome = RequestOutcome(group_key="test", latency=1.0, retry_after=3.5, status_code=429)
+        assert interval == 0.2
 
-        new_interval = strategy.calculate_interval("test", current_interval=0.1, outcome=outcome)
-        assert new_interval == 3.5  # Should use Retry-After value
+        # sent after the increase, so the new pace is too fast as well
+        outcome = RequestOutcome(group_key="test", started_at=2.5, latency=2.0, status_code=429)
+        assert strategy.calculate_interval("test", interval, outcome) == 0.4
 
-    @pytest.mark.parametrize("retry_after", [0.0, -10.0])
-    def test_retry_after_respects_min_bound(self, retry_after: float):
-        strategy = AdaptiveStrategy(min_interval=0.5, max_interval=2.0, respect_retry_after=True)
-        outcome = RequestOutcome(group_key="test", latency=1.0, retry_after=retry_after, status_code=429)
+    def test_successes_from_before_the_increase_do_not_undo_it(self):
+        """Test that only requests sent at the new pace count towards stepping down."""
+        strategy = AdaptiveStrategy(success_threshold=2, decrease_step=0.01)
+        failure = RequestOutcome(group_key="test", started_at=0.0, latency=1.0, status_code=429)
+        interval = strategy.calculate_interval("test", 0.1, failure)
 
-        assert strategy.calculate_interval("test", current_interval=1.0, outcome=outcome) == 0.5
+        for _ in range(10):
+            outdated = RequestOutcome(group_key="test", started_at=0.5, latency=1.0, status_code=200)
+            interval = strategy.calculate_interval("test", interval, outdated)
 
-    def test_retry_after_respects_max_bound(self):
-        """Test that Retry-After is capped at max_interval."""
-        strategy = AdaptiveStrategy(
-            min_interval=0.001,
-            max_interval=2.0,
-            respect_retry_after=True,
-        )
+        assert interval == 0.2
+        assert strategy.get_or_create_metrics("test").success_count == 0
 
+        for _ in range(2):
+            fresh = RequestOutcome(group_key="test", started_at=1.5, latency=1.0, status_code=200)
+            interval = strategy.calculate_interval("test", interval, fresh)
+
+        assert interval == pytest.approx(0.19)
+
+    def test_retry_after_raises_the_interval_like_any_failure(self):
+        """Test that Retry-After is a pause and not a pace."""
+        strategy = AdaptiveStrategy(increase_factor=2.0)
+        outcome = RequestOutcome(group_key="test", started_at=0.0, latency=1.0, retry_after=3.5, status_code=429)
+
+        assert strategy.calculate_interval("test", current_interval=0.1, outcome=outcome) == 0.2
+        assert strategy.calculate_pause(outcome) == 3.5
+
+    @pytest.mark.parametrize(
+        ("strategy", "status_code", "retry_after", "expected"),
+        [
+            (AdaptiveStrategy(max_retry_after=30.0), 429, 100.0, 30.0),
+            (AdaptiveStrategy(), 429, None, 0.0),
+            (AdaptiveStrategy(), 429, 0.0, 0.0),
+            (AdaptiveStrategy(respect_retry_after=False), 429, 5.0, 0.0),
+            (AdaptiveStrategy(trigger_statuses=(500,)), 429, 5.0, 0.0),
+        ],
+        ids=["capped", "absent", "zero", "disabled", "not-a-trigger"],
+    )
+    def test_pause(self, strategy: AdaptiveStrategy, status_code: int, retry_after: float | None, expected: float):
         outcome = RequestOutcome(
             group_key="test",
+            started_at=0.0,
             latency=1.0,
-            retry_after=10.0,  # Higher than max
-            status_code=503,
+            retry_after=retry_after,
+            status_code=status_code,
         )
 
-        new_interval = strategy.calculate_interval("test", current_interval=0.1, outcome=outcome)
-        assert new_interval == 2.0  # Should be capped at max_interval
+        assert strategy.calculate_pause(outcome) == expected
 
     def test_per_group_independence(self):
         """Test that metrics are tracked independently per group."""
         strategy = AdaptiveStrategy(success_threshold=2)
 
-        outcome_a = RequestOutcome(group_key="group-a", latency=0.5)
+        outcome_a = RequestOutcome(group_key="group-a", started_at=0.0, latency=0.5)
 
         # Build up success count for group-a
         strategy.calculate_interval("group-a", 1.0, outcome_a)
@@ -215,7 +244,7 @@ class TestAdaptiveStrategy:
         """Test that metrics can be reset for a group."""
         strategy = AdaptiveStrategy()
 
-        outcome = RequestOutcome(group_key="test", latency=0.5)
+        outcome = RequestOutcome(group_key="test", started_at=0.0, latency=0.5)
         strategy.calculate_interval("test", 1.0, outcome)
 
         metrics = strategy.get_or_create_metrics("test")
@@ -257,6 +286,7 @@ class TestAdaptiveRateLimiterIntegration:
                 latency = monotonic() - start
                 outcome = RequestOutcome(
                     group_key="example.com",
+                    started_at=start,
                     latency=latency,
                     retry_after=None,
                     status_code=503,
@@ -316,6 +346,7 @@ class TestAdaptiveRateLimiterIntegration:
                 latency = monotonic() - start
                 outcome = RequestOutcome(
                     group_key="example.com",
+                    started_at=start,
                     latency=latency,
                     retry_after=parse_retry_after(exc),
                     status_code=429,
@@ -489,7 +520,7 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
     assert len(scraper.responses) == 7
 
     # The queue is first in, first out, so the three failures come first and take the interval
-    # from 50ms to 100ms (Retry-After), 200ms and 400ms; the successes then step it down to 200ms.
+    # from 50ms to 100ms, 200ms and 400ms; the successes then step it down to 200ms.
     # The interval is read before the outcome arrives, so each one shows up a gap later.
     intervals = scraper.intervals
     assert len(intervals) == 9
@@ -498,3 +529,64 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
     assert peak >= 0.38, f"Expected the failures to back off to 400ms: {intervals}"
     assert intervals[0] < peak / 2, f"Expected the interval to grow: {intervals}"
     assert intervals[-1] < peak * 0.75, f"Expected the interval to recover: {intervals}"
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
+    mock_aioscraper: MockAIOScraper,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Ten requests are in flight when the first 429 lands; the group stops, then goes on at twice the interval."""
+    burst = 10
+    sent: list[float] = []
+    failed: list[float] = []
+    intervals: list[float] = []
+    set_intervals = RequestGroup.set_intervals
+
+    def capture(self: RequestGroup, interval: float, cleanup_timeout: float):
+        intervals.append(interval)
+        set_intervals(self, interval, cleanup_timeout)
+
+    monkeypatch.setattr(RequestGroup, "set_intervals", capture)
+
+    async def handler(_: object) -> MockResponse:
+        sent.append(monotonic())
+        if len(sent) > burst:
+            return MockResponse(text="ok")
+
+        # nothing comes back until the whole burst is in flight
+        await wait_for(lambda: len(sent) >= burst)
+        failed.append(monotonic())
+        return MockResponse(status=429, headers={"Retry-After": "0.5"})
+
+    mock_aioscraper.server.add("https://api.example.com/item", handler=handler, repeat=burst + 2)
+
+    @mock_aioscraper
+    async def scrape(schedule_request: ScheduleRequest):
+        for _ in range(burst):
+            await schedule_request(Request("https://api.example.com/item"))
+
+        # the pause has to hold requests scheduled once it is on, not only the ones queued before
+        await wait_for(lambda: len(failed) == burst)
+        await asyncio.sleep(0.1)
+        for _ in range(2):
+            await schedule_request(Request("https://api.example.com/item"))
+
+    mock_aioscraper.config = Config(
+        session=SessionConfig(
+            retry=RequestRetryConfig(enabled=False),
+            rate_limit=RateLimitConfig(
+                per_group=True,
+                default_interval=0.01,
+                adaptive=AdaptiveRateLimitConfig(),
+            ),
+        ),
+    )
+
+    async with mock_aioscraper:
+        await asyncio.wait_for(mock_aioscraper.wait(), timeout=10.0)
+
+    assert len(sent) == burst + 2
+    assert intervals == [0.02]
+    # the timers and the server clock may disagree by a tick
+    assert sent[burst] - failed[0] >= 0.45

@@ -18,8 +18,8 @@ from .model_validator import field, validate
 class AdaptiveRateLimitConfig:
     """Adjusts each rate limit group's interval from how its requests end.
 
-    The interval is multiplied on server pushback and stepped back down after a run of successes,
-    per group. Setting this leaves ``default_interval`` as the starting point.
+    The interval is multiplied on server pushback, once per burst of failures, and stepped back down
+    after a run of successes, per group. Setting this leaves ``default_interval`` as the starting point.
 
     Args:
         min_interval (float): Floor for the interval, in seconds.
@@ -29,8 +29,8 @@ class AdaptiveRateLimitConfig:
         success_threshold (int): How many successes in a row it takes to step down.
         ewma_alpha (float): Weight of the newest latency sample, 0 to 1; higher follows the recent
             requests more closely.
-        respect_retry_after (bool): Let a ``Retry-After`` on a 429 or 503 set the interval, within
-            the bounds above.
+        respect_retry_after (bool): Let a ``Retry-After`` on a 429 or 503 pause the group for as long
+            as it says, up to ``RequestRetryConfig.max_retry_after``.
         inherit_retry_triggers (bool): Also treat what :class:`RequestRetryConfig` retries as
             pushback.
         custom_trigger_statuses (tuple[int, ...]): Statuses that count as pushback on top of the
@@ -128,6 +128,7 @@ class RequestRetryConfig:
         max_delay (float): Cap on a computed delay, in seconds. ``LINEAR`` ignores it.
         max_retry_after (float): Cap in seconds on a delay the server asked for through
             ``Retry-After``; a longer one is clamped to it. Bounds how long a run can be parked.
+            Caps the pause of :class:`AdaptiveRateLimitConfig` too, with retries on or off.
         statuses (tuple[int, ...]): HTTP status codes that should trigger a retry.
         exceptions (tuple[type[BaseException], ...]): Exception types that should trigger a retry.
             Defaults to the transient transport failures, which every backend raises alike;

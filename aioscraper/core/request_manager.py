@@ -384,6 +384,7 @@ class RequestManager:
                 # can swallow the failure before it gets there.
                 self._record_outcome(
                     attempt,
+                    started_at=start_time,
                     latency=monotonic() - start_time,
                     status_code=status_code,
                     exception_type=exception_type,
@@ -436,6 +437,7 @@ class RequestManager:
         self,
         attempt: Attempt,
         *,
+        started_at: float,
         latency: float,
         status_code: int | None,
         exception_type: type[BaseException] | None,
@@ -450,6 +452,7 @@ class RequestManager:
         self._rate_limiter_manager.on_request_outcome(
             RequestOutcome(
                 group_key=attempt.group_key,
+                started_at=started_at,
                 latency=latency,
                 retry_after=retry_after,
                 status_code=status_code,

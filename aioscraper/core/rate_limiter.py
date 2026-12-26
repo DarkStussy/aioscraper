@@ -34,6 +34,7 @@ class AdaptiveMetrics:
         last_outcome_time (float | None): Monotonic clock reading when the last request finished.
         last_outcome_success (bool): How the last request ended.
         total_requests (int): Requests this group has completed.
+        backed_off_at (float | None): Monotonic clock reading when the interval was last increased.
     """
 
     ewma_latency: float = 0.0
@@ -43,6 +44,7 @@ class AdaptiveMetrics:
     last_outcome_time: float | None = None
     last_outcome_success: bool = True
     total_requests: int = 0
+    backed_off_at: float | None = None
 
     def update_latency(self, latency: float):
         "The first sample seeds the average: smoothed against 0.0 it would come out a fraction of itself."
@@ -71,6 +73,15 @@ class AdaptiveMetrics:
         self.last_outcome_time = monotonic()
         self.total_requests += 1
 
+    def record_outdated(self, latency: float):
+        "Count a request sent at a pace the group has since left. The streaks belong to the new one."
+        self.update_latency(latency)
+        self.total_requests += 1
+
+    def is_outdated(self, started_at: float) -> bool:
+        "Whether a request was sent before the interval was last increased."
+        return self.backed_off_at is not None and started_at < self.backed_off_at
+
 
 @dataclass(slots=True)
 class RequestOutcome:
@@ -78,6 +89,7 @@ class RequestOutcome:
 
     Attributes:
         group_key (Hashable): Group the request was paced by.
+        started_at (float): Monotonic clock reading when the request was sent.
         latency (float): Seconds from dispatch to the response or the failure.
         retry_after (float | None): Seconds the server asked for, when it sent a ``Retry-After``.
         status_code (int | None): Status of the response, absent when none arrived.
@@ -85,6 +97,7 @@ class RequestOutcome:
     """
 
     group_key: Hashable
+    started_at: float
     latency: float
     retry_after: float | None = None
     status_code: int | None = None
@@ -95,8 +108,9 @@ class AdaptiveStrategy:
     """Picks a group's interval from how the last requests went, on the AIMD rule.
 
     Backing off is multiplicative and immediate, recovering is additive and slow: pushback costs
-    one failure, capacity is probed a step at a time. The EWMA latency is tracked alongside and
-    does not enter the decision.
+    one failure, capacity is probed a step at a time. Requests already in flight when the interval
+    went up were sent at the old pace, so what they end with does not move it again: a burst of
+    failures counts once. The EWMA latency is tracked alongside and does not enter the decision.
 
     Args:
         min_interval (float): Floor for the interval, in seconds.
@@ -107,7 +121,8 @@ class AdaptiveStrategy:
         ewma_alpha (float): Weight of the newest latency sample (0 < alpha <= 1).
         trigger_statuses (tuple[int, ...]): Statuses that count as pushback.
         trigger_exceptions (tuple[type[BaseException], ...]): Exceptions that count as pushback.
-        respect_retry_after (bool): Let a ``Retry-After`` header set the interval outright.
+        respect_retry_after (bool): Let a ``Retry-After`` header pause the group.
+        max_retry_after (float): Ceiling for that pause, in seconds.
     """
 
     def __init__(
@@ -122,6 +137,7 @@ class AdaptiveStrategy:
         trigger_statuses: tuple[int, ...] = (429, 500, 502, 503, 504, 522, 524, 408),
         trigger_exceptions: tuple[type[BaseException], ...] = (TransportTimeout, ConnectionFailed),
         respect_retry_after: bool = True,
+        max_retry_after: float = 600.0,
     ):
         self.min_interval = min_interval
         self.max_interval = max_interval
@@ -132,6 +148,7 @@ class AdaptiveStrategy:
         self.trigger_statuses = set(trigger_statuses)
         self.trigger_exceptions = trigger_exceptions
         self.respect_retry_after = respect_retry_after
+        self.max_retry_after = max_retry_after
         self._metrics: dict[Hashable, AdaptiveMetrics] = {}
 
     def get_or_create_metrics(self, group_key: Hashable) -> AdaptiveMetrics:
@@ -143,7 +160,7 @@ class AdaptiveStrategy:
     def calculate_interval(self, group_key: Hashable, current_interval: float, outcome: RequestOutcome) -> float:
         """Fold one outcome into the group's history and return the interval to use next.
 
-        - a ``Retry-After`` the server sent wins outright, when ``respect_retry_after`` allows it
+        - a request sent before the last increase leaves the interval alone
         - a failure multiplies the interval by ``increase_factor``
         - ``success_threshold`` successes in a row take ``decrease_step`` off it
 
@@ -151,6 +168,9 @@ class AdaptiveStrategy:
             float: The new interval in seconds, clamped between ``min_interval`` and ``max_interval``.
         """
         metrics = self.get_or_create_metrics(group_key)
+        if metrics.is_outdated(outcome.started_at):
+            metrics.record_outdated(outcome.latency)
+            return current_interval
 
         success = not self._is_adaptive_failure(outcome.status_code, outcome.exception_type)
 
@@ -159,21 +179,9 @@ class AdaptiveStrategy:
         else:
             metrics.record_failure(outcome.latency)
 
-        # what the server asked for beats anything inferred from latency and counts
-        if self.respect_retry_after and outcome.retry_after is not None and not success:
-            new_interval = max(self.min_interval, min(self.max_interval, outcome.retry_after))
-            logger.info(
-                "Adaptive rate limit: Retry-After header for group %r, setting interval to %.4f "
-                "(status=%s, latency=%.4f)",
-                group_key,
-                new_interval,
-                outcome.status_code,
-                outcome.latency,
-            )
-            return new_interval
-
         if not success:
             new_interval = current_interval * self.increase_factor
+            metrics.backed_off_at = outcome.started_at + outcome.latency
             logger.info(
                 "Adaptive rate limit: failure for group %r, increasing interval %.4f -> %.4f "
                 "(status=%s, latency=%.4f, failure_count=%d)",
@@ -199,6 +207,16 @@ class AdaptiveStrategy:
             new_interval = current_interval
 
         return max(self.min_interval, min(self.max_interval, new_interval))
+
+    def calculate_pause(self, outcome: RequestOutcome) -> float:
+        "Seconds the server asked the group to stay silent for, capped at ``max_retry_after``; 0 for none."
+        if not self.respect_retry_after or outcome.retry_after is None:
+            return 0.0
+
+        if not self._is_adaptive_failure(outcome.status_code, outcome.exception_type):
+            return 0.0
+
+        return min(self.max_retry_after, outcome.retry_after)
 
     def reset_metrics(self, group_key: Hashable):
         "Forget a group's history once the group itself is gone."
@@ -230,6 +248,9 @@ class RequestGroup:
     A worker task takes attempts off the group's queue one at a time and sleeps ``interval``
     between them, so the requests of a group never overlap in dispatch. The worker exits once the
     group has been idle for ``cleanup_timeout``, and the manager drops the group with it.
+
+    :meth:`pause` holds everything back for a while. A paused group is not collected: the requests
+    waiting for a retry are not in its queue, and the pause would be lost with it.
 
     With a ``concurrency`` ceiling the worker takes a permit before handing an attempt off, and
     blocks while the group has that many in flight. Held back here, at admission, rather than
@@ -264,6 +285,7 @@ class RequestGroup:
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
         self._queue: asyncio.PriorityQueue[Attempt] = asyncio.PriorityQueue()
         self._task: asyncio.Task[None] | None = None
+        self._paused_until = 0.0
         self._concurrency = concurrency
         self._permits = asyncio.Semaphore(concurrency) if concurrency else None
         self._in_flight = 0
@@ -304,6 +326,19 @@ class RequestGroup:
         "Retune the group. The worker picks the new values up on its next turn."
         self._interval = interval
         self._cleanup_timeout = cleanup_timeout
+
+    @property
+    def paused(self) -> bool:
+        return self._paused_until > monotonic()
+
+    def pause(self, seconds: float):
+        "Hand nothing off for this long. A pause already running is extended, never cut short."
+        self._paused_until = max(self._paused_until, monotonic() + seconds)
+
+    async def _wait_out_pause(self):
+        # rechecked: the pause can be extended meanwhile
+        while (remaining := self._paused_until - monotonic()) > 0:  # noqa: ASYNC110
+            await asyncio.sleep(remaining)
 
     async def put(self, attempt: Attempt):
         await self._queue.put(attempt)
@@ -350,6 +385,8 @@ class RequestGroup:
 
     async def _listen_queue(self):
         while True:
+            await self._wait_out_pause()
+
             try:
                 # An idle group is cleaned up after cleanup_timeout. Not wait_for: on
                 # Python <= 3.11 it can swallow a close() cancellation arriving at the same time.
@@ -359,7 +396,7 @@ class RequestGroup:
                 # something may have been queued while the timeout was firing; collecting a group
                 # with requests in flight would hand the next group of that key a full ceiling
                 # beside them
-                if not self._queue.empty() or self._in_flight:
+                if not self._queue.empty() or self._in_flight or self.paused:
                     continue
 
                 # the worker's done callback reports it: breaking here is not a cancellation
@@ -370,6 +407,13 @@ class RequestGroup:
                 break
 
             await self._acquire_permit(attempt)
+
+            # The pause can start while the worker waits for a request or a permit. The attempt goes
+            # back to the queue, so that what is sent first after the pause is up to the priorities.
+            if self.paused:
+                self._queue.put_nowait(attempt)
+                attempt.release_permit()
+                continue
 
             # kept on the group: the shield leaves it running when the worker is canceled, and
             # close() has to settle it
@@ -448,7 +492,7 @@ class RateLimitManager:
     Args:
         config (RateLimitConfig): Grouping function, intervals and the adaptive settings.
         retry_config (RequestRetryConfig): Read for its triggers when
-            ``adaptive.inherit_retry_triggers`` is on.
+            ``adaptive.inherit_retry_triggers`` is on, and for ``max_retry_after``.
         schedule (Callable[[Attempt], Awaitable[Any]]): Hands an attempt to the scheduler.
         error_collector (ErrorCollector | None): Records what a group's worker failed with.
         group_by (GroupBy | None): Maps a request to its group key, that group's interval and its
@@ -492,6 +536,7 @@ class RateLimitManager:
                 trigger_statuses=trigger_statuses,
                 trigger_exceptions=trigger_exceptions,
                 respect_retry_after=config.adaptive.respect_retry_after,
+                max_retry_after=retry_config.max_retry_after,
             )
 
         if config.per_group:
@@ -589,6 +634,17 @@ class RateLimitManager:
         group = self._groups.get(outcome.group_key)
         if not group:
             return
+
+        if (pause := self._adaptive_strategy.calculate_pause(outcome)) > 0:
+            if not group.paused:
+                logger.info(
+                    "Adaptive rate limit: Retry-After for group %r, pausing it for %.4f (status=%s)",
+                    outcome.group_key,
+                    pause,
+                    outcome.status_code,
+                )
+
+            group.pause(pause)
 
         new_interval = self._adaptive_strategy.calculate_interval(
             group_key=outcome.group_key,

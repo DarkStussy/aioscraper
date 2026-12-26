@@ -14,11 +14,13 @@
 - **BREAKING:** `compiled` is removed. A callback's signature is inspected once per function and remembered, bound methods included, which is what the decorator was for.
 - **BREAKING:** `result` is a reserved name: `add_dependencies` and `Request.cb_kwargs` raise `ValueError` on it. Nothing is passed under it yet.
 - **BREAKING:** `SessionConfig.buffer_body` is on by default. A connection dying mid-body after a `200` was not retried, and the adaptive rate limiter counted the request as a success. `read()`, `text()` and `json()` kept the body in memory already; `iter_bytes()` now replays it from there unless `buffer_body` is off.
+- **BREAKING:** under adaptive rate limiting a `Retry-After` pauses the group instead of becoming its interval. The pause is capped at `RequestRetryConfig.max_retry_after`, with retries on or off; the interval was capped at `max_interval`, so a group asked to wait a minute went on every 5 seconds. The interval goes up by `increase_factor`, as for any other failure.
 
 ### Added
 - `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.
 
 ### Fixed
+- The adaptive rate limiter counts a burst of failures once. Every request in flight when a server started answering `429` raised the interval again: 20 of them took it from 0.1 to 5 seconds, and coming back took 494 successes, about 21 minutes. The successes of requests sent before an increase no longer undo it either.
 - `execution.timeout`, `AIOScraper.close()` and `AIOScraper.shutdown()` stop the run instead of sending everything still queued first. A run with `timeout=2.0` went on until its queue was empty. A `close()` without a `wait()` therefore no longer runs the queue to the end: call `wait()` first. Nothing new is sent while the scrapers clean up, nor under `asyncio.eager_task_factory` while the scheduler closes.
 - `schedule_request` returns at once in a run that is being stopped, and the request is dropped. A scraper scheduling from its `finally` with `ready_queue_max_size` reached could hang `close()`.
 - With several scrapers, none outlives the run. When one failed or was canceled, the others could go on after `close()` returned. They are now canceled and their cleanup is waited for. After a failure what was already accepted is still sent, retries and callbacks included. A scraper that kept producing could hold the failure back forever. A timeout or a `close()` landing while the rest is sent is reported the same way with and without `per_group`; without it, the failure was raised instead.

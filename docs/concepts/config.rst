@@ -363,17 +363,21 @@ Adaptive Rate Limiting
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Adaptive rate limiting adjusts each group's interval from how its requests end, starting at
-``default_interval``. Every request the limiter paced is folded into the interval its group is
-paced by next:
+``default_interval``:
 
 - A **trigger outcome** - a status or exception the config counts as pushback - multiplies the
   interval by ``increase_factor``. One is enough.
-- A **``Retry-After``** on such an outcome replaces the interval with what the server asked for,
-  when ``respect_retry_after`` is on.
+- **A burst counts once.** Requests already in flight when the interval went up were sent at the old
+  pace, so neither their failures nor their successes move it. Twenty ``429`` to twenty requests in
+  flight double the interval, and only a failure of a request sent after that doubles it again.
+- A **``Retry-After``** on a trigger outcome also pauses the group, when ``respect_retry_after`` is on:
+  none of its requests are sent until the time is up. The pause is capped at
+  :ref:`max_retry_after <retry-after>`, and the interval goes up as for any other failure.
 - Anything else counts as a success. From the ``success_threshold``-th consecutive one on, every
   further success subtracts ``decrease_step``, until a trigger outcome resets the streak.
-- The result is clamped between ``min_interval`` and ``max_interval``, the ``Retry-After`` included. A
-  ``default_interval`` of zero therefore lasts until the first outcome, then becomes ``min_interval``.
+- The interval is clamped between ``min_interval`` and ``max_interval``. A ``default_interval`` of zero
+  therefore lasts until the first outcome, then becomes ``min_interval``, and takes several rounds of
+  failures to grow from there: start from a realistic interval where the server has a known limit.
 
 Each group keeps its own interval and its own streaks, so a host pushing back does not slow the rest.
 
@@ -405,7 +409,7 @@ Each group keeps its own interval and its own streaks, so a host pushing back do
 - ``ewma_alpha``: Weight of the newest latency sample in the smoothed latency the limiter tracks,
   between 0 and 1 (default: ``0.3``). The latency is recorded, not acted on: the interval follows
   the rules above.
-- ``respect_retry_after``: Let a ``Retry-After`` on a trigger outcome set the interval (default: ``True``)
+- ``respect_retry_after``: Let a ``Retry-After`` on a trigger outcome pause the group (default: ``True``)
 - ``inherit_retry_triggers``: Treat what :ref:`retries <retry-config>` retry as pushback too
   (default: ``True``)
 - ``custom_trigger_statuses`` / ``custom_trigger_exceptions``: Statuses and exception types that
@@ -416,7 +420,7 @@ config's ``statuses`` and ``exceptions``. Turning the inheritance off without li
 leaves nothing to trigger on: every outcome then reads as a success and the interval only comes down.
 
 **Example**, at ``default_interval=0.1``, ``increase_factor=2.0``, ``decrease_step=0.01``,
-``success_threshold=5``:
+``success_threshold=5``, each request sent after the previous one came back:
 
 .. code-block:: text
 
@@ -565,6 +569,8 @@ single request — ``True`` retries it, ``False`` never does, ``None`` (the defa
 Generating the idempotency key and choosing its scope are the application's job: aioscraper replays the
 request object as it is, headers and body included.
 
+.. _retry-after:
+
 Server-side Retry-After
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -579,6 +585,9 @@ A longer delay than ``max_retry_after`` (``SESSION_RETRY_MAX_RETRY_AFTER``, 600 
 clamped to it. Since retries are on by default, that cap is what stops a server from parking a run for as
 long as it likes: lower it where a job has a deadline, and remember that a parked request keeps the run
 alive until it is sent.
+
+Under :ref:`adaptive rate limiting <adaptive-rate-limiting>` the header also pauses the rest of the
+request's group, up to the same ``max_retry_after``, whether retries are on or not.
 
 
 API
