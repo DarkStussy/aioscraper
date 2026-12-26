@@ -1,7 +1,7 @@
 Middlewares
 ===========
 
-Middlewares wrap the whole request lifecycle as a chain of ``call_next`` calls. Each middleware is a factory that receives any dependencies registered on the scraper (e.g. ``schedule_request``) and returns the actual middleware callable.
+Middlewares wrap the whole request lifecycle as a chain of ``call_next`` calls. Each middleware is a factory that receives any dependencies registered on the app (e.g. ``schedule_request``) and returns the actual middleware callable.
 
 The middleware signature is ``async def middleware(call_next, request) -> Response | None``:
 
@@ -12,14 +12,14 @@ The middleware signature is ``async def middleware(call_next, request) -> Respon
 
 .. code-block:: python
 
-    from recado import AIOScraper, Request, Response
+    from recado import Recado, Request, Response
     from recado.exceptions import HTTPException
     from recado.types import RequestHandler, RequestMiddleware, ScheduleRequest
 
-    scraper = AIOScraper()
+    app = Recado()
 
 
-    @scraper.middleware
+    @app.middleware
     def logging_middleware() -> RequestMiddleware:
         async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
             print("dispatching", request.url)
@@ -35,7 +35,7 @@ The middleware signature is ``async def middleware(call_next, request) -> Respon
         return middleware
 
 
-    @scraper.middleware
+    @app.middleware
     def auth_middleware(api_token: str) -> RequestMiddleware:
         async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
             request.headers = {**(request.headers or {}), "Authorization": f"Bearer {api_token}"}
@@ -43,7 +43,7 @@ The middleware signature is ``async def middleware(call_next, request) -> Respon
 
         return middleware
 
-Factories receive injected dependencies via parameter names (same convention as callbacks and pipeline global middlewares). ``schedule_request`` is always available; user-registered ``scraper.add_dependencies(...)`` values are matched by parameter name.
+Factories receive injected dependencies via parameter names (same convention as callbacks and pipeline global middlewares). ``schedule_request`` is always available; user-registered ``app.add_dependencies(...)`` values are matched by parameter name.
 
 Flow
 ----

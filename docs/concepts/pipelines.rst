@@ -1,23 +1,23 @@
 Pipelines
 =========
 
-Pipelines are where a scraped item goes after a callback produces it. Routing is by exact Python type: the dispatcher looks up ``type(item)``, so a subclass needs its own registration.
+Pipelines are where an extracted item goes after a callback produces it. Routing is by exact Python type: the dispatcher looks up ``type(item)``, so a subclass needs its own registration.
 
 Core
 ----
 - Implement the :class:`BasePipeline <recado.types.pipeline.BasePipeline>` protocol: provide ``put_item`` (persist/transform/fan out and return the item) and ``close`` for cleanup.
 - Pipelines are keyed by item type; every pipeline registered for that type runs sequentially.
 - Missing pipeline handling is controlled by ``PipelineConfig.strict`` (defaults to raising; set ``PIPELINE_STRICT=false`` to warn and continue).
-- ``scraper.pipeline.add(ItemType, *pipelines)`` registers instances you built yourself, which is what a pipeline needing a dependency takes.
-- ``@scraper.pipeline(ItemType, *args, **kwargs)`` instantiates the decorated class with those arguments and registers the instance.
+- ``app.pipeline.add(ItemType, *pipelines)`` registers instances you built yourself, which is what a pipeline needing a dependency takes.
+- ``@app.pipeline(ItemType, *args, **kwargs)`` instantiates the decorated class with those arguments and registers the instance.
 
 
 .. code-block:: python
 
     from dataclasses import dataclass
-    from recado import AIOScraper, Request, ScheduleRequest, Response, Pipeline, ItemHandler
+    from recado import Recado, Request, ScheduleRequest, Response, Pipeline, ItemHandler
 
-    scraper = AIOScraper()
+    app = Recado()
 
 
     # stands in for a real database client
@@ -51,22 +51,22 @@ Core
             pass
 
 
-    @scraper.lifespan
-    async def lifespan(scraper: AIOScraper):
+    @app.lifespan
+    async def lifespan(app: Recado):
         db = DatabaseClient()
         await db.connect()
 
         # injected into callbacks/errbacks/middlewares under the name "db"
-        scraper.add_dependencies(db=db)
-        scraper.pipeline.add(Article, SaveArticlePipeline(db))
+        app.add_dependencies(db=db)
+        app.pipeline.add(Article, SaveArticlePipeline(db))
 
         try:
-            yield  # the scraper runs here
+            yield  # the app runs here
         finally:
             await db.close()
 
 
-    @scraper
+    @app.entrypoint
     async def get_article(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.article.com", callback=callback))
 
@@ -80,9 +80,9 @@ Core
 Middlewares around pipelines
 ----------------------------
 Pipeline middlewares let you step in before the first pipeline sees an item and after the last one finishes.
-Use ``@scraper.pipeline.middleware("pre", ItemType)`` to normalize or enrich items on the way in, and ``@scraper.pipeline.middleware("post", ItemType)`` to finalize, log, or fan out results on the way out.
+Use ``@app.pipeline.middleware("pre", ItemType)`` to normalize or enrich items on the way in, and ``@app.pipeline.middleware("post", ItemType)`` to finalize, log, or fan out results on the way out.
 
-Global middlewares registered via ``@scraper.pipeline.global_middleware`` wrap the entire chain for every item type. Such a middleware is a factory that receives injected dependencies and returns a wrapper, which must ``await handler(item)`` for the rest of the chain to run.
+Global middlewares registered via ``@app.pipeline.global_middleware`` wrap the entire chain for every item type. Such a middleware is a factory that receives injected dependencies and returns a wrapper, which must ``await handler(item)`` for the rest of the chain to run.
 
 If you need to bail out of a pre/post stage, raise :class:`StopMiddlewareProcessing <recado.exceptions.StopMiddlewareProcessing>` to skip the remaining middlewares in that stage but continue the rest of the flow, or raise :class:`StopItemProcessing <recado.exceptions.StopItemProcessing>` to stop processing the current item altogether.
 
@@ -94,17 +94,17 @@ If you need to bail out of a pre/post stage, raise :class:`StopMiddlewareProcess
    logger = logging.getLogger(__name__)
 
 
-   @scraper.pipeline.middleware("pre", Article)
+   @app.pipeline.middleware("pre", Article)
    async def strip_title(item: Article) -> Article:
        item.title = item.title.strip()
        return item
 
-   @scraper.pipeline.middleware("post", Article)
+   @app.pipeline.middleware("post", Article)
    async def log_saved(item: Article) -> Article:
        logger.info("saved %s", item.url)
        return item
 
-   @scraper.pipeline.global_middleware
+   @app.pipeline.global_middleware
    def time_items():
        async def middleware(handler: ItemHandler, item: Article) -> Article:
            started = monotonic()

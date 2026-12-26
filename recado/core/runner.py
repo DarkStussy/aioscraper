@@ -7,8 +7,8 @@ from functools import partial
 from types import FrameType
 from typing import Any, Callable
 
+from .app import Recado
 from .errors import RunResult
-from .scraper import AIOScraper
 
 logger = logging.getLogger(__name__)
 
@@ -111,40 +111,40 @@ async def _cancel(task: asyncio.Task[Any]):
         await task
 
 
-async def _run_scraper_without_force_exit(scraper: AIOScraper, shutdown_event: asyncio.Event) -> RunResult | None:
+async def _run_without_force_exit(app: Recado, shutdown_event: asyncio.Event) -> RunResult | None:
     "Run to completion, or until a signal, which buys in-flight work ``shutdown_timeout`` to finish."
     shutdown_task = asyncio.create_task(shutdown_event.wait())
 
-    async with scraper:
-        scraper_task = asyncio.create_task(scraper.wait())
-        wait_set = {scraper_task, shutdown_task}
+    async with app:
+        app_task = asyncio.create_task(app.wait())
+        wait_set = {app_task, shutdown_task}
 
         done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
 
-        if scraper_task in done:
+        if app_task in done:
             await _cancel(shutdown_task)
-            return await scraper_task
+            return await app_task
 
-        shutdown_timeout = scraper.config.execution.shutdown_timeout
-        logger.warning("Shutdown requested, waiting for scraper to finish (timeout=%0.10gs)", shutdown_timeout)
+        shutdown_timeout = app.config.execution.shutdown_timeout
+        logger.warning("Shutdown requested, waiting for app to finish (timeout=%0.10gs)", shutdown_timeout)
 
-        # wait_for cancels the shield wrapper on timeout, not scraper_task itself,
+        # wait_for cancels the shield wrapper on timeout, not app_task itself,
         # so the cancellation below happens only after the grace period.
         try:
-            return await asyncio.wait_for(asyncio.shield(scraper_task), timeout=shutdown_timeout)
+            return await asyncio.wait_for(asyncio.shield(app_task), timeout=shutdown_timeout)
         except asyncio.TimeoutError:
             logger.warning("Shutdown timeout expired, canceling tasks")
-            await _cancel(scraper_task)
+            await _cancel(app_task)
         except asyncio.CancelledError:
-            await _cancel(scraper_task)
+            await _cancel(app_task)
             raise
         finally:
             with suppress(asyncio.CancelledError):
                 await shutdown_task
 
 
-async def _run_scraper(
-    scraper: AIOScraper,
+async def _run_app(
+    app: Recado,
     *,
     shutdown_event: asyncio.Event | None = None,
     force_exit_event: asyncio.Event | None = None,
@@ -156,45 +156,45 @@ async def _run_scraper(
     force_exit = force_exit_event or asyncio.Event()
     restore_signal_handlers = _setup_signal_handlers(loop, shutdown, force_exit) if install_signal_handlers else None
     try:
-        return await _run_with_force_exit(scraper, shutdown, force_exit)
+        return await _run_with_force_exit(app, shutdown, force_exit)
     finally:
         if restore_signal_handlers is not None:
             restore_signal_handlers()
 
 
-async def _run_with_force_exit(scraper: AIOScraper, shutdown: asyncio.Event, force_exit: asyncio.Event) -> RunResult:
+async def _run_with_force_exit(app: Recado, shutdown: asyncio.Event, force_exit: asyncio.Event) -> RunResult:
     "Run until done, or cancel the run on force_exit."
     force_exit_task = asyncio.create_task(force_exit.wait())
-    scraper_task = asyncio.create_task(_run_scraper_without_force_exit(scraper, shutdown))
+    app_task = asyncio.create_task(_run_without_force_exit(app, shutdown))
 
-    done, _ = await asyncio.wait([force_exit_task, scraper_task], return_when=asyncio.FIRST_COMPLETED)
+    done, _ = await asyncio.wait([force_exit_task, app_task], return_when=asyncio.FIRST_COMPLETED)
 
     if force_exit_task in done:
-        await _cancel(scraper_task)
-        return replace(scraper.result, interrupted=True)
+        await _cancel(app_task)
+        return replace(app.result, interrupted=True)
 
     await _cancel(force_exit_task)
-    await scraper_task
+    await app_task
     # Read after the task rather than taken from what it returned: teardown runs once wait() is
     # done and records errors of its own.
     #
     # The handlers turn SIGINT/SIGTERM into an event, so KeyboardInterrupt never reaches the
     # caller: without this flag a signaled run is indistinguishable from a clean one.
-    return replace(scraper.result, interrupted=shutdown.is_set())
+    return replace(app.result, interrupted=shutdown.is_set())
 
 
-async def run_scraper(scraper: AIOScraper, *, install_signal_handlers: bool = True) -> RunResult:
-    """Run the scraper with signal handling.
+async def run(app: Recado, *, install_signal_handlers: bool = True) -> RunResult:
+    """Run the app with signal handling.
 
     SIGINT/SIGTERM start a graceful shutdown; a second one cancels the run. Overlapping runs share
     the handlers and each gets the signal. The last run to end puts the previous handlers back,
     except one registered with ``loop.add_signal_handler``, which asyncio does not expose.
 
     Args:
-        scraper (AIOScraper): The scraper to run; its ``config`` must already be set.
+        app (Recado): The app to run; its ``config`` must already be set.
         install_signal_handlers (bool): ``False`` leaves signals to the application embedding the run.
 
     Returns:
         RunResult: Unhandled errors, and whether a signal or the timeout stopped the run.
     """
-    return await _run_scraper(scraper, install_signal_handlers=install_signal_handlers)
+    return await _run_app(app, install_signal_handlers=install_signal_handlers)

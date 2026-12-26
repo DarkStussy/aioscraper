@@ -1,3 +1,4 @@
+from .app import Entrypoint, GroupBy, GroupPolicy, ShouldRetry
 from .middleware import RequestHandler, RequestMiddleware, RequestMiddlewareFactory
 from .pipeline import (
     BasePipeline,
@@ -8,7 +9,6 @@ from .pipeline import (
     PipelineMiddleware,
     PipelineMiddlewareStage,
 )
-from .scraper import GroupBy, GroupPolicy, Scraper, ShouldRetry
 from .session import (
     BasicAuth,
     File,
@@ -24,6 +24,7 @@ from .session import (
 __all__ = (
     "BasePipeline",
     "BasicAuth",
+    "Entrypoint",
     "File",
     "GlobalPipelineMiddleware",
     "GlobalPipelineMiddlewareFactory",
@@ -43,6 +44,5 @@ __all__ = (
     "RequestMiddlewareFactory",
     "Response",
     "ScheduleRequest",
-    "Scraper",
     "ShouldRetry",
 )

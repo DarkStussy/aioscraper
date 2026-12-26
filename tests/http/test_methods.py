@@ -1,10 +1,10 @@
 import pytest
 
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper
+from tests.mocks import MockRecado
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.results: dict[str, dict] = {}
 
@@ -58,7 +58,7 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_http_methods(mock_aioscraper: MockAIOScraper):
+async def test_http_methods(mock_app: MockRecado):
     async def handle_post(req):
         body = await req.json()
         return {"method": req.method, "body": body}
@@ -71,21 +71,21 @@ async def test_http_methods(mock_aioscraper: MockAIOScraper):
         body = await req.json()
         return {"method": req.method, "body": body}
 
-    mock_aioscraper.server.add("https://api.test.com/get", method="GET", handler=lambda _: {"method": "GET"})
-    mock_aioscraper.server.add("https://api.test.com/post", method="POST", handler=handle_post)
-    mock_aioscraper.server.add("https://api.test.com/put", method="PUT", handler=handle_put)
-    mock_aioscraper.server.add("https://api.test.com/delete", method="DELETE", handler=lambda _: {"method": "DELETE"})
-    mock_aioscraper.server.add("https://api.test.com/patch", method="PATCH", handler=handle_patch)
+    mock_app.server.add("https://api.test.com/get", method="GET", handler=lambda _: {"method": "GET"})
+    mock_app.server.add("https://api.test.com/post", method="POST", handler=handle_post)
+    mock_app.server.add("https://api.test.com/put", method="PUT", handler=handle_put)
+    mock_app.server.add("https://api.test.com/delete", method="DELETE", handler=lambda _: {"method": "DELETE"})
+    mock_app.server.add("https://api.test.com/patch", method="PATCH", handler=handle_patch)
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.results == {
+    assert entrypoint.results == {
         "GET": {"method": "GET"},
         "POST": {"method": "POST", "body": {"foo": "bar"}},
         "PUT": {"method": "PUT", "body": "payload"},

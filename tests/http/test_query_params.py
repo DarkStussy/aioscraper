@@ -1,10 +1,10 @@
 import pytest
 
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper
+from tests.mocks import MockRecado
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.seen: dict[str, str] | None = None
 
@@ -23,34 +23,34 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_query_params_passed(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/params", handler=lambda r: dict(r.query))
+async def test_query_params_passed(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/params", handler=lambda r: dict(r.query))
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.seen == {"static": "1", "q": "test", "page": "2"}
+    assert entrypoint.seen == {"static": "1", "q": "test", "page": "2"}
 
 
 @pytest.mark.asyncio
-async def test_params_extend_a_query_the_url_already_has(mock_aioscraper: MockAIOScraper):
+async def test_params_extend_a_query_the_url_already_has(mock_app: MockRecado):
     """Both backends append, so a key present in the URL is not replaced."""
     seen: list[list[tuple[str, str]]] = []
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.test.com/params",
         handler=lambda r: seen.append(list(r.query.items())) or {},
     )
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/params?tag=old", params={"tag": "new"}))
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert seen == [[("tag", "old"), ("tag", "new")]]

@@ -19,9 +19,9 @@ from recado.core.retry import RetryPolicy
 from recado.core.session import BaseRequestContextManager, BaseSession
 from recado.core.session.httpx import HttpxSession
 from recado.exceptions import (
-    AIOScraperException,
     HTTPException,
     InvalidRequestData,
+    RecadoError,
     TransportTimeout,
     UnsupportedRequestOption,
 )
@@ -983,7 +983,7 @@ async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any
 
     try:
         await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(AIOScraperException, match=message):
+        with pytest.raises(RecadoError, match=message):
             await asyncio.wait_for(manager.wait(), timeout=5.0)
     finally:
         await manager.close()
@@ -1005,7 +1005,7 @@ async def test_a_failing_group_by_keeps_its_cause():
 
     try:
         await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(AIOScraperException) as exc_info:
+        with pytest.raises(RecadoError) as exc_info:
             await asyncio.wait_for(manager.wait(), timeout=5.0)
     finally:
         await manager.close()
@@ -1026,7 +1026,7 @@ def test_a_failing_middleware_factory_leaves_no_session():
     holder = MiddlewareHolder()
     holder.add(broken_factory)
 
-    with pytest.raises(AIOScraperException, match="Failed to instantiate"):
+    with pytest.raises(RecadoError, match="Failed to instantiate"):
         RequestManager(
             scheduler_config=SchedulerConfig(),
             rate_limit_config=RateLimitConfig(),

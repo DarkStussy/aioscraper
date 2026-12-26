@@ -3,11 +3,11 @@ from typing import Any, Mapping
 from multidict import CIMultiDict, MultiMapping
 
 
-class AIOScraperException(Exception):
-    "Base scraper exception."
+class RecadoError(Exception):
+    "Base class of the exceptions recado raises."
 
 
-class ClientException(AIOScraperException):
+class ClientException(RecadoError):
     "Base exception class for all client-related errors."
 
 
@@ -163,25 +163,25 @@ class UnsupportedRequestOption(ClientException):
         return type(self), (self.backend, self.option, self.hint), self.__dict__
 
 
-class PipelineException(AIOScraperException):
+class PipelineException(RecadoError):
     "Base exception class for all pipeline-related errors."
 
 
-class StopMiddlewareProcessing(AIOScraperException):
+class StopMiddlewareProcessing(RecadoError):
     "Raise from a pipeline middleware to skip the rest of its stage and carry on with the flow."
 
 
-class StopItemProcessing(AIOScraperException):
+class StopItemProcessing(RecadoError):
     "Raise from a pipeline middleware to stop the rest of the chain; the item is returned as it stands."
 
 
-class InvalidRequestData(AIOScraperException):
+class InvalidRequestData(RecadoError):
     "Raised when request fields conflict, or carry a value no backend could send."
 
 
-class CLIError(AIOScraperException):
+class CLIError(RecadoError):
     "Raised when CLI arguments are invalid or cannot be resolved."
 
 
-class ConfigValidationError(AIOScraperException):
+class ConfigValidationError(RecadoError):
     "Raised when a configuration field has the wrong type or a value outside its allowed range."

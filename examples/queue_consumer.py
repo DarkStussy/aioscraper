@@ -1,8 +1,8 @@
 """
-AIOScraper as a queue consumer: Redis Pub/Sub -> recado -> fetched pages.
+Recado as a queue consumer: Redis Pub/Sub -> recado -> fetched pages.
 
 The entrypoint runs for the life of the process, taking URLs off a channel, and
-SCHEDULER_READY_QUEUE_MAX_SIZE keeps the consumer from reading faster than the scraper drains.
+SCHEDULER_READY_QUEUE_MAX_SIZE keeps the consumer from reading faster than the app drains.
 
 Redis Pub/Sub delivers at most once and has no acknowledgements: a message published while this
 process is down, or in flight when it dies, is gone. The ack() in the callback marks the message
@@ -33,9 +33,9 @@ from typing import Self
 from faststream.redis import RedisBroker, RedisChannelMessage
 from faststream.redis.subscriber.usecases import ChannelSubscriber
 
-from recado import AIOScraper, Request, Response, ScheduleRequest
+from recado import Recado, Request, Response, ScheduleRequest
 
-scraper = AIOScraper()
+app = Recado()
 
 
 @dataclass(slots=True)
@@ -51,8 +51,8 @@ class Task:
         return cls(id=message.message_id, url=message.body.decode(), message=message)
 
 
-@scraper
-async def scrape(schedule_request: ScheduleRequest, subscriber: ChannelSubscriber):
+@app.entrypoint
+async def entrypoint(schedule_request: ScheduleRequest, subscriber: ChannelSubscriber):
     "Runs until shutdown: every message becomes a request, and the loop blocks when the queue is full."
     async for msg in subscriber:
         task = Task.from_msg(msg)
@@ -76,12 +76,12 @@ async def errback(exc: Exception, task: Task):
     print(f"[error] {task.id}: {task.url} - {exc}")
 
 
-@scraper.lifespan
-async def lifespan(scraper: AIOScraper):
+@app.lifespan
+async def lifespan(app: Recado):
     "The subscriber outlives the run and is injected by name, so the entrypoint can ask for it."
     async with RedisBroker("redis://localhost:6379") as broker:
         subscriber = broker.subscriber("test-channel", persistent=False)
-        scraper.add_dependencies(subscriber=subscriber)
+        app.add_dependencies(subscriber=subscriber)
         await subscriber.start()
 
         try:

@@ -3,10 +3,10 @@ from dataclasses import dataclass
 import pytest
 
 from recado.config import Config, RequestRetryConfig, SessionConfig
-from recado.core import AIOScraper
+from recado.core import Recado
 from recado.core.errors import RunResult
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
 @dataclass
@@ -25,21 +25,21 @@ class CollectPipeline:
     async def close(self): ...
 
 
-async def test_a_successful_run_counts_its_requests_and_items(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/one", handler=lambda _: {"value": "one"})
-    mock_aioscraper.server.add("https://api.test.com/two", handler=lambda _: {"value": "two"})
-    mock_aioscraper.pipeline.add(Item, CollectPipeline())
+async def test_a_successful_run_counts_its_requests_and_items(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/one", handler=lambda _: {"value": "one"})
+    mock_app.server.add("https://api.test.com/two", handler=lambda _: {"value": "two"})
+    mock_app.pipeline.add(Item, CollectPipeline())
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         for path in ("one", "two"):
             await schedule_request(Request(url=f"https://api.test.com/{path}", callback=callback))
 
     async def callback(response: Response, pipeline):
         await pipeline(Item(value=(await response.json())["value"]))
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert result.requests_started == 2
     assert result.requests_succeeded == 2
@@ -50,18 +50,18 @@ async def test_a_successful_run_counts_its_requests_and_items(mock_aioscraper: M
     assert result.all_requests_succeeded is True
 
 
-async def test_a_failing_request_counts_as_failed(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_a_failing_request_counts_as_failed(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
     )
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/broken"))
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert result.requests_started == 1
     assert result.requests_succeeded == 0
@@ -69,22 +69,22 @@ async def test_a_failing_request_counts_as_failed(mock_aioscraper: MockAIOScrape
     assert result.error_counts == {"request": 1}
 
 
-async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
     )
     handled: list[Exception] = []
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/broken", errback=errback))
 
     async def errback(exc: Exception):
         handled.append(exc)
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert len(handled) == 1
     assert result.requests_failed == 1
@@ -94,24 +94,24 @@ async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_aiosc
     assert result.all_requests_succeeded is False
 
 
-async def test_a_retried_request_starts_once_per_attempt(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_a_retried_request_starts_once_per_attempt(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/flaky",
         handler=lambda _: MockResponse(status=503, text="unavailable"),
     )
-    mock_aioscraper.server.add("https://api.test.com/flaky", handler=lambda _: {"value": "ok"})
-    mock_aioscraper.config = Config(
+    mock_app.server.add("https://api.test.com/flaky", handler=lambda _: {"value": "ok"})
+    mock_app.config = Config(
         session=SessionConfig(retry=RequestRetryConfig(enabled=True, attempts=2, base_delay=0.001)),
     )
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/flaky", callback=callback))
 
     async def callback(response: Response): ...
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert result.requests_started == 2
     assert result.requests_succeeded == 1
@@ -131,5 +131,5 @@ def test_the_result_is_built_by_keyword():
     "attribute",
     ["requests_started", "requests_succeeded", "requests_failed", "requests_retried", "items_processed"],
 )
-def test_a_scraper_that_never_ran_counts_nothing(attribute: str):
-    assert getattr(AIOScraper().result, attribute) == 0
+def test_an_app_that_never_ran_counts_nothing(attribute: str):
+    assert getattr(Recado().result, attribute) == 0

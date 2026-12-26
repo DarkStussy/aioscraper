@@ -7,9 +7,9 @@ import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
 from recado.exceptions import (
-    AIOScraperException,
     ConnectionFailed,
     HTTPException,
+    RecadoError,
     ResponseTooLarge,
     StreamConsumed,
     TransportError,
@@ -40,14 +40,14 @@ EXCEPTIONS = (
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_the_message_is_in_args(build: Callable[[], AIOScraperException]):
+def test_the_message_is_in_args(build: Callable[[], RecadoError]):
     exception = build()
 
     assert exception.args == (str(exception),)
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_survives_pickling(build: Callable[[], AIOScraperException]):
+def test_survives_pickling(build: Callable[[], RecadoError]):
     exception = build()
     exception.add_note("context worth keeping")
 
@@ -59,7 +59,7 @@ def test_survives_pickling(build: Callable[[], AIOScraperException]):
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_survives_deepcopy(build: Callable[[], AIOScraperException]):
+def test_survives_deepcopy(build: Callable[[], RecadoError]):
     exception = build()
     exception.add_note("context worth keeping")
 

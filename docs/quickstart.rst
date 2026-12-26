@@ -5,19 +5,19 @@ A first collector: fetch repository stats from GitHub's REST API, aggregate them
 
 Install ``recado`` with an HTTP backend first - see :doc:`installation`.
 
-Create your first scraper
--------------------------
+Create your first app
+---------------------
 
-Save this as ``scraper.py``:
+Save this as ``app.py``:
 
 .. code-block:: python
 
    import logging
-   from recado import AIOScraper, Request, Response, ScheduleRequest, Pipeline
+   from recado import Recado, Request, Response, ScheduleRequest, Pipeline
    from dataclasses import dataclass
 
    logger = logging.getLogger("github_repos")
-   scraper = AIOScraper()
+   app = Recado()
 
 
    @dataclass(slots=True)
@@ -28,7 +28,7 @@ Save this as ``scraper.py``:
 
 
    # registers the pipeline that handles RepoStats items
-   @scraper.pipeline(RepoStats)
+   @app.pipeline(RepoStats)
    class StatsPipeline:
        def __init__(self):
            self.total_stars = 0
@@ -40,12 +40,12 @@ Save this as ``scraper.py``:
            return item
 
        async def close(self):
-           # runs once when the scraper stops: flush buffers, close connections, report totals
+           # runs once when the app stops: flush buffers, close connections, report totals
            logger.info("Total stars collected: %s", self.total_stars)
 
 
-   # registers an entry point; schedule_request is injected by parameter name
-   @scraper
+   # registers an entrypoint; schedule_request is injected by parameter name
+   @app.entrypoint
    async def get_repos(schedule_request: ScheduleRequest):
        repos = (
            "django/django",
@@ -84,18 +84,18 @@ Save this as ``scraper.py``:
 Run it
 ------
 
-Execute your scraper from the command line:
+Execute your app from the command line:
 
 .. code-block:: bash
 
-   recado scraper --concurrent-requests=4
+   recado app --concurrent-requests=4
 
 ``--concurrent-requests`` caps how many requests are in flight at once; the default is 64.
 
 What happens when it runs
 -------------------------
 
-1. The ``recado`` command imports ``scraper.py`` and takes the ``scraper`` attribute from it.
+1. The ``recado`` command imports ``app.py`` and takes the ``app`` attribute from it.
 2. ``get_repos()`` runs and queues 5 requests. ``schedule_request()`` returns as soon as a request is accepted - it does not wait for the response.
 3. The framework dispatches them, up to ``--concurrent-requests`` at a time, so responses arrive in no particular order.
 4. ``parse_repo()`` runs for each response, ``on_failure()`` for each failure that retries did not recover from.
@@ -176,7 +176,7 @@ For production use, configure retries, rate limiting, and concurrency via enviro
    # Set concurrency
    export SCHEDULER_CONCURRENT_REQUESTS=10
 
-   recado scraper
+   recado app
 
 See :doc:`cli` for all available configuration options.
 

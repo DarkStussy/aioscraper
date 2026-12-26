@@ -6,14 +6,14 @@ from aiohttp import web
 from recado.config import Config, SessionConfig
 from recado.exceptions import InvalidRequestData, TransportTimeout
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 # Long enough to expire on the response and not on the connect: anyio leaks the socket of a connect
 # canceled as it completes, and the ResourceWarning then fails whichever test is running at the time.
 CONNECTED_TIMEOUT = 0.2
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self, timeout: float | None):
         self.timeout = timeout
         self.result: str | None = None
@@ -38,60 +38,60 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_request_timeout_triggers_errback(mock_aioscraper: MockAIOScraper):
+async def test_request_timeout_triggers_errback(mock_app: MockRecado):
     async def slow_handler(_):
         await asyncio.sleep(1.0)
         return MockResponse(text="ok")
 
-    mock_aioscraper.server.add("https://api.test.com/slow", handler=slow_handler)
+    mock_app.server.add("https://api.test.com/slow", handler=slow_handler)
 
-    scraper = Scraper(timeout=CONNECTED_TIMEOUT)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(timeout=CONNECTED_TIMEOUT)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert isinstance(scraper.error, TransportTimeout)
-    assert scraper.result is None
-
-
-@pytest.mark.asyncio
-async def test_no_timeout_succeeds(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/slow", handler=lambda _: MockResponse(text="ok"))
-
-    scraper = Scraper(timeout=1.0)
-    mock_aioscraper(scraper)
-
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
-
-    assert scraper.result == "ok"
-    assert scraper.error is None
+    assert isinstance(entrypoint.error, TransportTimeout)
+    assert entrypoint.result is None
 
 
 @pytest.mark.asyncio
-async def test_global_timeout_from_config(mock_aioscraper: MockAIOScraper):
+async def test_no_timeout_succeeds(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/slow", handler=lambda _: MockResponse(text="ok"))
+
+    entrypoint = Entrypoint(timeout=1.0)
+    mock_app.entrypoint(entrypoint)
+
+    async with mock_app:
+        await mock_app.wait()
+
+    assert entrypoint.result == "ok"
+    assert entrypoint.error is None
+
+
+@pytest.mark.asyncio
+async def test_global_timeout_from_config(mock_app: MockRecado):
     async def slow_handler(_):
         await asyncio.sleep(1.0)
         return MockResponse(text="ok")
 
-    mock_aioscraper.server.add("https://api.test.com/slow", handler=slow_handler)
+    mock_app.server.add("https://api.test.com/slow", handler=slow_handler)
 
-    scraper = Scraper(timeout=None)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(timeout=None)
+    mock_app.entrypoint(entrypoint)
 
-    mock_aioscraper.config = Config(session=SessionConfig(timeout=CONNECTED_TIMEOUT))
+    mock_app.config = Config(session=SessionConfig(timeout=CONNECTED_TIMEOUT))
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.result is None
-    assert isinstance(scraper.error, TransportTimeout)
+    assert entrypoint.result is None
+    assert isinstance(entrypoint.error, TransportTimeout)
     # the class aiohttp raises on its own, which a policy written for it still catches
-    assert isinstance(scraper.error, asyncio.TimeoutError)
+    assert isinstance(entrypoint.error, asyncio.TimeoutError)
 
 
-class _StreamScraper:
+class _StreamEntrypoint:
     def __init__(self, url: str, timeout: float | None):
         self._url = url
         self._timeout = timeout
@@ -127,52 +127,52 @@ def _drip(chunks: int, pause: float):
 
 
 @pytest.mark.asyncio
-async def test_the_timeout_is_a_budget_for_the_whole_response(mock_aioscraper: MockAIOScraper):
+async def test_the_timeout_is_a_budget_for_the_whole_response(mock_app: MockRecado):
     """A drip-fed body must not outlive the timeout on any backend: httpx times each phase, not the
     request, so the framework holds the budget itself."""
-    mock_aioscraper.server.add("https://api.test.com/drip", handler=_drip(chunks=40, pause=0.05))
+    mock_app.server.add("https://api.test.com/drip", handler=_drip(chunks=40, pause=0.05))
 
-    scraper = _StreamScraper("https://api.test.com/drip", timeout=0.3)
-    mock_aioscraper(scraper)
+    entrypoint = _StreamEntrypoint("https://api.test.com/drip", timeout=0.3)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.body is None
-    assert isinstance(scraper.error, TransportTimeout)
+    assert entrypoint.body is None
+    assert isinstance(entrypoint.error, TransportTimeout)
 
 
 @pytest.mark.asyncio
-async def test_a_body_within_the_budget_is_read_whole(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/drip", handler=_drip(chunks=4, pause=0.01))
+async def test_a_body_within_the_budget_is_read_whole(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/drip", handler=_drip(chunks=4, pause=0.01))
 
-    scraper = _StreamScraper("https://api.test.com/drip", timeout=5.0)
-    mock_aioscraper(scraper)
+    entrypoint = _StreamEntrypoint("https://api.test.com/drip", timeout=5.0)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.error is None
-    assert scraper.body == b"x" * 32
+    assert entrypoint.error is None
+    assert entrypoint.body == b"x" * 32
 
 
 @pytest.mark.parametrize("timeout", [0, -1.0, float("nan"), float("inf")])
 @pytest.mark.asyncio
-async def test_a_non_positive_timeout_is_rejected(mock_aioscraper: MockAIOScraper, timeout: float):
+async def test_a_non_positive_timeout_is_rejected(mock_app: MockRecado, timeout: float):
     """Every backend gets the same answer, instead of aiohttp and httpx each inventing one."""
     sent: list[Request] = []
 
-    @mock_aioscraper
-    async def scraper(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         with pytest.raises(InvalidRequestData, match="positive"):
             await schedule_request(Request(url="https://api.test.com/slow", timeout=timeout))
 
         sent.append(await schedule_request(Request(url="https://api.test.com/slow", timeout=1.0)))
 
-    mock_aioscraper.server.add("https://api.test.com/slow", handler=lambda _: MockResponse(text="ok"))
+    mock_app.server.add("https://api.test.com/slow", handler=lambda _: MockResponse(text="ok"))
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert len(sent) == 1
     assert result.ok is True

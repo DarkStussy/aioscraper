@@ -5,7 +5,7 @@ from time import monotonic
 
 import pytest
 
-from recado import AIOScraper
+from recado import Recado
 from recado.config import (
     Config,
     ExecutionConfig,
@@ -52,7 +52,7 @@ class SlowSession(BaseSession):
     async def _close_client(self): ...
 
 
-def _scraper(
+def _app(
     session: SlowSession,
     rate_limit: RateLimitConfig,
     *,
@@ -60,8 +60,8 @@ def _scraper(
     timeout: float | None = None,
     pending_requests: int = 1,
     ready_queue_max_size: int = 0,
-) -> AIOScraper:
-    return AIOScraper(
+) -> Recado:
+    return Recado(
         config=Config(
             scheduler=SchedulerConfig(
                 concurrent_requests=concurrent_requests,
@@ -93,77 +93,77 @@ async def _schedule_all(schedule_request: ScheduleRequest):
 @pytest.mark.parametrize("stop", ["timeout", "close", "shutdown"])
 async def test_a_stopped_run_does_not_drain_the_queue(stop: str, rate_limit: RateLimitConfig, concurrent_requests: int):
     session = SlowSession()
-    scraper = _scraper(
+    app = _app(
         session,
         rate_limit,
         concurrent_requests=concurrent_requests,
         timeout=0.2 if stop == "timeout" else None,
     )
-    scraper(_schedule_all)
+    app.entrypoint(_schedule_all)
     tasks = asyncio.all_tasks()
 
-    async with scraper:
+    async with app:
         if stop == "timeout":
-            assert (await scraper.wait()).timed_out is True
+            assert (await app.wait()).timed_out is True
         else:
             await wait_for(lambda: len(session.sent) >= 2)
             stopped = monotonic()
-            await (scraper.close() if stop == "close" else scraper.shutdown())
+            await (app.close() if stop == "close" else app.shutdown())
             # the whole queue takes 5s
             assert monotonic() - stopped < 2.0
 
     assert 0 < len(session.sent) < REQUESTS / 2
-    assert scraper.result.canceled is True
-    assert scraper.result.ok is False
+    assert app.result.canceled is True
+    assert app.result.ok is False
     # nothing outlives the run, and no request job is left unawaited
     assert asyncio.all_tasks() == tasks
     gc.collect()
 
 
-async def test_a_failed_scraper_does_not_drop_what_was_queued():
+async def test_a_failed_entrypoint_does_not_drop_what_was_queued():
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(), concurrent_requests=64)
+    app = _app(session, RateLimitConfig(), concurrent_requests=64)
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await _schedule_all(schedule_request)
-        raise ValueError("scraper failed")
+        raise ValueError("entrypoint failed")
 
-    scraper.start()
-    with pytest.raises(ValueError, match="scraper failed"):
-        await scraper.wait()
+    app.start()
+    with pytest.raises(ValueError, match="entrypoint failed"):
+        await app.wait()
 
     assert len(session.sent) == REQUESTS
 
-    with pytest.raises(ValueError, match="scraper failed"):
-        await scraper.close()
+    with pytest.raises(ValueError, match="entrypoint failed"):
+        await app.close()
 
 
 async def test_a_request_to_stub_does_not_stop_its_group():
     """The group's stop sentinel used to be recognized by this URL."""
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(per_group=True))
+    app = _app(session, RateLimitConfig(per_group=True))
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request("stub"))
         await schedule_request(Request("other"))
 
-    async with scraper:
-        result = await scraper.wait()
+    async with app:
+        result = await app.wait()
 
     assert session.sent == ["stub", "other"]
     assert result.requests_succeeded == 2
 
 
 @pytest.mark.parametrize("per_group", [False, True])
-async def test_nothing_new_is_sent_while_a_scraper_cleans_up(per_group: bool):
+async def test_nothing_new_is_sent_while_an_entrypoint_cleans_up(per_group: bool):
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(per_group=per_group), concurrent_requests=10)
+    app = _app(session, RateLimitConfig(per_group=per_group), concurrent_requests=10)
     sent_at_cancel = 0
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         nonlocal sent_at_cancel
         try:
             await _schedule_all(schedule_request)
@@ -172,21 +172,21 @@ async def test_nothing_new_is_sent_while_a_scraper_cleans_up(per_group: bool):
             sent_at_cancel = len(session.sent)
             await asyncio.sleep(LATENCY * 6)
 
-    async with scraper:
+    async with app:
         await wait_for(lambda: len(session.sent) == 10)
 
     assert len(session.sent) == sent_at_cancel
-    assert scraper.result.requests_started == sent_at_cancel
+    assert app.result.requests_started == sent_at_cancel
 
 
 async def test_a_cleanup_that_schedules_is_not_blocked_on_admission():
     """What a stopped run drops still gives its slot back."""
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(), ready_queue_max_size=1)
+    app = _app(session, RateLimitConfig(), ready_queue_max_size=1)
     cleaned = False
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         nonlocal cleaned
         try:
             await _schedule_all(schedule_request)
@@ -196,9 +196,9 @@ async def test_a_cleanup_that_schedules_is_not_blocked_on_admission():
 
             cleaned = True
 
-    async with scraper:
+    async with app:
         await wait_for(lambda: len(session.sent) >= 2)
-        await asyncio.wait_for(scraper.close(), timeout=5.0)
+        await asyncio.wait_for(app.close(), timeout=5.0)
 
     assert cleaned
     assert not [url for url in session.sent if "cleanup" in url]
@@ -206,15 +206,15 @@ async def test_a_cleanup_that_schedules_is_not_blocked_on_admission():
 
 async def test_a_run_that_canceled_itself_is_not_ok():
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig())
+    app = _app(session, RateLimitConfig())
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await _schedule_all(schedule_request)
         raise asyncio.CancelledError
 
-    async with scraper:
-        result = await scraper.wait()
+    async with app:
+        result = await app.wait()
 
     assert result.canceled is True
     assert result.ok is False
@@ -229,18 +229,18 @@ async def test_a_close_during_teardown_does_not_mark_a_complete_run_canceled():
             await asyncio.sleep(30)
 
     session = SlowClosingSession()
-    scraper = _scraper(session, RateLimitConfig())
+    app = _app(session, RateLimitConfig())
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request("https://api.test.com/1"))
 
-    async with scraper:
+    async with app:
         await asyncio.wait_for(closing.wait(), timeout=5.0)
 
-    assert scraper.result.requests_succeeded == 1
-    assert scraper.result.canceled is False
-    assert scraper.result.ok is True
+    assert app.result.requests_succeeded == 1
+    assert app.result.canceled is False
+    assert app.result.ok is True
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks are new in Python 3.12")
@@ -261,17 +261,17 @@ async def test_closing_runs_no_pending_request_under_eager_tasks(per_group: bool
         await asyncio.sleep(30)
 
     session = InstantSession()
-    scraper = _scraper(session, RateLimitConfig(per_group=per_group), pending_requests=REQUESTS)
+    app = _app(session, RateLimitConfig(per_group=per_group), pending_requests=REQUESTS)
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         for i in range(REQUESTS):
             await schedule_request(Request(f"https://api.test.com/{i}", callback=callback))
 
     loop = asyncio.get_running_loop()
     loop.set_task_factory(getattr(asyncio, "eager_task_factory"))  # noqa: B009
     try:
-        async with scraper:
+        async with app:
             await wait_for(lambda: called == 1)
             # lets the rest reach the scheduler
             await asyncio.sleep(0.1)
@@ -292,13 +292,13 @@ async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(per_gr
             return _StuckRequestContextManager(request)
 
     session = StuckSession()
-    scraper = _scraper(session, RateLimitConfig(per_group=per_group), ready_queue_max_size=1)
+    app = _app(session, RateLimitConfig(per_group=per_group), ready_queue_max_size=1)
     cleaned = False
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         nonlocal cleaned
-        # not canceled with the scraper: it has to be let go by the stop itself
+        # not canceled with the entrypoint: it has to be let go by the stop itself
         producer = asyncio.create_task(_schedule_all(schedule_request))
         try:
             await asyncio.sleep(30)
@@ -307,35 +307,35 @@ async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(per_gr
             await producer
             cleaned = True
 
-    scraper.start()
+    app.start()
     await wait_for(lambda: len(session.sent) == 1)
     # lets the producer fill the queue
     await asyncio.sleep(0.1)
-    await asyncio.wait_for(scraper.close(), timeout=5.0)
+    await asyncio.wait_for(app.close(), timeout=5.0)
 
     assert cleaned
     assert len(session.sent) == 1
 
 
 @pytest.mark.parametrize("stop", ["close", "self-cancel", "failure"])
-async def test_no_scraper_outlives_the_run(stop: str):
+async def test_no_entrypoint_outlives_the_run(stop: str):
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig())
+    app = _app(session, RateLimitConfig())
     started = asyncio.Event()
     cleaned = False
     tasks = asyncio.all_tasks()
 
-    @scraper
+    @app.entrypoint
     async def first():
         await started.wait()
         if stop == "self-cancel":
             raise asyncio.CancelledError
         if stop == "failure":
-            raise ValueError("scraper failed")
+            raise ValueError("entrypoint failed")
 
         await asyncio.sleep(30)
 
-    @scraper
+    @app.entrypoint
     async def second():
         nonlocal cleaned
         started.set()
@@ -345,15 +345,15 @@ async def test_no_scraper_outlives_the_run(stop: str):
             await asyncio.sleep(0.2)
             cleaned = True
 
-    scraper.start()
+    app.start()
     await started.wait()
     if stop == "close":
-        await scraper.close()
+        await app.close()
     elif stop == "self-cancel":
-        assert (await asyncio.wait_for(scraper.wait(), timeout=5.0)).canceled is True
+        assert (await asyncio.wait_for(app.wait(), timeout=5.0)).canceled is True
     else:
-        with pytest.raises(ValueError, match="scraper failed"):
-            await asyncio.wait_for(scraper.wait(), timeout=5.0)
+        with pytest.raises(ValueError, match="entrypoint failed"):
+            await asyncio.wait_for(app.wait(), timeout=5.0)
 
     assert cleaned
     assert asyncio.all_tasks() == tasks
@@ -362,21 +362,21 @@ async def test_no_scraper_outlives_the_run(stop: str):
 async def test_a_second_cancellation_interrupts_the_cleanup_and_still_waits_for_it():
     """What a second SIGINT does."""
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig())
+    app = _app(session, RateLimitConfig())
     cleaning = asyncio.Event()
     tasks = asyncio.all_tasks()
 
-    @scraper
-    async def run():
+    @app.entrypoint
+    async def entrypoint():
         try:
             await asyncio.sleep(30)
         finally:
             cleaning.set()
             await asyncio.sleep(30)
 
-    scraper.start()
+    app.start()
     await asyncio.sleep(0)
-    closing = asyncio.create_task(scraper.close())
+    closing = asyncio.create_task(app.close())
     await asyncio.wait_for(cleaning.wait(), timeout=5.0)
     closing.cancel()
     await asyncio.wait((closing,), timeout=5.0)
@@ -387,12 +387,12 @@ async def test_a_second_cancellation_interrupts_the_cleanup_and_still_waits_for_
 
 @pytest.mark.parametrize("per_group", [False, True])
 @pytest.mark.parametrize("ready_queue_max_size", [0, 1])
-async def test_a_failure_is_not_held_back_by_a_scraper_that_keeps_producing(
+async def test_a_failure_is_not_held_back_by_an_entrypoint_that_keeps_producing(
     per_group: bool,
     ready_queue_max_size: int,
 ):
     session = SlowSession()
-    scraper = _scraper(
+    app = _app(
         session,
         RateLimitConfig(per_group=per_group),
         concurrent_requests=10,
@@ -400,12 +400,12 @@ async def test_a_failure_is_not_held_back_by_a_scraper_that_keeps_producing(
     )
     accepted = 0
 
-    @scraper
+    @app.entrypoint
     async def failing():
         await wait_for(lambda: len(session.sent) >= 5)
-        raise ValueError("scraper failed")
+        raise ValueError("entrypoint failed")
 
-    @scraper
+    @app.entrypoint
     async def producing(schedule_request: ScheduleRequest):
         nonlocal accepted
         while True:
@@ -413,9 +413,9 @@ async def test_a_failure_is_not_held_back_by_a_scraper_that_keeps_producing(
             accepted += 1
             await asyncio.sleep(0.005)
 
-    scraper.start()
-    with pytest.raises(ValueError, match="scraper failed"):
-        await asyncio.wait_for(scraper.wait(), timeout=5.0)
+    app.start()
+    with pytest.raises(ValueError, match="entrypoint failed"):
+        await asyncio.wait_for(app.wait(), timeout=5.0)
 
     # what was accepted is still sent
     assert len(session.sent) == accepted
@@ -431,7 +431,7 @@ async def test_a_failure_keeps_the_retries_and_follow_ups_of_accepted_requests()
             return context
 
     session = FlakySession()
-    scraper = AIOScraper(
+    app = Recado(
         config=Config(session=SessionConfig(retry=RequestRetryConfig(attempts=1, base_delay=0.05))),
         sessionmaker_factory=lambda _: lambda: session,
     )
@@ -439,32 +439,32 @@ async def test_a_failure_keeps_the_retries_and_follow_ups_of_accepted_requests()
     async def follow_up(schedule_request: ScheduleRequest):
         await schedule_request(Request("https://api.test.com/follow-up"))
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request("https://api.test.com/first", callback=follow_up))
-        raise ValueError("scraper failed")
+        raise ValueError("entrypoint failed")
 
-    scraper.start()
-    with pytest.raises(ValueError, match="scraper failed"):
-        await asyncio.wait_for(scraper.wait(), timeout=5.0)
+    app.start()
+    with pytest.raises(ValueError, match="entrypoint failed"):
+        await asyncio.wait_for(app.wait(), timeout=5.0)
 
     assert [url.rsplit("/", 1)[-1] for url in session.sent] == ["first", "first", "follow-up", "follow-up"]
-    assert scraper.result.requests_succeeded == 2
+    assert app.result.requests_succeeded == 2
 
 
 async def test_a_timeout_during_the_cleanup_after_a_failure_stops_the_queue():
     """The cleanup is already under way: it is not interrupted, and nothing new is sent under it."""
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(), concurrent_requests=2)
+    app = _app(session, RateLimitConfig(), concurrent_requests=2)
     cleaned = False
 
-    @scraper
+    @app.entrypoint
     async def failing(schedule_request: ScheduleRequest):
         await _schedule_all(schedule_request)
         await wait_for(lambda: len(session.sent) >= 2)
-        raise ValueError("scraper failed")
+        raise ValueError("entrypoint failed")
 
-    @scraper
+    @app.entrypoint
     async def cleaning():
         nonlocal cleaned
         try:
@@ -473,9 +473,9 @@ async def test_a_timeout_during_the_cleanup_after_a_failure_stops_the_queue():
             await asyncio.sleep(1.0)
             cleaned = True
 
-    scraper.start()
+    app.start()
     # the rest of the queue takes 2.5s
-    result = await asyncio.wait_for(scraper.wait(timeout=0.2), timeout=5.0)
+    result = await asyncio.wait_for(app.wait(timeout=0.2), timeout=5.0)
 
     assert result.timed_out is True
     assert cleaned
@@ -487,20 +487,20 @@ async def test_a_timeout_during_the_cleanup_after_a_failure_stops_the_queue():
 async def test_stopping_the_drain_after_a_failure_does_not_depend_on_grouping(stop: str, per_group: bool):
     """Ungrouped, the listener is canceled mid hand-off and used to swallow the cancellation."""
     session = SlowSession()
-    scraper = _scraper(session, RateLimitConfig(per_group=per_group))
+    app = _app(session, RateLimitConfig(per_group=per_group))
 
-    @scraper
-    async def run(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await _schedule_all(schedule_request)
-        raise ValueError("scraper failed")
+        raise ValueError("entrypoint failed")
 
-    scraper.start()
+    app.start()
     if stop == "timeout":
-        result = await asyncio.wait_for(scraper.wait(timeout=0.12), timeout=5.0)
+        result = await asyncio.wait_for(app.wait(timeout=0.12), timeout=5.0)
     else:
         await wait_for(lambda: len(session.sent) >= 2)
-        await asyncio.wait_for(scraper.close(), timeout=5.0)
-        result = scraper.result
+        await asyncio.wait_for(app.close(), timeout=5.0)
+        result = app.result
 
     assert result.timed_out is (stop == "timeout")
     assert result.canceled is True

@@ -3,10 +3,10 @@ from aiohttp import web
 
 from recado.types import Request, Response, ScheduleRequest
 from recado.types.session import ResponseHeaders
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.seen_headers: dict[str, str] | None = None
         self.response_headers: ResponseHeaders | None = None
@@ -27,44 +27,44 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_headers_passed_to_server(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/headers", handler=lambda r: {"X-Test": r.headers.get("X-Test")})
+async def test_headers_passed_to_server(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/headers", handler=lambda r: {"X-Test": r.headers.get("X-Test")})
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.seen_headers is not None
-    assert scraper.seen_headers["X-Test"] == "header"
+    assert entrypoint.seen_headers is not None
+    assert entrypoint.seen_headers["X-Test"] == "header"
 
 
 @pytest.mark.asyncio
-async def test_response_headers_received(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_response_headers_received(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/headers",
         handler=lambda _: MockResponse(json={"ok": True}, headers={"X-From-Server": "ok"}),
     )
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.response_headers is not None
-    assert scraper.response_headers["X-From-Server"] == "ok"
+    assert entrypoint.response_headers is not None
+    assert entrypoint.response_headers["X-From-Server"] == "ok"
     # header names are case-insensitive, and httpx lowercases the ones it parses
-    assert scraper.response_headers["x-from-server"] == "ok"
+    assert entrypoint.response_headers["x-from-server"] == "ok"
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_header_keeps_every_value(mock_aioscraper: MockAIOScraper):
+async def test_a_repeated_header_keeps_every_value(mock_app: MockRecado):
     """httpx joins repeated headers on lookup and aiohttp returns the first; both must not."""
 
     def two_cookies(request: web.BaseRequest) -> web.StreamResponse:
@@ -73,14 +73,14 @@ async def test_a_repeated_header_keeps_every_value(mock_aioscraper: MockAIOScrap
         response.headers.add("Set-Cookie", "b=2")
         return response
 
-    mock_aioscraper.server.add("https://api.test.com/headers", handler=two_cookies)
+    mock_app.server.add("https://api.test.com/headers", handler=two_cookies)
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.response_headers is not None
-    assert scraper.response_headers.getall("Set-Cookie") == ["a=1", "b=2"]
-    assert scraper.response_headers["Set-Cookie"] == "a=1"
+    assert entrypoint.response_headers is not None
+    assert entrypoint.response_headers.getall("Set-Cookie") == ["a=1", "b=2"]
+    assert entrypoint.response_headers["Set-Cookie"] == "a=1"

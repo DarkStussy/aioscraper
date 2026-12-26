@@ -15,7 +15,7 @@ from recado.core.session import BaseSession
 from recado.holders import MiddlewareHolder
 from recado.types import Request, Response, ScheduleRequest
 from recado.types.session import Attempt
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 from tests.test_request_manager import FixedStatusSession
 
 # Long enough that a re-admitted request stays parked in the delayed heap for the assertions.
@@ -138,7 +138,7 @@ async def test_user_delay_applies_to_every_send():
         await manager.close()
 
 
-class RetryScraper:
+class RetryEntrypoint:
     def __init__(self, url: str, sends: int = 1):
         self.url = url
         self.sends = sends
@@ -170,85 +170,85 @@ def _retry_config(**overrides) -> Config:
 
 
 @pytest.mark.asyncio
-async def test_retry_succeeds_after_transient_failures(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_retry_succeeds_after_transient_failures(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/flaky",
         handler=lambda _: MockResponse(status=502),
         repeat=2,
     )
-    mock_aioscraper.server.add("https://api.test.com/flaky", handler=lambda _: {"ok": True})
+    mock_app.server.add("https://api.test.com/flaky", handler=lambda _: {"ok": True})
 
-    scraper = RetryScraper("https://api.test.com/flaky")
-    mock_aioscraper(scraper)
-    mock_aioscraper.config = _retry_config()
+    entrypoint = RetryEntrypoint("https://api.test.com/flaky")
+    mock_app.entrypoint(entrypoint)
+    mock_app.config = _retry_config()
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.callbacks == 1
-    assert scraper.errbacks == 0
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.callbacks == 1
+    assert entrypoint.errbacks == 0
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
-async def test_errback_runs_once_attempts_are_exhausted(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_errback_runs_once_attempts_are_exhausted(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/always-bad",
         handler=lambda _: MockResponse(status=502),
         repeat=3,
     )
 
-    scraper = RetryScraper("https://api.test.com/always-bad")
-    mock_aioscraper(scraper)
-    mock_aioscraper.config = _retry_config()
+    entrypoint = RetryEntrypoint("https://api.test.com/always-bad")
+    mock_app.entrypoint(entrypoint)
+    mock_app.config = _retry_config()
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.callbacks == 0
-    assert scraper.errbacks == 1
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.callbacks == 0
+    assert entrypoint.errbacks == 1
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
-async def test_each_send_of_one_object_is_retried_end_to_end(mock_aioscraper: MockAIOScraper):
+async def test_each_send_of_one_object_is_retried_end_to_end(mock_app: MockRecado):
     """Two sends of one object must produce two independent budgets: 2 x (1 + 1 retry)."""
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.test.com/always-bad",
         handler=lambda _: MockResponse(status=502),
         repeat=4,
     )
 
-    scraper = RetryScraper("https://api.test.com/always-bad", sends=2)
-    mock_aioscraper(scraper)
-    mock_aioscraper.config = _retry_config(attempts=1)
+    entrypoint = RetryEntrypoint("https://api.test.com/always-bad", sends=2)
+    mock_app.entrypoint(entrypoint)
+    mock_app.config = _retry_config(attempts=1)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.callbacks == 0
-    assert scraper.errbacks == 2
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.callbacks == 0
+    assert entrypoint.errbacks == 2
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
-async def test_should_retry_hook_runs_end_to_end(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_should_retry_hook_runs_end_to_end(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/teapot",
         handler=lambda _: MockResponse(status=418),
         repeat=2,
     )
-    mock_aioscraper.server.add("https://api.test.com/teapot", handler=lambda _: {"ok": True})
+    mock_app.server.add("https://api.test.com/teapot", handler=lambda _: {"ok": True})
 
-    scraper = RetryScraper("https://api.test.com/teapot")
-    mock_aioscraper(scraper)
+    entrypoint = RetryEntrypoint("https://api.test.com/teapot")
+    mock_app.entrypoint(entrypoint)
     # 418 is in neither statuses nor exceptions: only the hook can keep the request alive.
-    mock_aioscraper.config = _retry_config(statuses=())
-    mock_aioscraper.should_retry = lambda request, exc, retries: getattr(exc, "status_code", None) == 418
+    mock_app.config = _retry_config(statuses=())
+    mock_app.should_retry = lambda request, exc, retries: getattr(exc, "status_code", None) == 418
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.callbacks == 1
-    assert scraper.errbacks == 0
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.callbacks == 1
+    assert entrypoint.errbacks == 0
+    mock_app.server.assert_all_routes_handled()

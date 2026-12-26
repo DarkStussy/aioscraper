@@ -8,7 +8,7 @@ PipelineMiddlewareStage = Literal["pre", "post"]
 
 @runtime_checkable
 class BasePipeline(Protocol[PipelineItemType]):
-    "Interface for classes that process scraped items of a specific type."
+    "Interface for classes that process collected items of a specific type."
 
     async def put_item(self, item: PipelineItemType) -> PipelineItemType:
         "Handle one item and return it, mutated or replaced. The next pipeline receives what you return."

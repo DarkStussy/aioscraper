@@ -1,7 +1,7 @@
-Wiring scrapers and dependencies
-================================
+Wiring entrypoints and dependencies
+===================================
 
-Shared resources - database clients, API clients, settings objects - are registered once on the scraper and reach your scrapers, callbacks, errbacks, middleware factories and pipeline middleware factories as arguments.
+Shared resources - database clients, API clients, settings objects - are registered once on the app and reach your entrypoints, callbacks, errbacks, middleware factories and pipeline middleware factories as arguments.
 
 How it works
 ------------
@@ -12,13 +12,13 @@ How it works
 
 Matching is **by parameter name only** - the type hint is documentation, not part of the lookup. A parameter whose name matches nothing registered is simply not passed, so a parameter without a default makes the call fail with ``TypeError``.
 
-Scrapers
---------
-:meth:`__call__ <recado.core.scraper.AIOScraper.__call__>`: Register one async callable as an entry point and return it, so it works as a decorator. Call it again for each further entry point; they all run concurrently.
+Entrypoints
+-----------
+:meth:`entrypoint <recado.core.app.Recado.entrypoint>`: Register one async callable as an entrypoint and return it, so it works as a decorator. Call it again for each further entrypoint; they all run concurrently.
 
 Dependencies
 ------------
-:meth:`add_dependencies <recado.core.scraper.AIOScraper.add_dependencies>`: Register objects under the names they will be injected by. Calling it again adds to what is registered, and reuses a name to replace it.
+:meth:`add_dependencies <recado.core.app.Recado.add_dependencies>`: Register objects under the names they will be injected by. Calling it again adds to what is registered, and reuses a name to replace it.
 
 Example
 -------
@@ -26,10 +26,10 @@ Example
 .. code-block:: python
 
     from dataclasses import dataclass
-    from recado import AIOScraper, Request, ScheduleRequest
+    from recado import Recado, Request, ScheduleRequest
 
 
-    scraper = AIOScraper()
+    app = Recado()
 
 
     @dataclass
@@ -51,8 +51,8 @@ Example
         stars: int
 
 
-    @scraper
-    async def scrape(schedule_request: ScheduleRequest, config: Config):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest, config: Config):
         await schedule_request(
             Request(
                 url=f"{config.api_base_url}/repos/python/cpython",
@@ -62,7 +62,7 @@ Example
 
 
     # Middleware: factory receives injected metrics dependency
-    @scraper.middleware
+    @app.middleware
     def request_metrics(metrics: MetricsClient):
         async def middleware(call_next, request):
             await metrics.counter("request_started")
@@ -77,16 +77,16 @@ Example
         return middleware
 
 
-    @scraper.lifespan
-    async def lifespan(scraper: AIOScraper):
+    @app.lifespan
+    async def lifespan(app: Recado):
         config = Config(github_token="ghp_xxxx", api_base_url="https://api.github.com")
         metrics = MetricsClient()
 
         # injected by these parameter names
-        scraper.add_dependencies(config=config, metrics=metrics)
+        app.add_dependencies(config=config, metrics=metrics)
 
         try:
-            yield  # the scraper runs here
+            yield  # the app runs here
         finally:
             await metrics.close()
 
@@ -106,11 +106,11 @@ Rules
 
 4. **Nothing matched**: an unmatched parameter is left out of the call, so give it a default unless you mean the call to fail.
 
-5. **Reserved names**: ``request``, ``response``, ``exc``, ``result``, ``schedule_request`` and ``pipeline`` are the framework's; ``result`` is not passed to anything yet. ``add_dependencies`` raises ``ValueError`` on them, and so does a ``Request`` whose ``cb_kwargs`` takes one of the first four. ``cb_kwargs`` is checked again when the request is scheduled, sent and handed to its callback, so a name added later fails the same way; an ``errback`` runs without it. ``config`` is the exception: registering it replaces the framework's for the whole run. Precedence, highest to lowest: framework callback arguments, ``cb_kwargs``, injected dependencies.
+5. **Reserved names**: ``request``, ``response``, ``exc``, ``result``, ``schedule_request``, ``schedule`` and ``pipeline`` are the framework's; ``result`` and ``schedule`` are not passed to anything yet. ``add_dependencies`` raises ``ValueError`` on them, and so does a ``Request`` whose ``cb_kwargs`` takes one of the first four. ``cb_kwargs`` is checked again when the request is scheduled, sent and handed to its callback, so a name added later fails the same way; an ``errback`` runs without it. ``config`` is the exception: registering it replaces the framework's for the whole run. Precedence, highest to lowest: framework callback arguments, ``cb_kwargs``, injected dependencies.
 
 Registering in a lifespan is what ties setup to teardown; see :doc:`lifespan`. In tests, ``add_dependencies`` is also how you swap a client for a fake:
 
 .. code-block:: python
 
    mock_db = MockDatabase()
-   scraper.add_dependencies(db_pool=mock_db)
+   app.add_dependencies(db_pool=mock_db)

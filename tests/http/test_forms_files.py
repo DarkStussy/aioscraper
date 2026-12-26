@@ -1,10 +1,10 @@
 import pytest
 
 from recado.types import File, Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper
+from tests.mocks import MockRecado
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.result: dict | None = None
 
@@ -24,7 +24,7 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_form_and_file_upload(mock_aioscraper: MockAIOScraper):
+async def test_form_and_file_upload(mock_app: MockRecado):
     async def handler(req):
         data: dict[str, str] = {}
         if req.content_type.startswith("multipart/"):
@@ -39,16 +39,16 @@ async def test_form_and_file_upload(mock_aioscraper: MockAIOScraper):
 
         return {"content_type": req.content_type, "data": data}
 
-    mock_aioscraper.server.add("https://api.test.com/form", method="POST", handler=handler)
+    mock_app.server.add("https://api.test.com/form", method="POST", handler=handler)
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.result is not None
-    assert scraper.result["content_type"].startswith("multipart/")
-    assert scraper.result["data"] == {"field": "value", "number": "123", "file": "hello"}
+    assert entrypoint.result is not None
+    assert entrypoint.result["content_type"].startswith("multipart/")
+    assert entrypoint.result["data"] == {"field": "value", "number": "123", "file": "hello"}

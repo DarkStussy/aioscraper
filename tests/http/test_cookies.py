@@ -3,10 +3,10 @@ from typing import Any
 import pytest
 
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.seen_cookies: dict[str, str] | None = None
         self.response_cookies: dict[str, Any] | None = None
@@ -27,37 +27,37 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_cookies_passed_to_server(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_cookies_passed_to_server(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/cookies",
         handler=lambda r: {"session": r.cookies.get("session")},
     )
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.seen_cookies == {"session": "abc123"}
+    assert entrypoint.seen_cookies == {"session": "abc123"}
 
 
 @pytest.mark.asyncio
-async def test_cookies_received_from_server(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_cookies_received_from_server(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/cookies",
         handler=lambda _: MockResponse(json={"ok": True}, headers={"Set-Cookie": "token=xyz; Path=/"}),
     )
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.response_cookies is not None
-    assert scraper.response_cookies["token"].value == "xyz"
+    assert entrypoint.response_cookies is not None
+    assert entrypoint.response_cookies["token"].value == "xyz"

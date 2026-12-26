@@ -67,12 +67,12 @@ class RateLimitConfig:
             and ``default_interval`` applies in both cases.
         default_interval (float): Seconds between requests under the built-in hostname grouping,
             ``0`` for no pause.
-            An ``AIOScraper(group_by=...)`` of your own returns the interval itself, so this is not
+            A ``Recado(group_by=...)`` of your own returns the interval itself, so this is not
             consulted; with ``per_group`` off it is the flat delay between all requests.
         cleanup_timeout (float): Idle time after which a group is dropped.
         group_concurrency (int): Ceiling on one group's requests in flight, ``0`` for no ceiling.
             Not a reservation: groups still compete for ``SchedulerConfig.concurrent_requests``.
-            Requires ``per_group``; an ``AIOScraper(group_by=...)`` of your own can override it
+            Requires ``per_group``; a ``Recado(group_by=...)`` of your own can override it
             per group.
         adaptive (AdaptiveRateLimitConfig | None): Adjust the intervals from how the requests
             actually go; ``None`` keeps them fixed. Requires ``per_group``, since it paces a group

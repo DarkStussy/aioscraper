@@ -17,7 +17,7 @@ from recado.exceptions import HTTPException
 from recado.types import Response, ScheduleRequest
 from recado.types.session import Attempt, Request
 from tests.helpers import wait_for
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
 class TestAdaptiveMetrics:
@@ -440,8 +440,8 @@ class TestAdaptiveRateLimiterIntegration:
         await manager.close()
 
 
-class AdaptiveRateLimitScraper:
-    """Test scraper that tracks request timing for adaptive rate limiting tests."""
+class AdaptiveRateLimitEntrypoint:
+    """Test entrypoint that tracks request timing for adaptive rate limiting tests."""
 
     def __init__(self, num_requests: int = 10):
         self.num_requests = num_requests
@@ -477,33 +477,33 @@ class AdaptiveRateLimitScraper:
 
 
 @pytest.mark.asyncio
-async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper):
+async def test_adaptive_rate_limiting_full_flow(mock_app: MockRecado):
     """
     Full end-to-end test: adaptive rate limiting increases interval on server overload,
     then decreases on sustained success.
     """
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.example.com/item/0",
         handler=lambda _: MockResponse(status=429, headers={"Retry-After": "0.1"}),
     )
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.example.com/item/1",
         handler=lambda _: MockResponse(status=503),
     )
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.example.com/item/2",
         handler=lambda _: MockResponse(status=429),
     )
     for i in range(3, 10):
-        mock_aioscraper.server.add(
+        mock_app.server.add(
             f"https://api.example.com/item/{i}",
             handler=lambda _: {"status": "ok", "data": "test"},
         )
 
-    scraper = AdaptiveRateLimitScraper(num_requests=10)
-    mock_aioscraper(scraper)
+    entrypoint = AdaptiveRateLimitEntrypoint(num_requests=10)
+    mock_app.entrypoint(entrypoint)
 
-    mock_aioscraper.config = Config(
+    mock_app.config = Config(
         session=SessionConfig(
             rate_limit=RateLimitConfig(
                 per_group=True,
@@ -520,19 +520,19 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
         ),
     )
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert len(scraper.request_times) == 10
-    assert len(scraper.errors) == 3
-    assert len(scraper.responses) == 7
+    assert len(entrypoint.request_times) == 10
+    assert len(entrypoint.errors) == 3
+    assert len(entrypoint.responses) == 7
 
     # The queue is first in, first out, so the three failures come first and take the interval
     # from 50ms to 100ms, 200ms and 400ms; the successes then step it down to 200ms.
     # The interval is read before the outcome arrives, so each one shows up a gap later.
-    intervals = scraper.intervals
+    intervals = entrypoint.intervals
     assert len(intervals) == 9
 
     peak = max(intervals)
@@ -543,7 +543,7 @@ async def test_adaptive_rate_limiting_full_flow(mock_aioscraper: MockAIOScraper)
 
 @pytest.mark.asyncio
 async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
-    mock_aioscraper: MockAIOScraper,
+    mock_app: MockRecado,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Ten requests are in flight when the first 429 lands; the group stops, then goes on at twice the interval."""
@@ -569,10 +569,10 @@ async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
         failed.append(monotonic())
         return MockResponse(status=429, headers={"Retry-After": "0.5"})
 
-    mock_aioscraper.server.add("https://api.example.com/item", handler=handler, repeat=burst + 2)
+    mock_app.server.add("https://api.example.com/item", handler=handler, repeat=burst + 2)
 
-    @mock_aioscraper
-    async def scrape(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         for _ in range(burst):
             await schedule_request(Request("https://api.example.com/item"))
 
@@ -582,7 +582,7 @@ async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
         for _ in range(2):
             await schedule_request(Request("https://api.example.com/item"))
 
-    mock_aioscraper.config = Config(
+    mock_app.config = Config(
         session=SessionConfig(
             retry=RequestRetryConfig(enabled=False),
             rate_limit=RateLimitConfig(
@@ -594,8 +594,8 @@ async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
     )
 
     # not wait_for: on Python 3.11 it starts wait() a tick late, and that is what picks the mocked backend
-    async with mock_aioscraper, asyncio.timeout(10.0):
-        await mock_aioscraper.wait()
+    async with mock_app, asyncio.timeout(10.0):
+        await mock_app.wait()
 
     assert len(sent) == burst + 2
     assert intervals == [0.02]

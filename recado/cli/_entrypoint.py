@@ -6,7 +6,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
 
-from recado.core.scraper import AIOScraper
+from recado.core.app import Recado
 from recado.exceptions import CLIError
 
 
@@ -86,39 +86,39 @@ def resolve_entrypoint_factory(target: str) -> Callable[[], Any]:
     module_ref, attr = _parse_entrypoint(target)
     module = _import_module(module_ref)
 
-    attr_name = attr or "scraper"
-    scraper_obj = _get_attr(module, attr_name)
+    attr_name = attr or "app"
+    app_obj = _get_attr(module, attr_name)
 
-    if isinstance(scraper_obj, AIOScraper):
-        return lambda: scraper_obj
+    if isinstance(app_obj, Recado):
+        return lambda: app_obj
 
-    if inspect.iscoroutinefunction(scraper_obj):
+    if inspect.iscoroutinefunction(app_obj):
 
-        async def _resolve_async() -> AIOScraper:
+        async def _resolve_async() -> Recado:
             try:
-                scraper = await scraper_obj()
+                app = await app_obj()
             except Exception as exc:
                 raise CLIError(f"Failed to await '{attr_name}'") from exc
 
-            if isinstance(scraper, AIOScraper):
-                return scraper
+            if isinstance(app, Recado):
+                return app
 
-            raise CLIError(f"'{attr_name}' did not return an AIOScraper instance")
+            raise CLIError(f"'{attr_name}' did not return a Recado instance")
 
         return _resolve_async
-    elif callable(scraper_obj):
+    elif callable(app_obj):
 
-        def _resolve_sync() -> AIOScraper:
+        def _resolve_sync() -> Recado:
             try:
-                scraper = scraper_obj()
+                app = app_obj()
             except Exception as exc:
                 raise CLIError(f"Failed to call '{attr_name}'") from exc
 
-            if isinstance(scraper, AIOScraper):
-                return scraper
+            if isinstance(app, Recado):
+                return app
 
-            raise CLIError(f"'{attr_name}' did not return an AIOScraper instance")
+            raise CLIError(f"'{attr_name}' did not return a Recado instance")
 
         return _resolve_sync
 
-    raise CLIError(f"'{attr_name}' is not an AIOScraper instance or factory")
+    raise CLIError(f"'{attr_name}' is not a Recado instance or factory")

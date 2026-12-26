@@ -33,9 +33,9 @@ body:
       label: Proposed Solution
       description: How would you like this feature to work?
       placeholder: |
-        from recado import AIOScraper
+        from recado import Recado
 
-        scraper = AIOScraper(
+        app = Recado(
             # Your proposed configuration/API
         )
     validations:

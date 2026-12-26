@@ -3,8 +3,8 @@ Configuration
 
 Everything a run is configured with lives in four groups: the HTTP session, the scheduler, execution and shutdown, and pipeline dispatching. The defaults are usable as they are; the settings below are the ones worth revisiting for a real target.
 
-You can build a :class:`Config <recado.config.models.Config>` and pass it to :class:`AIOScraper <recado.core.scraper.AIOScraper>` via ``AIOScraper(config=...)``, or override values via :ref:`environment variables <cli-configuration>`.
-The CLI reads well-known environment variables (for example ``SESSION_REQUEST_TIMEOUT``, ``SCHEDULER_CONCURRENT_REQUESTS``, ``EXECUTION_TIMEOUT``, ``PIPELINE_STRICT``) and applies them before launching the scraper.
+You can build a :class:`Config <recado.config.models.Config>` and pass it to :class:`Recado <recado.core.app.Recado>` via ``Recado(config=...)``, or override values via :ref:`environment variables <cli-configuration>`.
+The CLI reads well-known environment variables (for example ``SESSION_REQUEST_TIMEOUT``, ``SCHEDULER_CONCURRENT_REQUESTS``, ``EXECUTION_TIMEOUT``, ``PIPELINE_STRICT``) and applies them before launching the app.
 
 The HTTP client is chosen at runtime: ``aiohttp`` is used when installed, then ``httpx``, then ``httpx2``. Install one of the extras from :doc:`/installation` so requests can be executed.
 Set :class:`SessionConfig.http_backend <recado.config.models.SessionConfig>` (or ``SESSION_HTTP_BACKEND``) to a value from :class:`HttpBackend <recado.config.models.HttpBackend>` if you want to force one client even when several are available.
@@ -13,7 +13,7 @@ Set :class:`SessionConfig.http_backend <recado.config.models.SessionConfig>` (or
 .. code-block:: python
 
     import logging
-    from recado import AIOScraper, run_scraper
+    from recado import Recado, run
     from recado.config import (
         Config,
         SessionConfig,
@@ -49,8 +49,8 @@ Set :class:`SessionConfig.http_backend <recado.config.models.SessionConfig>` (or
 
 
     async def main():
-        scraper = AIOScraper(config=config)
-        await run_scraper(scraper)
+        app = Recado(config=config)
+        await run(app)
 
 .. _config-hooks:
 
@@ -58,12 +58,12 @@ Hooks are not configuration
 ---------------------------
 
 ``Config`` holds only what a file or an environment variable can hold. The two settings that are code
-- ``group_by`` and ``should_retry`` - are arguments of :class:`AIOScraper <recado.core.scraper.AIOScraper>`,
+- ``group_by`` and ``should_retry`` - are arguments of :class:`Recado <recado.core.app.Recado>`,
 next to ``http_client`` and ``sessionmaker_factory``:
 
 .. code-block:: python
 
-    scraper = AIOScraper(config=config, group_by=custom_group_by, should_retry=should_retry)
+    app = Recado(config=config, group_by=custom_group_by, should_retry=should_retry)
 
 Both are also plain attributes, so a test or a lifespan can replace them until the run starts.
 
@@ -77,7 +77,7 @@ resolve, with the underlying failure chained.
 :func:`load_config <recado.config.loader.load_config>` reads the environment through the same two
 functions, so a file and a variable resolve identically. ``examples/third_party_config.py`` wires
 this up end to end. Under the CLI, build it in a :ref:`factory entrypoint <cli-entrypoint-timing>`:
-a module-level ``AIOScraper()`` resolves its configuration while the module is being imported.
+a module-level ``Recado()`` resolves its configuration while the module is being imported.
 
 Graceful shutdown
 -----------------
@@ -90,10 +90,10 @@ Three things end a run early, and they do not share a grace period:
 - **SIGINT/SIGTERM** - in-flight work gets ``execution.shutdown_timeout`` to finish, and is canceled
   if it does not. A second signal forces the exit without waiting out the rest of that period.
 - **``shutdown()`` called in code** - waits ``execution.shutdown_timeout`` for the run to finish,
-  then closes the scraper either way.
+  then closes the app either way.
 
 A canceled run, and a ``close()`` on an unfinished one, drop the requests still queued. Requests in
-flight are canceled once the scrapers have cleaned up, and a ``schedule_request`` called by that cleanup
+flight are canceled once the entrypoints have cleaned up, and a ``schedule_request`` called by that cleanup
 drops its request without waiting for a free slot. The result comes back with ``canceled`` set.
 
 ``execution.shutdown_check_interval`` is the pause between drain checks while waiting for the
@@ -108,9 +108,9 @@ A request that fails without an ``errback``, a failing ``errback``, and a resour
 logged and then dropped so the rest of the run continues. A failure handled by your own ``errback`` is
 not recorded: handling it is the point of the callback.
 
-:meth:`wait() <recado.core.scraper.AIOScraper.wait>`,
-:meth:`shutdown() <recado.core.scraper.AIOScraper.shutdown>` and
-:func:`run_scraper <recado.core.runner.run_scraper>` return a
+:meth:`wait() <recado.core.app.Recado.wait>`,
+:meth:`shutdown() <recado.core.app.Recado.shutdown>` and
+:func:`run <recado.core.runner.run>` return a
 :class:`RunResult <recado.core.errors.RunResult>` describing the outcome:
 
 - ``error_counts`` - exact totals per context, and ``total_errors`` across all of them.
@@ -132,10 +132,10 @@ not recorded: handling it is the point of the callback.
   as failed.
 - ``items_processed`` - items the pipeline dispatcher handled without raising.
 
-The same data stays available on the scraper through
-:attr:`AIOScraper.result <recado.core.scraper.AIOScraper.result>`, and the errors alone through
-:attr:`AIOScraper.error_counts <recado.core.scraper.AIOScraper.error_counts>` and
-:attr:`AIOScraper.errors <recado.core.scraper.AIOScraper.errors>`.
+The same data stays available on the app through
+:attr:`Recado.result <recado.core.app.Recado.result>`, and the errors alone through
+:attr:`Recado.error_counts <recado.core.app.Recado.error_counts>` and
+:attr:`Recado.errors <recado.core.app.Recado.errors>`.
 
 ``execution.on_error`` is applied by the **CLI only**, as an exit code:
 
@@ -150,10 +150,10 @@ Neither waives an unfinished run: SIGINT/SIGTERM exits ``130`` and an expired ``
 ``124``, whatever the policy says. They apply to errors that were recorded, while a run cut short left work
 it never attempted.
 
-:func:`run_scraper <recado.core.runner.run_scraper>` itself acts on neither the policy nor the flag: it
+:func:`run <recado.core.runner.run>` itself acts on neither the policy nor the flag: it
 reports the outcome and leaves the decision to the caller.
 
-The shutdown settings above are honored by both the CLI and ``run_scraper``, giving consistent stop behavior in
+The shutdown settings above are honored by both the CLI and ``run``, giving consistent stop behavior in
 code or from the terminal.
 
 
@@ -162,24 +162,24 @@ code or from the terminal.
 Bringing your own HTTP client
 -----------------------------
 
-Pass an ``aiohttp.ClientSession``, an ``httpx.AsyncClient`` or an ``httpx2.AsyncClient`` as ``AIOScraper(http_client=...)`` to send through a client your service already owns, with its connection pool, default headers, cookies, auth and transports:
+Pass an ``aiohttp.ClientSession``, an ``httpx.AsyncClient`` or an ``httpx2.AsyncClient`` as ``Recado(http_client=...)`` to send through a client your service already owns, with its connection pool, default headers, cookies, auth and transports:
 
 .. code-block:: python
 
     from aiohttp import ClientSession
-    from recado import AIOScraper
+    from recado import Recado
 
 
     async def main(http_client: ClientSession):
-        scraper = AIOScraper(http_client=http_client)
+        app = Recado(http_client=http_client)
         ...
 
-The client picks the backend, so ``session.http_backend`` only has to agree with it; a mismatch raises :class:`AIOScraperException <recado.exceptions.AIOScraperException>`.
+The client picks the backend, so ``session.http_backend`` only has to agree with it; a mismatch raises :class:`RecadoError <recado.exceptions.RecadoError>`.
 
 The contract for a client passed this way:
 
 - It is used as configured. ``session.timeout``, ``ssl`` and ``proxy`` build a client `recado` creates, so they no longer apply - set the equivalents on the client itself. The same goes for httpx's redirect limit, which `recado` otherwise pins to ``Request.max_redirects``.
-- It stays open. The scraper never closes a client it did not create, so one client can outlive many runs.
+- It stays open. The app never closes a client it did not create, so one client can outlive many runs.
 - What the framework enforces itself is unaffected: :ref:`body limits <body-limits>`, :ref:`retries <retry-config>`, :ref:`rate limiting <rate-limit-config>`, and per-request fields such as ``Request.timeout`` or ``Request.headers``, which the client merges with its own defaults.
 - The connection pool stays the client's. ``scheduler.concurrent_requests`` bounds requests in flight, but the pool serving them is sized on the client.
 
@@ -291,7 +291,7 @@ Rate limiting groups requests by a key (by default, the URL hostname) and enforc
 
 ``group_concurrency`` caps how many requests of one group are in flight at once. Without it ``scheduler.concurrent_requests`` is a single global limit, so requests waiting on a slow host hold slots every other group would otherwise use, and the limit has to be sized for the slowest target.
 
-It is a ceiling, not a reservation. Groups still draw from the same ``scheduler.concurrent_requests`` and none is guaranteed a share: the cap stops one group from taking everything, but a group that arrives late can still find the scheduler full. Run a scraper per target when a target needs capacity held for it.
+It is a ceiling, not a reservation. Groups still draw from the same ``scheduler.concurrent_requests`` and none is guaranteed a share: the cap stops one group from taking everything, but a group that arrives late can still find the scheduler full. Run an app per target when a target needs capacity held for it.
 
 .. code-block:: python
 
@@ -321,13 +321,13 @@ Custom grouping
 
 ``group_by`` maps a request to its group key, that group's interval and its concurrency ceiling, so
 different domains or endpoints can be paced differently. It is code rather than configuration, so it
-goes to :class:`AIOScraper <recado.core.scraper.AIOScraper>` and not to ``RateLimitConfig`` - see
+goes to :class:`Recado <recado.core.app.Recado>` and not to ``RateLimitConfig`` - see
 :ref:`hooks <config-hooks>`:
 
 .. code-block:: python
 
    from yarl import URL
-   from recado import AIOScraper
+   from recado import Recado
    from recado.config import Config, RateLimitConfig, SessionConfig
    from recado.types import GroupPolicy
 
@@ -343,7 +343,7 @@ goes to :class:`AIOScraper <recado.core.scraper.AIOScraper>` and not to ``RateLi
       return GroupPolicy(key=host, interval=0.5)  # 500ms default
 
 
-   scraper = AIOScraper(
+   app = Recado(
        config=Config(session=SessionConfig(rate_limit=RateLimitConfig(per_group=True))),
        group_by=custom_group_by,
    )
@@ -353,7 +353,7 @@ A policy that leaves ``concurrency`` unset takes ``group_concurrency`` from the 
 ``GroupPolicy`` takes keyword arguments only, and nothing else is accepted in its place. An interval
 of zero means no pause. A ``group_by`` that raises, returns anything but a ``GroupPolicy``, or gives
 one an unhashable key, a negative or non-finite interval or a negative concurrency fails the run with
-:class:`~recado.exceptions.AIOScraperException`.
+:class:`~recado.exceptions.RecadoError`.
 
 When ``per_group=False`` (default), ``group_by`` is not consulted and ``default_interval`` becomes a single delay between all requests.
 
@@ -510,11 +510,11 @@ For both ``EXPONENTIAL`` and ``EXPONENTIAL_JITTER``, ``max_delay`` caps the fina
 
 ``should_retry`` covers failures ``statuses``/``exceptions`` cannot express — a marker in the error body,
 or an error code inside a ``200`` that your own middleware turns into an exception. Like ``group_by`` it
-is a :ref:`hook <config-hooks>` on the scraper, not a config field:
+is a :ref:`hook <config-hooks>` on the app, not a config field:
 
 .. code-block:: python
 
-   from recado import AIOScraper
+   from recado import Recado
    from recado.exceptions import HTTPException
    from recado.types import Request
 
@@ -526,7 +526,7 @@ is a :ref:`hook <config-hooks>` on the scraper, not a config field:
        return None  # fall back to the statuses/exceptions match
 
 
-   scraper = AIOScraper(should_retry=should_retry)
+   app = Recado(should_retry=should_retry)
 
 ``True``/``False`` is final; ``None`` defers to ``statuses``/``exceptions``. The method check below runs
 before the hook either way, so a hook cannot widen retries to a non-idempotent request.
@@ -561,7 +561,7 @@ single request — ``True`` retries it, ``False`` never does, ``None`` (the defa
    from recado.types import Request, ScheduleRequest
 
 
-   async def scraper(schedule_request: ScheduleRequest):
+   async def entrypoint(schedule_request: ScheduleRequest):
        # safe to replay: the server deduplicates by Idempotency-Key
        await schedule_request(
            Request(

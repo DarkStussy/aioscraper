@@ -4,10 +4,10 @@ import pytest
 from aiohttp import web
 
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.bodies: dict[str, bytes] = {}
 
@@ -34,7 +34,7 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_streamed_and_chunked_bodies_are_fully_read(mock_aioscraper: MockAIOScraper):
+async def test_streamed_and_chunked_bodies_are_fully_read(mock_app: MockRecado):
     chunks = [b"A" * 65536, b"B" * 32768, b"end"]
 
     async def chunked_handler(req):
@@ -50,16 +50,16 @@ async def test_streamed_and_chunked_bodies_are_fully_read(mock_aioscraper: MockA
 
     large_text = "0123456789abcdef" * 16384  # ~256 KB
 
-    mock_aioscraper.server.add("https://api.test.com/chunked", handler=chunked_handler)
-    mock_aioscraper.server.add("https://api.test.com/large", handler=lambda _: MockResponse(text=large_text))
+    mock_app.server.add("https://api.test.com/chunked", handler=chunked_handler)
+    mock_app.server.add("https://api.test.com/large", handler=lambda _: MockResponse(text=large_text))
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.bodies["chunked"] == b"".join(chunks)
-    assert scraper.bodies["large"] == large_text.encode()
+    assert entrypoint.bodies["chunked"] == b"".join(chunks)
+    assert entrypoint.bodies["large"] == large_text.encode()

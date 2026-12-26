@@ -7,7 +7,7 @@ from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, Requ
 from recado.core.rate_limiter import RateLimitManager, RequestOutcome
 from recado.exceptions import ConnectionFailed
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper
+from tests.mocks import MockRecado
 
 _URL = "https://api.test.com/flaky-body"
 _BODY = b"x" * 4096
@@ -34,7 +34,7 @@ def _truncate_until(succeed_from: int):
     return handler, lambda: attempts
 
 
-class _Scraper:
+class _Entrypoint:
     def __init__(self, **request_kwargs: object):
         self._request_kwargs = request_kwargs
         self.body: bytes | None = None
@@ -52,69 +52,69 @@ class _Scraper:
         self.error = exc
 
 
-def _configure(scraper: MockAIOScraper, **session_kwargs: object):
+def _configure(app: MockRecado, **session_kwargs: object):
     "The default cap must not be what fails the read, and retries are what the buffering feeds."
     session = replace(
         SessionConfig(retry=RequestRetryConfig(attempts=3, base_delay=0.01), max_response_body_size=None),
         **session_kwargs,  # type: ignore[reportArgumentType]
     )
-    scraper.config = Config(session=session)
+    app.config = Config(session=session)
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_body_is_retried_by_default(mock_aioscraper: MockAIOScraper):
+async def test_a_truncated_body_is_retried_by_default(mock_app: MockRecado):
     handler, attempts = _truncate_until(succeed_from=2)
-    mock_aioscraper.server.add(_URL, handler=handler, repeat=2)
-    scraper = _Scraper()
-    mock_aioscraper(scraper)
-    _configure(mock_aioscraper)
+    mock_app.server.add(_URL, handler=handler, repeat=2)
+    entrypoint = _Entrypoint()
+    mock_app.entrypoint(entrypoint)
+    _configure(mock_app)
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
-    assert scraper.error is None
-    assert scraper.body == _BODY
+    assert entrypoint.error is None
+    assert entrypoint.body == _BODY
     assert attempts() == 2
     assert result.requests_retried == 1
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_body_is_not_retried_without_buffering(mock_aioscraper: MockAIOScraper):
+async def test_a_truncated_body_is_not_retried_without_buffering(mock_app: MockRecado):
     """The read happens in the callback, past the retry policy, so the errback is the only outcome."""
     handler, attempts = _truncate_until(succeed_from=2)
-    mock_aioscraper.server.add(_URL, handler=handler, repeat=2)
-    scraper = _Scraper()
-    mock_aioscraper(scraper)
-    _configure(mock_aioscraper, buffer_body=False)
+    mock_app.server.add(_URL, handler=handler, repeat=2)
+    entrypoint = _Entrypoint()
+    mock_app.entrypoint(entrypoint)
+    _configure(mock_app, buffer_body=False)
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
-    assert isinstance(scraper.error, ConnectionFailed)
-    assert scraper.body is None
+    assert isinstance(entrypoint.error, ConnectionFailed)
+    assert entrypoint.body is None
     assert attempts() == 1
     assert result.requests_retried == 0
 
 
 @pytest.mark.asyncio
-async def test_the_session_default_applies_and_the_request_overrides_it(mock_aioscraper: MockAIOScraper):
+async def test_the_session_default_applies_and_the_request_overrides_it(mock_app: MockRecado):
     handler, attempts = _truncate_until(succeed_from=2)
-    mock_aioscraper.server.add(_URL, handler=handler, repeat=2)
-    scraper = _Scraper(buffer_body=False)
-    mock_aioscraper(scraper)
-    _configure(mock_aioscraper, buffer_body=True)
+    mock_app.server.add(_URL, handler=handler, repeat=2)
+    entrypoint = _Entrypoint(buffer_body=False)
+    mock_app.entrypoint(entrypoint)
+    _configure(mock_app, buffer_body=True)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert isinstance(scraper.error, ConnectionFailed)
+    assert isinstance(entrypoint.error, ConnectionFailed)
     assert attempts() == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("buffer_body", "expected"), [(True, ConnectionFailed), (False, None)])
 async def test_a_buffered_body_failure_reaches_the_rate_limiter(
-    mock_aioscraper: MockAIOScraper,
+    mock_app: MockRecado,
     monkeypatch: pytest.MonkeyPatch,
     buffer_body: bool,
     expected: type[Exception] | None,
@@ -130,37 +130,37 @@ async def test_a_buffered_body_failure_reaches_the_rate_limiter(
     monkeypatch.setattr(RateLimitManager, "on_request_outcome", capture)
 
     handler, _ = _truncate_until(succeed_from=2)
-    mock_aioscraper.server.add(_URL, handler=handler, repeat=1)
-    scraper = _Scraper(buffer_body=buffer_body)
-    mock_aioscraper(scraper)
+    mock_app.server.add(_URL, handler=handler, repeat=1)
+    entrypoint = _Entrypoint(buffer_body=buffer_body)
+    mock_app.entrypoint(entrypoint)
     _configure(
-        mock_aioscraper,
+        mock_app,
         retry=RequestRetryConfig(enabled=False),
         rate_limit=RateLimitConfig(per_group=True, adaptive=AdaptiveRateLimitConfig()),
     )
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert isinstance(scraper.error, ConnectionFailed)
+    assert isinstance(entrypoint.error, ConnectionFailed)
     assert [outcome.exception_type for outcome in outcomes] == [expected]
 
 
 @pytest.mark.asyncio
-async def test_a_buffered_body_replays_to_the_stream(mock_aioscraper: MockAIOScraper):
+async def test_a_buffered_body_replays_to_the_stream(mock_app: MockRecado):
     chunks: list[bytes] = []
 
     async def parse(response: Response):
         chunks.extend([chunk async for chunk in response.iter_bytes(chunk_size=1024)])
 
-    async def scraper(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(_URL, callback=parse, buffer_body=True))
 
-    mock_aioscraper.server.add(_URL, handler=lambda _: web.Response(body=_BODY))
-    mock_aioscraper(scraper)
+    mock_app.server.add(_URL, handler=lambda _: web.Response(body=_BODY))
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert b"".join(chunks) == _BODY
     assert len(chunks) == 4

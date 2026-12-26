@@ -4,19 +4,18 @@ API
 Core
 ----
 
-.. autoclass:: recado.core.scraper.AIOScraper
+.. autoclass:: recado.core.app.Recado
    :members:
-   :special-members: __call__
 
-.. autofunction:: recado.core.runner.run_scraper
+.. autofunction:: recado.core.runner.run
 
 .. autoclass:: recado.core.errors.RunResult
    :members:
 
-.. autoclass:: recado.core.errors.ScraperError
+.. autoclass:: recado.core.errors.RunError
 
-.. autodata:: recado.core.scraper.Lifespan
-.. autodata:: recado.types.scraper.Scraper
+.. autodata:: recado.core.app.Lifespan
+.. autodata:: recado.types.app.Entrypoint
 
 
 Configuration
@@ -53,9 +52,9 @@ Session
 .. autoclass:: recado.types.session.Response
 .. autoclass:: recado.types.session.BasicAuth
 .. autoclass:: recado.types.session.File
-.. autoclass:: recado.types.scraper.GroupPolicy
-.. autodata:: recado.types.scraper.GroupBy
-.. autodata:: recado.types.scraper.ShouldRetry
+.. autoclass:: recado.types.app.GroupPolicy
+.. autodata:: recado.types.app.GroupBy
+.. autodata:: recado.types.app.ShouldRetry
 .. autofunction:: recado.config.converters.parse_exception
 .. autofunction:: recado.config.converters.parse_ssl
 .. autodata:: recado.types.session.ScheduleRequest
@@ -102,7 +101,7 @@ Holders
 Exceptions
 ----------
 
-.. autoclass:: recado.exceptions.AIOScraperException
+.. autoclass:: recado.exceptions.RecadoError
 .. autoclass:: recado.exceptions.ClientException
 .. autoclass:: recado.exceptions.HTTPException
 .. autoclass:: recado.exceptions.TransportError

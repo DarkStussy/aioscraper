@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import Callable, Sequence
 
 from recado.config import ErrorPolicy
-from recado.core import AIOScraper, run_scraper
+from recado.core import Recado, run
 from recado.exceptions import CLIError
 
 from ._args import parse_args
@@ -33,7 +33,7 @@ async def _run(
 ) -> int:
     logger.debug("Resolving entrypoint: %s", entrypoint)
     init = resolve_entrypoint_factory(entrypoint)
-    scraper: AIOScraper = await init() if inspect.iscoroutinefunction(init) else init()
+    app: Recado = await init() if inspect.iscoroutinefunction(init) else init()
 
     if concurrent_requests is not None or pending_requests is not None:
         logger.info(
@@ -49,15 +49,15 @@ async def _run(
             )
             if value is not None
         }
-        scraper.config = replace(
-            scraper.config,
-            scheduler=replace(scraper.config.scheduler, **overrides),
+        app.config = replace(
+            app.config,
+            scheduler=replace(app.config.scheduler, **overrides),
         )
 
-    logger.info("Starting scraper from entrypoint: %s", entrypoint)
-    result = await run_scraper(scraper)
+    logger.info("Starting app from entrypoint: %s", entrypoint)
+    result = await run(app)
 
-    fail_on_error = not allow_partial_success and scraper.config.execution.on_error is ErrorPolicy.FAIL
+    fail_on_error = not allow_partial_success and app.config.execution.on_error is ErrorPolicy.FAIL
     counts = result.error_counts
     if counts:
         # Summary only: each error was already logged with its traceback where it happened.
@@ -76,7 +76,7 @@ async def _run(
     # --allow-partial-success and ErrorPolicy.LOG waive recorded errors, not an unfinished run:
     # work still queued when the budget expired was never attempted.
     if result.timed_out:
-        logger.error("Stopped by execution timeout (%0.10gs)", scraper.config.execution.timeout)
+        logger.error("Stopped by execution timeout (%0.10gs)", app.config.execution.timeout)
         return 124
 
     if result.canceled:

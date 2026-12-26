@@ -4,10 +4,10 @@ import pytest
 
 from recado.exceptions import InvalidURL
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.error: Exception | None = None
         self.parsed_ok = False
@@ -31,22 +31,22 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_broken_json_triggers_errback(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/bad-json", handler=lambda _: MockResponse(text="not valid json"))
+async def test_broken_json_triggers_errback(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/bad-json", handler=lambda _: MockResponse(text="not valid json"))
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert isinstance(scraper.error, json.JSONDecodeError)
-    assert scraper.parsed_ok is False
+    assert isinstance(entrypoint.error, json.JSONDecodeError)
+    assert entrypoint.parsed_ok is False
 
 
-class _BadUrlScraper:
+class _BadUrlEntrypoint:
     """Sends a URL no parser accepts, first as it is and then through a middleware."""
 
     def __init__(self, url: str, *, via_middleware: bool):
@@ -67,22 +67,22 @@ class _BadUrlScraper:
 
 
 @pytest.mark.asyncio
-async def test_an_unparsable_url_is_rejected_when_sent(mock_aioscraper: MockAIOScraper):
-    scraper = _BadUrlScraper("http://[::1", via_middleware=False)
-    mock_aioscraper(scraper)
+async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecado):
+    entrypoint = _BadUrlEntrypoint("http://[::1", via_middleware=False)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
-    assert isinstance(scraper.sent_error, InvalidURL)
+    assert isinstance(entrypoint.sent_error, InvalidURL)
     assert result.requests_started == 0
 
 
 @pytest.mark.asyncio
-async def test_an_unparsable_url_from_a_middleware_reaches_the_errback(mock_aioscraper: MockAIOScraper):
+async def test_an_unparsable_url_from_a_middleware_reaches_the_errback(mock_app: MockRecado):
     """Nothing may raise it past the dispatcher, where no errback and no counter would see it."""
 
-    @mock_aioscraper.middleware
+    @mock_app.middleware
     def factory():
         async def middleware(call_next, request: Request):
             request.url = "http://[::1"
@@ -90,13 +90,13 @@ async def test_an_unparsable_url_from_a_middleware_reaches_the_errback(mock_aios
 
         return middleware
 
-    scraper = _BadUrlScraper("http://[::1", via_middleware=True)
-    mock_aioscraper(scraper)
+    entrypoint = _BadUrlEntrypoint("http://[::1", via_middleware=True)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
-    assert scraper.sent_error is None
-    assert isinstance(scraper.error, InvalidURL)
+    assert entrypoint.sent_error is None
+    assert isinstance(entrypoint.error, InvalidURL)
     assert result.requests_started == 1
     assert result.requests_failed == 1

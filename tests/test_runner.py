@@ -9,50 +9,50 @@ from unittest.mock import AsyncMock
 import pytest
 
 from recado.config import Config, ExecutionConfig
-from recado.core import AIOScraper
+from recado.core import Recado
 from recado.core.errors import RunResult
-from recado.core.runner import _run_scraper, _run_scraper_without_force_exit, run_scraper
+from recado.core.runner import _run_app, _run_without_force_exit, run
 
 
-def make_scraper_mock() -> AsyncMock:
-    scraper = AsyncMock()
-    scraper.entered = False
-    scraper.exited = False
-    scraper.started = False
-    scraper.canceled = False
-    scraper.canceled_by_timeout = False
-    scraper._stop = asyncio.Event()
-    scraper.result = RunResult()
+def make_app_mock() -> AsyncMock:
+    app = AsyncMock()
+    app.entered = False
+    app.exited = False
+    app.started = False
+    app.canceled = False
+    app.canceled_by_timeout = False
+    app._stop = asyncio.Event()
+    app.result = RunResult()
 
     async def aenter():
-        scraper.entered = True
-        return scraper
+        app.entered = True
+        return app
 
     async def aexit(exc_type, exc_val, exc_tb):
-        scraper.exited = True
+        app.exited = True
 
     async def wait():
-        scraper.started = True
+        app.started = True
         try:
-            await asyncio.wait_for(scraper._stop.wait(), scraper.config.execution.timeout)
+            await asyncio.wait_for(app._stop.wait(), app.config.execution.timeout)
         except TimeoutError:
-            scraper.canceled = True
-            scraper.canceled_by_timeout = True
+            app.canceled = True
+            app.canceled_by_timeout = True
         except asyncio.CancelledError:
-            scraper.canceled = True
+            app.canceled = True
             raise
 
-    scraper.__aenter__.side_effect = aenter
-    scraper.__aexit__.side_effect = aexit
-    scraper.wait.side_effect = wait
-    scraper.stop = scraper._stop.set
-    return scraper
+    app.__aenter__.side_effect = aenter
+    app.__aexit__.side_effect = aexit
+    app.wait.side_effect = wait
+    app.stop = app._stop.set
+    return app
 
 
 @pytest.mark.asyncio
-async def test_shutdown_event_cancels_scraper():
-    scraper = make_scraper_mock()
-    scraper.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.05))
+async def test_shutdown_event_cancels_app():
+    app = make_app_mock()
+    app.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.05))
     shutdown = asyncio.Event()
 
     async def trigger_shutdown():
@@ -60,22 +60,22 @@ async def test_shutdown_event_cancels_scraper():
         shutdown.set()
 
     trigger = asyncio.create_task(trigger_shutdown())
-    await _run_scraper_without_force_exit(scraper, shutdown)
+    await _run_without_force_exit(app, shutdown)
     trigger.cancel()
     with suppress(asyncio.CancelledError):
         await trigger
 
-    assert scraper.entered is True
-    assert scraper.exited is True
-    assert scraper.started is True
-    assert scraper.canceled is True
+    assert app.entered is True
+    assert app.exited is True
+    assert app.started is True
+    assert app.canceled is True
 
 
 @pytest.mark.asyncio
 async def test_shutdown_grants_grace_period_to_in_flight_work():
     """In-flight work that finishes inside shutdown_timeout must not be canceled."""
-    scraper = make_scraper_mock()
-    scraper.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.5))
+    app = make_app_mock()
+    app.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.5))
     shutdown = asyncio.Event()
 
     async def trigger_shutdown():
@@ -83,33 +83,33 @@ async def test_shutdown_grants_grace_period_to_in_flight_work():
         shutdown.set()
         # 150ms of work after the signal, well inside the 500ms grace period.
         await asyncio.sleep(0.15)
-        scraper.stop()
+        app.stop()
 
     trigger = asyncio.create_task(trigger_shutdown())
-    await _run_scraper_without_force_exit(scraper, shutdown)
+    await _run_without_force_exit(app, shutdown)
     await trigger
 
-    assert scraper.started is True
-    assert scraper.exited is True
-    assert scraper.canceled is False
+    assert app.started is True
+    assert app.exited is True
+    assert app.canceled is False
 
 
 @pytest.mark.asyncio
-async def test_execution_timeout_cancels_scraper():
-    scraper = make_scraper_mock()
-    scraper.config = Config(execution=ExecutionConfig(timeout=0.02, shutdown_timeout=0.01))
+async def test_execution_timeout_cancels_app():
+    app = make_app_mock()
+    app.config = Config(execution=ExecutionConfig(timeout=0.02, shutdown_timeout=0.01))
     shutdown = asyncio.Event()
 
-    await _run_scraper_without_force_exit(scraper, shutdown)
+    await _run_without_force_exit(app, shutdown)
 
-    assert scraper.canceled is True
-    assert scraper.canceled_by_timeout is True
+    assert app.canceled is True
+    assert app.canceled_by_timeout is True
 
 
 @pytest.mark.asyncio
 async def test_force_exit_path():
-    scraper = make_scraper_mock()
-    scraper.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.05))
+    app = make_app_mock()
+    app.config = Config(execution=ExecutionConfig(timeout=None, shutdown_timeout=0.05))
     shutdown = asyncio.Event()
     force_exit = asyncio.Event()
 
@@ -119,8 +119,8 @@ async def test_force_exit_path():
         force_exit.set()
 
     trigger = asyncio.create_task(trigger_force_exit())
-    await _run_scraper(
-        scraper,
+    await _run_app(
+        app,
         shutdown_event=shutdown,
         force_exit_event=force_exit,
         install_signal_handlers=False,
@@ -129,7 +129,7 @@ async def test_force_exit_path():
     with suppress(asyncio.CancelledError):
         await trigger
 
-    assert scraper.canceled is True
+    assert app.canceled is True
 
 
 def _app_handler(signum: int, frame: FrameType | None):
@@ -148,37 +148,37 @@ def app_sigterm_handler():
 
 
 @pytest.mark.asyncio
-async def test_run_scraper_puts_the_previous_handler_back(app_sigterm_handler):
-    await run_scraper(AIOScraper(config=Config()))
+async def test_run_puts_the_previous_handler_back(app_sigterm_handler):
+    await run(Recado(config=Config()))
 
     assert signal.getsignal(signal.SIGTERM) is app_sigterm_handler
 
 
 @pytest.mark.asyncio
-async def test_run_scraper_can_leave_signals_alone(app_sigterm_handler):
+async def test_run_can_leave_signals_alone(app_sigterm_handler):
     seen: list[object] = []
-    scraper = AIOScraper(config=Config())
+    app = Recado(config=Config())
 
-    @scraper
-    async def run():
+    @app.entrypoint
+    async def entrypoint():
         seen.append(signal.getsignal(signal.SIGTERM))
 
-    await run_scraper(scraper, install_signal_handlers=False)
+    await run(app, install_signal_handlers=False)
 
     assert seen == [app_sigterm_handler]
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
-async def test_run_scraper_turns_sigterm_into_a_graceful_shutdown(app_sigterm_handler):
-    scraper = AIOScraper(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
+async def test_run_turns_sigterm_into_a_graceful_shutdown(app_sigterm_handler):
+    app = Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
 
-    @scraper
-    async def run():
+    @app.entrypoint
+    async def entrypoint():
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(30)
 
-    result = await asyncio.wait_for(run_scraper(scraper), timeout=5.0)
+    result = await asyncio.wait_for(run(app), timeout=5.0)
 
     assert result.interrupted is True
     assert signal.getsignal(signal.SIGTERM) is app_sigterm_handler
@@ -187,21 +187,21 @@ async def test_run_scraper_turns_sigterm_into_a_graceful_shutdown(app_sigterm_ha
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
 async def test_a_run_ending_early_keeps_the_handlers_of_one_still_going(app_sigterm_handler):
-    first = AIOScraper(config=Config())
-    second = AIOScraper(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
+    first = Recado(config=Config())
+    second = Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
     second_started = asyncio.Event()
 
-    @first
-    async def run_first():
+    @first.entrypoint
+    async def first_entrypoint():
         await second_started.wait()
 
-    @second
-    async def run_second():
+    @second.entrypoint
+    async def second_entrypoint():
         second_started.set()
         await asyncio.sleep(30)
 
-    second_run = asyncio.create_task(run_scraper(second))
-    await run_scraper(first)
+    second_run = asyncio.create_task(run(second))
+    await run(first)
 
     os.kill(os.getpid(), signal.SIGTERM)
     result = await asyncio.wait_for(second_run, timeout=5.0)
@@ -213,17 +213,17 @@ async def test_a_run_ending_early_keeps_the_handlers_of_one_still_going(app_sigt
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
 async def test_a_signal_reaches_every_overlapping_run(app_sigterm_handler):
-    scrapers = [AIOScraper(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05))) for _ in range(2)]
-    started = [asyncio.Event() for _ in scrapers]
+    apps = [Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05))) for _ in range(2)]
+    started = [asyncio.Event() for _ in apps]
 
-    for scraper, event in zip(scrapers, started, strict=True):
+    for app, event in zip(apps, started, strict=True):
 
-        @scraper
-        async def run(event: asyncio.Event = event):
+        @app.entrypoint
+        async def entrypoint(event: asyncio.Event = event):
             event.set()
             await asyncio.sleep(30)
 
-    runs = [asyncio.create_task(run_scraper(scraper)) for scraper in scrapers]
+    runs = [asyncio.create_task(run(app)) for app in apps]
     for event in started:
         await event.wait()
 
