@@ -48,6 +48,16 @@ class HandlerHolder:
     def get_error(self, endpoint: Callable[..., Call[Any]]) -> CallHandler | None:
         return self._on_error.get(_get_key(endpoint))
 
+    def merge(self, other: "HandlerHolder"):
+        "Take over every handler of another holder, or none when any of them is already registered here."
+        kinds = (("on", self._on, other._on), ("on_error", self._on_error, other._on_error))
+        for kind, mine, theirs in kinds:
+            if repeated := sorted(get_endpoint_name(key) for key in mine.keys() & theirs.keys()):
+                raise ValueError(f"Endpoints that already have an {kind} handler: {', '.join(repeated)}")
+
+        for _, mine, theirs in kinds:
+            mine.update(theirs)
+
     def _add(
         self,
         handlers: dict[Any, CallHandler],
