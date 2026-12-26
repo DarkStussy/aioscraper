@@ -1,5 +1,3 @@
-# recado
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/darkstussy/recado/main/docs/static/recado_dark.png">
