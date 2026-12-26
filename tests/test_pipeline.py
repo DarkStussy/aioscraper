@@ -3,12 +3,12 @@ from typing import Any, Callable
 
 import pytest
 
-from aioscraper.config import PipelineConfig
-from aioscraper.core import AIOScraper
-from aioscraper.core.pipeline import PipelineDispatcher
-from aioscraper.exceptions import AIOScraperException, PipelineException, StopItemProcessing, StopMiddlewareProcessing
-from aioscraper.types.middleware import RequestMiddleware
-from aioscraper.types.pipeline import (
+from recado.config import PipelineConfig
+from recado.core import AIOScraper
+from recado.core.pipeline import PipelineDispatcher
+from recado.exceptions import AIOScraperException, PipelineException, StopItemProcessing, StopMiddlewareProcessing
+from recado.types.middleware import RequestMiddleware
+from recado.types.pipeline import (
     GlobalPipelineMiddleware,
     ItemHandler,
     Pipeline,
@@ -16,7 +16,7 @@ from aioscraper.types.pipeline import (
     PipelineMiddleware,
     PipelineMiddlewareStage,
 )
-from aioscraper.types.session import Request, Response, ScheduleRequest
+from recado.types.session import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

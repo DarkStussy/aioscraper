@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from aioscraper import AIOScraper, RunResult
-from aioscraper._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
-from aioscraper._helpers.func import get_func_kwargs
-from aioscraper.types import Request, RequestHandler, Response, ScheduleRequest
+from recado import AIOScraper, RunResult
+from recado._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
+from recado._helpers.func import get_func_kwargs
+from recado.types import Request, RequestHandler, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, make_response
 
 

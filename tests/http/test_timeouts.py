@@ -3,9 +3,9 @@ import asyncio
 import pytest
 from aiohttp import web
 
-from aioscraper.config import Config, SessionConfig
-from aioscraper.exceptions import InvalidRequestData, TransportTimeout
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import Config, SessionConfig
+from recado.exceptions import InvalidRequestData, TransportTimeout
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 # Long enough to expire on the response and not on the connect: anyio leaks the socket of a connect

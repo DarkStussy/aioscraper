@@ -1,5 +1,5 @@
 """
-AIOScraper as a queue consumer: Redis Pub/Sub -> aioscraper -> fetched pages.
+AIOScraper as a queue consumer: Redis Pub/Sub -> recado -> fetched pages.
 
 The entrypoint runs for the life of the process, taking URLs off a channel, and
 SCHEDULER_READY_QUEUE_MAX_SIZE keeps the consumer from reading faster than the scraper drains.
@@ -12,13 +12,13 @@ rather than at the same point.
 
 Requires faststream and a Redis:
 
-    $ pip install "aioscraper[aiohttp]" "faststream[redis]"
+    $ pip install "recado[aiohttp]" "faststream[redis]"
     $ docker run -d -p 6379:6379 --name redis redis:latest
 
 Run it:
 
     $ export SCHEDULER_READY_QUEUE_MAX_SIZE=100
-    $ aioscraper queue_consumer
+    $ recado queue_consumer
 
 Send it work from anywhere:
 
@@ -33,7 +33,7 @@ from typing import Self
 from faststream.redis import RedisBroker, RedisChannelMessage
 from faststream.redis.subscriber.usecases import ChannelSubscriber
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest
+from recado import AIOScraper, Request, Response, ScheduleRequest
 
 scraper = AIOScraper()
 

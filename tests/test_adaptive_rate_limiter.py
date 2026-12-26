@@ -4,18 +4,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aioscraper._helpers.http import parse_retry_after
-from aioscraper.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
-from aioscraper.core.rate_limiter import (
+from recado._helpers.http import parse_retry_after
+from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
+from recado.core.rate_limiter import (
     AdaptiveMetrics,
     AdaptiveStrategy,
     RateLimitManager,
     RequestGroup,
     RequestOutcome,
 )
-from aioscraper.exceptions import HTTPException
-from aioscraper.types import Response, ScheduleRequest
-from aioscraper.types.session import Attempt, Request
+from recado.exceptions import HTTPException
+from recado.types import Response, ScheduleRequest
+from recado.types.session import Attempt, Request
 from tests.helpers import wait_for
 from tests.mocks import MockAIOScraper, MockResponse
 

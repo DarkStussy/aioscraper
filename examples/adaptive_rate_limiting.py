@@ -7,12 +7,12 @@ below is at its default except the intervals; see docs/concepts/config.rst for w
 
 Run it:
 
-    $ aioscraper adaptive_rate_limiting
+    $ recado adaptive_rate_limiting
 """
 
-from aioscraper import AIOScraper
-from aioscraper.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado import AIOScraper
+from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
+from recado.types import Request, Response, ScheduleRequest
 
 scraper = AIOScraper(
     config=Config(

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from aiohttp import web
 
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

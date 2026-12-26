@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
 

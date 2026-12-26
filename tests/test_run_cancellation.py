@@ -5,8 +5,8 @@ from time import monotonic
 
 import pytest
 
-from aioscraper import AIOScraper
-from aioscraper.config import (
+from recado import AIOScraper
+from recado.config import (
     Config,
     ExecutionConfig,
     RateLimitConfig,
@@ -14,9 +14,9 @@ from aioscraper.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from aioscraper.core.session import BaseRequestContextManager, BaseSession
-from aioscraper.exceptions import ConnectionFailed
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.core.session import BaseRequestContextManager, BaseSession
+from recado.exceptions import ConnectionFailed
+from recado.types import Request, Response, ScheduleRequest
 from tests.helpers import wait_for
 from tests.mocks import make_response
 

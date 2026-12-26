@@ -21,15 +21,15 @@ from aiohttp.client_reqrep import ConnectionKey, RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from aioscraper.config import Config, HttpBackend, SessionConfig
-from aioscraper.core.session._errors import Classifier, client_errors
-from aioscraper.core.session._httpx import make_classifier
-from aioscraper.core.session.aiohttp import classify as classify_aiohttp
-from aioscraper.core.session.factory import get_sessionmaker
-from aioscraper.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
-from aioscraper.exceptions import InvalidURL as AioscraperInvalidURL
-from aioscraper.exceptions import TooManyRedirects as AioscraperTooManyRedirects
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import Config, HttpBackend, SessionConfig
+from recado.core.session._errors import Classifier, client_errors
+from recado.core.session._httpx import make_classifier
+from recado.core.session.aiohttp import classify as classify_aiohttp
+from recado.core.session.factory import get_sessionmaker
+from recado.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
+from recado.exceptions import InvalidURL as AioscraperInvalidURL
+from recado.exceptions import TooManyRedirects as AioscraperTooManyRedirects
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper
 
 # what each backend raises for the same failure, and what it must become

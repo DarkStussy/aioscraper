@@ -4,121 +4,121 @@ API
 Core
 ----
 
-.. autoclass:: aioscraper.core.scraper.AIOScraper
+.. autoclass:: recado.core.scraper.AIOScraper
    :members:
    :special-members: __call__
 
-.. autofunction:: aioscraper.core.runner.run_scraper
+.. autofunction:: recado.core.runner.run_scraper
 
-.. autoclass:: aioscraper.core.errors.RunResult
+.. autoclass:: recado.core.errors.RunResult
    :members:
 
-.. autoclass:: aioscraper.core.errors.ScraperError
+.. autoclass:: recado.core.errors.ScraperError
 
-.. autodata:: aioscraper.core.scraper.Lifespan
-.. autodata:: aioscraper.types.scraper.Scraper
+.. autodata:: recado.core.scraper.Lifespan
+.. autodata:: recado.types.scraper.Scraper
 
 
 Configuration
 -------------
 
-.. autoclass:: aioscraper.config.models.Config
-.. autoclass:: aioscraper.config.models.SessionConfig
-.. autoclass:: aioscraper.config.models.RequestRetryConfig
-.. autoclass:: aioscraper.config.models.SchedulerConfig
-.. autoclass:: aioscraper.config.models.ExecutionConfig
-.. autoclass:: aioscraper.config.models.PipelineConfig
-.. autoclass:: aioscraper.config.models.HttpBackend
-.. autoclass:: aioscraper.config.models.BackoffStrategy
-.. autoclass:: aioscraper.config.models.RateLimitConfig
-.. autoclass:: aioscraper.config.models.AdaptiveRateLimitConfig
-.. autoclass:: aioscraper.config.models.ErrorPolicy
-.. autofunction:: aioscraper.config.loader.load_config
+.. autoclass:: recado.config.models.Config
+.. autoclass:: recado.config.models.SessionConfig
+.. autoclass:: recado.config.models.RequestRetryConfig
+.. autoclass:: recado.config.models.SchedulerConfig
+.. autoclass:: recado.config.models.ExecutionConfig
+.. autoclass:: recado.config.models.PipelineConfig
+.. autoclass:: recado.config.models.HttpBackend
+.. autoclass:: recado.config.models.BackoffStrategy
+.. autoclass:: recado.config.models.RateLimitConfig
+.. autoclass:: recado.config.models.AdaptiveRateLimitConfig
+.. autoclass:: recado.config.models.ErrorPolicy
+.. autofunction:: recado.config.loader.load_config
 
 
 Session
 -------
 
-.. autoclass:: aioscraper.core.session.base.BaseRequestContextManager
+.. autoclass:: recado.core.session.base.BaseRequestContextManager
    :special-members: __aenter__, __aexit__
-.. autoclass:: aioscraper.core.session.base.BaseSession
-.. autoclass:: aioscraper.core.session.aiohttp.AiohttpSession
-.. autoclass:: aioscraper.core.session.httpx.HttpxSession
-.. autoclass:: aioscraper.core.session.httpx2.Httpx2Session
-.. autofunction:: aioscraper.core.session.factory.get_sessionmaker
-.. autodata:: aioscraper.core.session.factory.SessionMaker
-.. autodata:: aioscraper.core.session.factory.SessionMakerFactory
-.. autodata:: aioscraper.core.session.factory.HttpClient
-.. autoclass:: aioscraper.types.session.Request
-.. autoclass:: aioscraper.types.session.Response
-.. autoclass:: aioscraper.types.session.BasicAuth
-.. autoclass:: aioscraper.types.session.File
-.. autoclass:: aioscraper.types.scraper.GroupPolicy
-.. autodata:: aioscraper.types.scraper.GroupBy
-.. autodata:: aioscraper.types.scraper.ShouldRetry
-.. autofunction:: aioscraper.config.converters.parse_exception
-.. autofunction:: aioscraper.config.converters.parse_ssl
-.. autodata:: aioscraper.types.session.ScheduleRequest
-.. autodata:: aioscraper.types.session.QueryParams
-.. autodata:: aioscraper.types.session.RequestCookies
-.. autodata:: aioscraper.types.session.RequestHeaders
-.. autodata:: aioscraper.types.session.RequestFiles
-.. autodata:: aioscraper.types.session.ResponseHeaders
+.. autoclass:: recado.core.session.base.BaseSession
+.. autoclass:: recado.core.session.aiohttp.AiohttpSession
+.. autoclass:: recado.core.session.httpx.HttpxSession
+.. autoclass:: recado.core.session.httpx2.Httpx2Session
+.. autofunction:: recado.core.session.factory.get_sessionmaker
+.. autodata:: recado.core.session.factory.SessionMaker
+.. autodata:: recado.core.session.factory.SessionMakerFactory
+.. autodata:: recado.core.session.factory.HttpClient
+.. autoclass:: recado.types.session.Request
+.. autoclass:: recado.types.session.Response
+.. autoclass:: recado.types.session.BasicAuth
+.. autoclass:: recado.types.session.File
+.. autoclass:: recado.types.scraper.GroupPolicy
+.. autodata:: recado.types.scraper.GroupBy
+.. autodata:: recado.types.scraper.ShouldRetry
+.. autofunction:: recado.config.converters.parse_exception
+.. autofunction:: recado.config.converters.parse_ssl
+.. autodata:: recado.types.session.ScheduleRequest
+.. autodata:: recado.types.session.QueryParams
+.. autodata:: recado.types.session.RequestCookies
+.. autodata:: recado.types.session.RequestHeaders
+.. autodata:: recado.types.session.RequestFiles
+.. autodata:: recado.types.session.ResponseHeaders
 
 Pipeline
 --------
 
-.. autoclass:: aioscraper.types.pipeline.Pipeline
+.. autoclass:: recado.types.pipeline.Pipeline
    :special-members: __call__
-.. autoclass:: aioscraper.types.pipeline.BasePipeline
-.. autoclass:: aioscraper.types.pipeline.PipelineMiddleware
+.. autoclass:: recado.types.pipeline.BasePipeline
+.. autoclass:: recado.types.pipeline.PipelineMiddleware
    :special-members: __call__
-.. autoclass:: aioscraper.types.pipeline.GlobalPipelineMiddleware
+.. autoclass:: recado.types.pipeline.GlobalPipelineMiddleware
    :special-members: __call__
-.. autodata:: aioscraper.types.pipeline.ItemHandler
-.. autodata:: aioscraper.types.pipeline.PipelineMiddlewareStage
-.. autodata:: aioscraper.types.pipeline.GlobalPipelineMiddlewareFactory
+.. autodata:: recado.types.pipeline.ItemHandler
+.. autodata:: recado.types.pipeline.PipelineMiddlewareStage
+.. autodata:: recado.types.pipeline.GlobalPipelineMiddlewareFactory
 
 Middleware
 ----------
 
-.. autoclass:: aioscraper.types.middleware.RequestHandler
+.. autoclass:: recado.types.middleware.RequestHandler
    :special-members: __call__
-.. autoclass:: aioscraper.types.middleware.RequestMiddleware
+.. autoclass:: recado.types.middleware.RequestMiddleware
    :special-members: __call__
-.. autodata:: aioscraper.types.middleware.RequestMiddlewareFactory
+.. autodata:: recado.types.middleware.RequestMiddlewareFactory
 
 Holders
 -------
 
-.. autoclass:: aioscraper.holders.middleware.MiddlewareHolder
+.. autoclass:: recado.holders.middleware.MiddlewareHolder
    :members:
    :special-members: __call__
 
-.. autoclass:: aioscraper.holders.pipeline.PipelineHolder
+.. autoclass:: recado.holders.pipeline.PipelineHolder
    :members:
    :special-members: __call__
 
 Exceptions
 ----------
 
-.. autoclass:: aioscraper.exceptions.AIOScraperException
-.. autoclass:: aioscraper.exceptions.ClientException
-.. autoclass:: aioscraper.exceptions.HTTPException
-.. autoclass:: aioscraper.exceptions.TransportError
-.. autoclass:: aioscraper.exceptions.TransportTimeout
-.. autoclass:: aioscraper.exceptions.ConnectionFailed
-.. autoclass:: aioscraper.exceptions.DNSError
-.. autoclass:: aioscraper.exceptions.ProxyError
-.. autoclass:: aioscraper.exceptions.TLSError
-.. autoclass:: aioscraper.exceptions.TooManyRedirects
-.. autoclass:: aioscraper.exceptions.InvalidURL
-.. autoclass:: aioscraper.exceptions.ResponseTooLarge
-.. autoclass:: aioscraper.exceptions.StreamConsumed
-.. autoclass:: aioscraper.exceptions.UnsupportedRequestOption
-.. autoclass:: aioscraper.exceptions.PipelineException
-.. autoclass:: aioscraper.exceptions.StopItemProcessing
-.. autoclass:: aioscraper.exceptions.StopMiddlewareProcessing
-.. autoclass:: aioscraper.exceptions.InvalidRequestData
-.. autoclass:: aioscraper.exceptions.CLIError
-.. autoclass:: aioscraper.exceptions.ConfigValidationError
+.. autoclass:: recado.exceptions.AIOScraperException
+.. autoclass:: recado.exceptions.ClientException
+.. autoclass:: recado.exceptions.HTTPException
+.. autoclass:: recado.exceptions.TransportError
+.. autoclass:: recado.exceptions.TransportTimeout
+.. autoclass:: recado.exceptions.ConnectionFailed
+.. autoclass:: recado.exceptions.DNSError
+.. autoclass:: recado.exceptions.ProxyError
+.. autoclass:: recado.exceptions.TLSError
+.. autoclass:: recado.exceptions.TooManyRedirects
+.. autoclass:: recado.exceptions.InvalidURL
+.. autoclass:: recado.exceptions.ResponseTooLarge
+.. autoclass:: recado.exceptions.StreamConsumed
+.. autoclass:: recado.exceptions.UnsupportedRequestOption
+.. autoclass:: recado.exceptions.PipelineException
+.. autoclass:: recado.exceptions.StopItemProcessing
+.. autoclass:: recado.exceptions.StopMiddlewareProcessing
+.. autoclass:: recado.exceptions.InvalidRequestData
+.. autoclass:: recado.exceptions.CLIError
+.. autoclass:: recado.exceptions.ConfigValidationError

@@ -4,11 +4,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aioscraper._helpers.asyncio import execute_coroutines
-from aioscraper.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-from aioscraper.core import AIOScraper
-from aioscraper.exceptions import AIOScraperException
-from aioscraper.types import GroupPolicy, Request, ScheduleRequest
+from recado._helpers.asyncio import execute_coroutines
+from recado.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recado.core import AIOScraper
+from recado.exceptions import AIOScraperException
+from recado.types import GroupPolicy, Request, ScheduleRequest
 
 
 def _scraper(run: Callable[[], Coroutine[Any, Any, None]] | None = None, **kwargs) -> AIOScraper:

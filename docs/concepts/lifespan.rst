@@ -1,19 +1,19 @@
 Lifespan
 ========
 
-Lifespan is an async context manager ``lifespan(scraper)`` that wraps the same :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` instance before startup. Use it to create and tear down resources in one place.
+Lifespan is an async context manager ``lifespan(scraper)`` that wraps the same :class:`AIOScraper <recado.core.scraper.AIOScraper>` instance before startup. Use it to create and tear down resources in one place.
 
 What it does
 ------------
 - Runs once before the scraper starts; you can add scrapers, pipelines, and middlewares here.
-- Injects dependencies via :meth:`add_dependencies <aioscraper.core.scraper.AIOScraper.add_dependencies>` so callbacks receive them.
+- Injects dependencies via :meth:`add_dependencies <recado.core.scraper.AIOScraper.add_dependencies>` so callbacks receive them.
 - Ensures teardown (closing clients, flushing buffers) happens even on errors.
 
 
 .. code-block:: python
 
     from typing import Iterable, Self
-    from aioscraper import AIOScraper, Request, ScheduleRequest, Response
+    from recado import AIOScraper, Request, ScheduleRequest, Response
 
     scraper = AIOScraper()
 
@@ -53,11 +53,11 @@ What it does
 Instance lifecycle
 ------------------
 
-An :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` instance runs once. It goes from created to running on :meth:`start() <aioscraper.core.scraper.AIOScraper.start>` (or on entering ``async with``), and to closed on :meth:`close() <aioscraper.core.scraper.AIOScraper.close>` (or on leaving it). Starting a running or closed instance raises ``RuntimeError``: closing it closes the executor and its sessions, and neither is rebuilt, so scraping again takes a new instance:
+An :class:`AIOScraper <recado.core.scraper.AIOScraper>` instance runs once. It goes from created to running on :meth:`start() <recado.core.scraper.AIOScraper.start>` (or on entering ``async with``), and to closed on :meth:`close() <recado.core.scraper.AIOScraper.close>` (or on leaving it). Starting a running or closed instance raises ``RuntimeError``: closing it closes the executor and its sessions, and neither is rebuilt, so scraping again takes a new instance:
 
 .. code-block:: python
 
-    from aioscraper import AIOScraper, run_scraper
+    from recado import AIOScraper, run_scraper
 
 
     def build() -> AIOScraper:
@@ -72,14 +72,14 @@ An :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` instance runs once. 
 
 A failed start is not a run: if the lifespan raises, it is unwound and the instance can still be started.
 
-:meth:`wait() <aioscraper.core.scraper.AIOScraper.wait>` and :meth:`shutdown() <aioscraper.core.scraper.AIOScraper.shutdown>` stay usable once the run is over:
+:meth:`wait() <recado.core.scraper.AIOScraper.wait>` and :meth:`shutdown() <recado.core.scraper.AIOScraper.shutdown>` stay usable once the run is over:
 
-- On a closed scraper they return the recorded :class:`RunResult <aioscraper.core.errors.RunResult>`; on one that was never started they raise ``RuntimeError``, rather than reporting a clean run.
+- On a closed scraper they return the recorded :class:`RunResult <recado.core.errors.RunResult>`; on one that was never started they raise ``RuntimeError``, rather than reporting a clean run.
 - Both wait for teardown before reporting, so errors recorded while the executor closed are included.
 - The result describes the run, not the call: ``timed_out`` and ``canceled`` stay set on every later result.
 - A ``close()`` landing while ``wait()`` is in flight is reported the same way instead of canceling the call.
 
-:meth:`close() <aioscraper.core.scraper.AIOScraper.close>` can be called any number of times and from several tasks at once:
+:meth:`close() <recado.core.scraper.AIOScraper.close>` can be called any number of times and from several tasks at once:
 
 - Later calls wait for the teardown the first one started.
 - A call landing while the scraper is still starting waits for startup to settle, so it never closes an instance whose resources are half set up.

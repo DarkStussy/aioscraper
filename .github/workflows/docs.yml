@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/docs.yml"
-      - "aioscraper/**"
+      - "recado/**"
       - "docs/**"
       - "README.md"
       - "CHANGELOG.md"
@@ -18,7 +18,7 @@ on:
       - main
     paths:
       - ".github/workflows/docs.yml"
-      - "aioscraper/**"
+      - "recado/**"
       - "docs/**"
       - "README.md"
       - "CHANGELOG.md"

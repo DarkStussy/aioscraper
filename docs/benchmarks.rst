@@ -7,7 +7,7 @@ The scripts used for these tests are available in
 results below are frozen from those runs. Both frameworks ran with ``uvloop``
 instead of the default event loop.
 
-Overall, ``aioscraper`` throughput stays flat across CPython 3.11–3.14, while
+Overall, ``recado`` throughput stays flat across CPython 3.11–3.14, while
 ``scrapy`` speeds up on newer interpreters but remains far slower once payload
 size grows.
 
@@ -53,7 +53,7 @@ Legend: columns show ``elapsed`` (seconds), ``rps`` (requests/sec), and ``ips`` 
    :class: benchmarks-table
 
    * - Python
-     - aioscraper
+     - recado
      - scrapy
      - Gap
    * - 3.11
@@ -83,7 +83,7 @@ Legend: columns show ``elapsed`` (seconds), ``rps`` (requests/sec), and ``ips`` 
    :class: benchmarks-table
 
    * - Python
-     - aioscraper
+     - recado
      - scrapy
      - Gap
    * - 3.11
@@ -113,7 +113,7 @@ Legend: columns show ``elapsed`` (seconds), ``rps`` (requests/sec), and ``ips`` 
    :class: benchmarks-table
 
    * - Python
-     - aioscraper
+     - recado
      - scrapy
      - Gap
    * - 3.11

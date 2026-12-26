@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
-from aioscraper.config import BackoffStrategy, RequestRetryConfig
-from aioscraper.core.retry import RetryPolicy
-from aioscraper.exceptions import (
+from recado.config import BackoffStrategy, RequestRetryConfig
+from recado.core.retry import RetryPolicy
+from recado.exceptions import (
     ConnectionFailed,
     DNSError,
     HTTPException,
@@ -16,7 +16,7 @@ from aioscraper.exceptions import (
     TransportError,
     TransportTimeout,
 )
-from aioscraper.types import Request
+from recado.types import Request
 
 URL = "https://example.com"
 

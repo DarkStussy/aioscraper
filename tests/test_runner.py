@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aioscraper.config import Config, ExecutionConfig
-from aioscraper.core import AIOScraper
-from aioscraper.core.errors import RunResult
-from aioscraper.core.runner import _run_scraper, _run_scraper_without_force_exit, run_scraper
+from recado.config import Config, ExecutionConfig
+from recado.core import AIOScraper
+from recado.core.errors import RunResult
+from recado.core.runner import _run_scraper, _run_scraper_without_force_exit, run_scraper
 
 
 def make_scraper_mock() -> AsyncMock:

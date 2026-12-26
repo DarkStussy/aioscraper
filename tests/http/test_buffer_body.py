@@ -3,10 +3,10 @@ from dataclasses import replace
 import pytest
 from aiohttp import web
 
-from aioscraper.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
-from aioscraper.core.rate_limiter import RateLimitManager, RequestOutcome
-from aioscraper.exceptions import ConnectionFailed
-from aioscraper.types import Request, Response, ScheduleRequest
+from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
+from recado.core.rate_limiter import RateLimitManager, RequestOutcome
+from recado.exceptions import ConnectionFailed
+from recado.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper
 
 _URL = "https://api.test.com/flaky-body"

@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aioscraper.config import RateLimitConfig, RequestRetryConfig
-from aioscraper.core.rate_limiter import RateLimitManager, RequestGroup, default_group_by_factory
-from aioscraper.types import GroupPolicy
-from aioscraper.types.session import Attempt, Request
+from recado.config import RateLimitConfig, RequestRetryConfig
+from recado.core.rate_limiter import RateLimitManager, RequestGroup, default_group_by_factory
+from recado.types import GroupPolicy
+from recado.types.session import Attempt, Request
 from tests.helpers import wait_and_settle, wait_for
 
 

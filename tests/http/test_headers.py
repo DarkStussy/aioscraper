@@ -1,8 +1,8 @@
 import pytest
 from aiohttp import web
 
-from aioscraper.types import Request, Response, ScheduleRequest
-from aioscraper.types.session import ResponseHeaders
+from recado.types import Request, Response, ScheduleRequest
+from recado.types.session import ResponseHeaders
 from tests.mocks import MockAIOScraper, MockResponse
 
 

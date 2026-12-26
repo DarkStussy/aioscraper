@@ -2,7 +2,7 @@ from http.cookies import Morsel, SimpleCookie
 
 import pytest
 
-from aioscraper._helpers.http import parse_cookies, parse_url, to_simple_cookie
+from recado._helpers.http import parse_cookies, parse_url, to_simple_cookie
 
 
 def test_parse_url_adds_query_params():

@@ -2,9 +2,9 @@ from typing import Callable
 
 import pytest
 
-from aioscraper.config import BackoffStrategy, Config, RequestRetryConfig, SessionConfig
-from aioscraper.exceptions import HTTPException
-from aioscraper.types import (
+from recado.config import BackoffStrategy, Config, RequestRetryConfig, SessionConfig
+from recado.exceptions import HTTPException
+from recado.types import (
     Request,
     RequestHandler,
     RequestMiddleware,

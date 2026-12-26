@@ -1,6 +1,6 @@
 import pytest
 
-from aioscraper.types import File, Request, Response, ScheduleRequest
+from recado.types import File, Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper
 
 

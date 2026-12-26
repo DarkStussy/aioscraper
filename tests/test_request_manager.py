@@ -6,28 +6,28 @@ from typing import Any
 import pytest
 from yarl import URL
 
-from aioscraper.config import (
+from recado.config import (
     AdaptiveRateLimitConfig,
     BackoffStrategy,
     RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
 )
-from aioscraper.core.rate_limiter import RequestOutcome
-from aioscraper.core.request_manager import RequestManager
-from aioscraper.core.retry import RetryPolicy
-from aioscraper.core.session import BaseRequestContextManager, BaseSession
-from aioscraper.core.session.httpx import HttpxSession
-from aioscraper.exceptions import (
+from recado.core.rate_limiter import RequestOutcome
+from recado.core.request_manager import RequestManager
+from recado.core.retry import RetryPolicy
+from recado.core.session import BaseRequestContextManager, BaseSession
+from recado.core.session.httpx import HttpxSession
+from recado.exceptions import (
     AIOScraperException,
     HTTPException,
     InvalidRequestData,
     TransportTimeout,
     UnsupportedRequestOption,
 )
-from aioscraper.holders import MiddlewareHolder
-from aioscraper.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
-from aioscraper.types.session import Attempt
+from recado.holders import MiddlewareHolder
+from recado.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
+from recado.types.session import Attempt
 from tests.mocks import make_response
 
 NO_RETRIES = RequestRetryConfig(enabled=False)
@@ -808,7 +808,7 @@ async def test_a_retry_that_never_reached_the_queue_is_not_counted(base_manager_
     async def failing_admit(*args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr("aioscraper.core.request_manager._admit", failing_admit)
+    monkeypatch.setattr("recado.core.request_manager._admit", failing_admit)
 
     with pytest.raises(asyncio.CancelledError):
         await manager._retry(attempt(Request(url="https://api.test.com/flaky")), _http_error())

@@ -3,7 +3,7 @@ from dataclasses import fields
 
 import pytest
 
-from aioscraper.config.models import (
+from recado.config.models import (
     AdaptiveRateLimitConfig,
     BackoffStrategy,
     Config,
@@ -15,7 +15,7 @@ from aioscraper.config.models import (
     SchedulerConfig,
     SessionConfig,
 )
-from aioscraper.exceptions import ConfigValidationError, ConnectionFailed, TransportTimeout
+from recado.exceptions import ConfigValidationError, ConnectionFailed, TransportTimeout
 
 
 class TestSessionConfig:

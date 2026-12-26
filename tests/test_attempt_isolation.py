@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from aioscraper.config import (
+from recado.config import (
     BackoffStrategy,
     Config,
     RateLimitConfig,
@@ -10,11 +10,11 @@ from aioscraper.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from aioscraper.core.request_manager import RequestManager
-from aioscraper.core.session import BaseSession
-from aioscraper.holders import MiddlewareHolder
-from aioscraper.types import Request, Response, ScheduleRequest
-from aioscraper.types.session import Attempt
+from recado.core.request_manager import RequestManager
+from recado.core.session import BaseSession
+from recado.holders import MiddlewareHolder
+from recado.types import Request, Response, ScheduleRequest
+from recado.types.session import Attempt
 from tests.mocks import MockAIOScraper, MockResponse
 from tests.test_request_manager import FixedStatusSession
 

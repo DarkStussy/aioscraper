@@ -3,11 +3,11 @@ Scrape quotes.toscrape.com with BeautifulSoup: collect quotes, authors, and tags
 
 Requires beautifulsoup4:
 
-    $ pip install "aioscraper[aiohttp]" beautifulsoup4
+    $ pip install "recado[aiohttp]" beautifulsoup4
 
 Run with the CLI:
 
-    $ aioscraper quotes
+    $ recado quotes
 """
 
 from dataclasses import dataclass, field
@@ -15,8 +15,8 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from aioscraper import AIOScraper
-from aioscraper.types import Pipeline, Request, Response, ScheduleRequest
+from recado import AIOScraper
+from recado.types import Pipeline, Request, Response, ScheduleRequest
 
 START_URL = "https://quotes.toscrape.com/"
 MAX_PAGE = 3

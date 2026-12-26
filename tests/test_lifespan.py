@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from aioscraper.core import AIOScraper
+from recado.core import AIOScraper
 
 
 async def test_lifespan_startup_shutdown():
