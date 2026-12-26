@@ -44,7 +44,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--uvloop",
         action="store_true",
-        help="Run scraper using uvloop event loop policy (requires uvloop to be installed)",
+        help="Run scraper on the uvloop event loop (requires uvloop to be installed)",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--log", dest="logging", action="store_true", help="Enable logging")

@@ -2,7 +2,7 @@ import asyncio
 import inspect
 import logging
 from dataclasses import replace
-from typing import Sequence
+from typing import Callable, Sequence
 
 from aioscraper.config import ErrorPolicy
 from aioscraper.core import AIOScraper, run_scraper
@@ -14,17 +14,14 @@ from ._entrypoint import resolve_entrypoint_factory
 logger = logging.getLogger("aioscraper.cli")
 
 
-def _apply_uvloop_policy():
+def _uvloop_factory() -> Callable[[], asyncio.AbstractEventLoop]:
     try:
         import uvloop  # type: ignore[reportMissingImports]
-    except ModuleNotFoundError as exc:  # pragma: no cover - depends on optional dependency
+    except ModuleNotFoundError as exc:
         raise CLIError("uvloop is not installed. Install it to use the --uvloop flag.") from exc
 
-    try:
-        asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
-        logger.info("uvloop event loop policy enabled")
-    except Exception as exc:  # pragma: no cover - platform specific failures
-        raise CLIError("Failed to apply uvloop event loop policy") from exc
+    logger.info("uvloop event loop enabled")
+    return uvloop.new_event_loop
 
 
 async def _run(
@@ -97,17 +94,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             logging.basicConfig(level=args.log_level)
             logger.info("Logging enabled at level: %s", args.log_level)
 
-        if args.uvloop:
-            _apply_uvloop_policy()
-
-        return asyncio.run(
-            _run(
-                args.entrypoint,
-                concurrent_requests=args.concurrent_requests,
-                pending_requests=args.pending_requests,
-                allow_partial_success=args.allow_partial_success,
-            ),
-        )
+        # Not asyncio.run: it takes a loop_factory only from Python 3.12
+        with asyncio.Runner(loop_factory=_uvloop_factory() if args.uvloop else None) as runner:
+            return runner.run(
+                _run(
+                    args.entrypoint,
+                    concurrent_requests=args.concurrent_requests,
+                    pending_requests=args.pending_requests,
+                    allow_partial_success=args.allow_partial_success,
+                ),
+            )
     except KeyboardInterrupt:
         logger.info("Interrupted, shutting down...")
         return 130

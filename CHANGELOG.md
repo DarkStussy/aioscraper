@@ -16,6 +16,7 @@
 - **BREAKING:** a reserved name put into `Request.cb_kwargs` after the request was built raises `ValueError` too: from `schedule_request`, or to the errback when a middleware added it. `request`, `response` and `exc` were overridden silently.
 - **BREAKING:** `SessionConfig.buffer_body` is on by default. A connection dying mid-body after a `200` was not retried, and the adaptive rate limiter counted the request as a success. `read()`, `text()` and `json()` kept the body in memory already; `iter_bytes()` now replays it from there unless `buffer_body` is off.
 - **BREAKING:** under adaptive rate limiting a `Retry-After` pauses the group instead of becoming its interval. Requests of the group not sent yet are held back without a scheduler slot, and a middleware chain cut short by the pause runs again after it. The pause is capped at `RequestRetryConfig.max_retry_after`, with retries on or off; the interval was capped at `max_interval`, so a group asked to wait a minute went on every 5 seconds. The interval goes up by `increase_factor`, as for any other failure.
+- `--uvloop` creates the loop of the run instead of setting the event loop policy, which Python 3.14 deprecated and 3.16 removes. Loops started elsewhere in the process, in a thread for one, stay on `asyncio`.
 
 ### Added
 - Python 3.15 support.
