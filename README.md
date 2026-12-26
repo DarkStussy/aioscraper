@@ -5,186 +5,119 @@
   </picture>
 </p>
 
-![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![GitHub License](https://img.shields.io/github/license/darkstussy/recadero?color=brightgreen)
-[![PyPI - Version](https://img.shields.io/pypi/v/recadero?color=brightgreen)](https://pypi.org/project/recadero/)
-[![PyPI - Downloads](https://img.shields.io/pepy/dt/recadero?style=flat&label=downloads&color=brightgreen)](https://pepy.tech/project/recadero)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkstussy/recadero/tests.yml?style=flat&label=Tests)
-[![codecov](https://codecov.io/gh/darkstussy/recadero/branch/main/graph/badge.svg)](https://codecov.io/gh/darkstussy/recadero)
-[![Read the Docs](https://img.shields.io/readthedocs/recadero?color=brightgreen)](https://recadero.readthedocs.io/)
-![GitHub last commit](https://img.shields.io/github/last-commit/darkstussy/recadero?color=brightgreen)
+<p align="center">
+  <a href="https://recadero.readthedocs.io/en/latest/installation.html"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-624BD3?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=27253B"></a>
+  <a href="https://github.com/darkstussy/recadero/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-624BD3?style=flat-square&amp;logo=opensourceinitiative&amp;logoColor=white&amp;labelColor=27253B"></a>
+  <a href="https://github.com/darkstussy/recadero/actions/workflows/tests.yml"><img alt="Test status" src="https://img.shields.io/github/actions/workflow/status/darkstussy/recadero/tests.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Tests&amp;labelColor=27253B"></a>
+  <a href="https://recadero.readthedocs.io/en/latest/"><img alt="Documentation build" src="https://img.shields.io/readthedocs/recadero?style=flat-square&amp;logo=readthedocs&amp;logoColor=white&amp;label=Docs&amp;labelColor=27253B"></a>
+</p>
 
-### An async Python framework for collecting data from APIs.
+**Recadero is an asyncio framework for collecting data from HTTP APIs in bulk.**
 
-You write requests and response handlers. recadero queues the requests, limits concurrency, and
-retries failed attempts. It has no selectors and no crawling engine - parse the response however you
-like, with BeautifulSoup or anything else (see [examples/quotes.py](examples/quotes.py)).
+The scheduler dispatches requests from a priority queue through `aiohttp`,
+`httpx` or `httpx2`. You can set rate and concurrency limits globally,
+per hostname or by a custom grouping key. Recadero retries transient
+failures with backoff and respects `Retry-After`.
 
-It is worth reaching for when one process has to keep hundreds or thousands of requests in flight
-and you would otherwise be writing that machinery yourself. For a handful of requests, use
-`aiohttp` or `httpx` directly.
+Async callbacks process responses and can schedule more requests or pass
+records to pipelines. Recadero selects the pipelines for each record by
+its Python type. Applications run from the CLI or on an existing event loop.
 
-> **Beta:** APIs and behavior still change between releases. Pin the version.
+[Quickstart](https://recadero.readthedocs.io/en/latest/quickstart.html) ·
+[Configuration](https://recadero.readthedocs.io/en/latest/concepts/config.html) ·
+[API reference](https://recadero.readthedocs.io/en/latest/api.html)
 
 ## Installation
 
-The core ships without an HTTP client, so pick one:
+Recadero requires Python 3.11 or later. Install it from
+[PyPI](https://pypi.org/project/recadero/) with your preferred HTTP client.
 
 ```bash
-pip install "recadero[aiohttp]"  # or [httpx], or [httpx2] - the Pydantic fork of httpx
+pip install "recadero[aiohttp]"
 ```
 
-With one installed it is picked up automatically. Install several
-(`"recadero[aiohttp,httpx]"`) and `SESSION_HTTP_BACKEND` chooses between them - otherwise
-`aiohttp` wins. `[aiohttp-speedups]` is the same backend plus aiohttp's own speedups extra:
-`aiodns`, `Brotli` and `backports.zstd`.
+The [installation guide](https://recadero.readthedocs.io/en/latest/installation.html)
+covers `httpx`, `httpx2` and optional extras.
 
-## Quick Start
+## Quickstart
 
-Create `app.py`:
+This example fetches the star counts of three GitHub repositories.
+Save it as `app.py`.
+
 ```python
-import logging
-from recadero import Recadero, Request, Response, ScheduleRequest, Pipeline
-from dataclasses import dataclass
+from recadero import Recadero, Request, Response, ScheduleRequest
 
-logger = logging.getLogger("github_repos")
 app = Recadero()
 
 
-@dataclass(slots=True)
-class RepoStats:
-    name: str
-    stars: int
-    language: str
-
-
-# registers the pipeline that handles RepoStats items
-@app.pipeline(RepoStats)
-class StatsPipeline:
-    def __init__(self):
-        self.total_stars = 0
-
-    async def put_item(self, item: RepoStats) -> RepoStats:
-        # runs once per extracted item: store it, queue it, validate it, or aggregate as here
-        self.total_stars += item.stars
-        logger.info("✓ %s: ⭐ %s (%s)", item.name, item.stars, item.language)
-        return item
-
-    async def close(self):
-        # runs once when the app stops: flush buffers, close connections, report totals
-        logger.info("Total stars collected: %s", self.total_stars)
-
-
-# registers an entrypoint; schedule_request is injected by parameter name
 @app.entrypoint
-async def get_repos(schedule_request: ScheduleRequest):
-    repos = (
-        "django/django",
-        "fastapi/fastapi",
-        "pallets/flask",
-        "encode/httpx",
-        "aio-libs/aiohttp",
-    )
-
-    for repo in repos:
+async def fetch_repos(schedule_request: ScheduleRequest):
+    for name in ("python/cpython", "django/django", "pallets/flask"):
         await schedule_request(
-            Request(
-                url=f"https://api.github.com/repos/{repo}",
-                callback=parse_repo,  # runs on a response with a status below 400
-                errback=on_failure,  # runs on anything else: 4xx/5xx, timeouts, connection failures
-                cb_kwargs={"repo": repo},  # extra arguments for both of them
-                headers={"Accept": "application/vnd.github+json"},  # required by the GitHub API
-            )
+            Request(f"https://api.github.com/repos/{name}", callback=print_stars)
         )
 
 
-async def parse_repo(response: Response, pipeline: Pipeline):
-    data = await response.json()
-    await pipeline(
-        RepoStats(
-            name=data["full_name"],
-            stars=data["stargazers_count"],
-            language=data.get("language", "Unknown"),
-        )
-    )
-
-
-async def on_failure(exc: Exception, repo: str):
-    logger.error("%s: cannot parse response: %s", repo, exc)
+async def print_stars(response: Response):
+    repo = await response.json()
+    print(repo["full_name"], repo["stargazers_count"])
 ```
 
-Run it:
+Run it with up to two requests at a time.
+
 ```bash
+recadero app --concurrent-requests 2
+```
+
+`await schedule_request(...)` queues the request. The loop can submit the next
+repository while the previous request is still in flight. You'll see one line per
+successful response. The order can change between runs.
+
+By default, Recadero retries timeouts and transient HTTP errors such as `503`
+up to three times. If a request still fails, the other requests continue and
+the command exits with code `1` once the run finishes.
+The [quickstart](https://recadero.readthedocs.io/en/latest/quickstart.html)
+shows how to aggregate results in a pipeline and check for missing data.
+
+## Control the request rate
+
+Concurrency limits how many requests can run at once. A fast API can still receive
+many requests per second. To space requests to each host 250 ms apart and limit
+each host to four concurrent requests, run the app with these settings.
+
+```bash
+export SESSION_RATE_LIMIT_PER_GROUP=true
+export SESSION_RATE_LIMIT_INTERVAL=0.25
+export SESSION_RATE_LIMIT_GROUP_CONCURRENCY=4
 recadero app
 ```
 
-What's happening?
-
-1. `@app.entrypoint` registers the entrypoint; `@app.pipeline` registers a pipeline for `RepoStats`
-2. `schedule_request()` queues a request and returns; the framework dispatches it when a slot frees up
-3. Requests run concurrently up to the limit, so responses arrive in no particular order
-4. `parse_repo` handles each response, `on_failure` handles each failure that was not retried
-5. `StatsPipeline.close()` runs once at the end, after every request has finished
-
-Retries are on by default. Rate limiting is not - turn it on, along with concurrency and timeouts, through
-[environment variables](https://recadero.readthedocs.io/en/latest/cli.html#configuration) before running this against a real API.
-The settings that matter most at that point:
-
-- `SCHEDULER_CONCURRENT_REQUESTS` - how many requests are in flight at once, 64 by default.
-- `SCHEDULER_READY_QUEUE_MAX_SIZE` - blocks the entrypoint once this many scheduled requests are
-  waiting, so a producer cannot queue work faster than the app gets through it. Defaults to `0`
-  (unlimited). Only blocks scheduling from the entrypoint.
-- `SESSION_RATE_LIMIT_INTERVAL` with `SESSION_RATE_LIMIT_PER_GROUP` - the delay between requests,
-  applied per group (by hostname, unless `Recadero(group_by=...)` says otherwise).
-- `SESSION_RATE_LIMIT_ADAPTIVE_ENABLED` - enables adaptive rate limiting. Requires
-  `SESSION_RATE_LIMIT_PER_GROUP=true`. Increases the delay after configured errors and reduces it
-  after consecutive successes.
-
-The CLI is one way to run an app; `run()` and the async context manager are the others,
-so recadero can also live inside a service you already have - see
-[examples/web_service.py](examples/web_service.py).
+If an API limits requests by account or endpoint, use
+[`group_by`](https://recadero.readthedocs.io/en/latest/concepts/config.html#custom-grouping)
+to match that policy. With [adaptive rate limiting](https://recadero.readthedocs.io/en/latest/concepts/config.html#adaptive-rate-limiting),
+a `429` can slow down one group while the others continue at their own rates.
+A `Retry-After` header can pause the entire group, including queued retries.
 
 ## Examples
 
-Runnable, commented apps live in [examples/](examples/):
+- [Sync a paginated catalog to PostgreSQL in batches](https://recadero.readthedocs.io/en/latest/catalog.html) · [Source](https://github.com/darkstussy/recadero/blob/main/examples/catalog_sync.py)
+- [Adjust each host's request rate as responses arrive](https://github.com/darkstussy/recadero/blob/main/examples/adaptive_rate_limiting.py)
+- [Process jobs from Redis Pub/Sub](https://github.com/darkstussy/recadero/blob/main/examples/queue_consumer.py)
+- [Run a worker inside FastAPI](https://github.com/darkstussy/recadero/blob/main/examples/web_service.py)
+- [Load configuration from TOML](https://github.com/darkstussy/recadero/blob/main/examples/third_party_config.py)
+- [Follow pagination links and parse HTML with BeautifulSoup](https://github.com/darkstussy/recadero/blob/main/examples/quotes.py)
 
-- [quotes.py](examples/quotes.py) - paginated HTML scraping with BeautifulSoup
-- [adaptive_rate_limiting.py](examples/adaptive_rate_limiting.py) - adjusting the interval per host from the responses
-- [queue_consumer.py](examples/queue_consumer.py) - a long-running worker fed by Redis Pub/Sub
-- [web_service.py](examples/web_service.py) - one Recadero app embedded in a FastAPI service
-- [third_party_config.py](examples/third_party_config.py) - building `Config` with an external loader
+## Local benchmarks
 
-## How it compares
+Measure throughput and peak client memory against a local JSON server. The
+[benchmark suite](https://recadero.readthedocs.io/en/latest/benchmarks.html)
+also shows how many requests reach the server during a `Retry-After` pause.
 
-**Scrapy** is a crawler: selectors, link following, and a large ecosystem of built-in middleware. Use
-it to walk a website. recadero targets collecting data from APIs - it parses nothing for you, and
-a callback can schedule further requests from what it read, as [quotes.py](examples/quotes.py) does
-to follow pagination. It is plain asyncio, so it drops into an existing async app instead of owning
-the process.
+## Project status
 
-**`aiohttp` or `httpx` with your own semaphore and retry loop** works fine until you need per-group
-pacing, backpressure between the producer and the fetchers, backoff that respects `Retry-After`, and
-somewhere to put the results. That is roughly the code recadero already contains.
+Recadero is in beta. Pin the version you deploy and check the
+[changelog](https://github.com/darkstussy/recadero/blob/main/CHANGELOG.md) for breaking changes before upgrading.
 
-## Performance
-
-Throughput is stable across CPython 3.11-3.14; the numbers and the harness are in the
-[benchmarks](https://recadero.readthedocs.io/en/latest/benchmarks.html).
-
-## Documentation
-
-Full documentation at [recadero.readthedocs.io](https://recadero.readthedocs.io)
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
-
-## Contributing
-
-Please see the [Contributing guide](https://recadero.readthedocs.io/en/latest/contributing.html) for workflow, tooling, and review expectations.
-
-## License
-
-MIT License
-
-Copyright (c) 2025 darkstussy
+[Documentation](https://recadero.readthedocs.io/) ·
+[Contributing](https://recadero.readthedocs.io/en/latest/contributing.html) ·
+[MIT license](https://github.com/darkstussy/recadero/blob/main/LICENSE)

@@ -11,6 +11,10 @@ on:
       - "README.md"
       - "CHANGELOG.md"
       - "tests/test_docs.py"
+      - "tests/test_catalog_sync.py"
+      - "tests/mocks/**"
+      - "examples/catalog*.py"
+      - "benchmarks/**"
       - "pyproject.toml"
       - ".readthedocs.yaml"
   pull_request:
@@ -23,6 +27,10 @@ on:
       - "README.md"
       - "CHANGELOG.md"
       - "tests/test_docs.py"
+      - "tests/test_catalog_sync.py"
+      - "tests/mocks/**"
+      - "examples/catalog*.py"
+      - "benchmarks/**"
       - "pyproject.toml"
       - ".readthedocs.yaml"
   workflow_call:
@@ -36,6 +44,17 @@ jobs:
     name: Build documentation
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: catalog
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d catalog"
+          --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
       - name: Checkout
@@ -55,9 +74,15 @@ jobs:
           --extra aiohttp --extra httpx --extra httpx2
           sphinx-build -W -b html docs docs/_build/html
 
-      # Compiles every snippet in README.md and docs/*.rst. Run on the oldest supported
-      # Python, where a snippet using newer syntax fails.
-      - name: Check documentation snippets
+      - name: Check snippets and run examples on the oldest supported Python
+        env:
+          RECADERO_TEST_POSTGRES_DSN: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/catalog
         run: >-
           uv run --python 3.11 --extra aiohttp --extra httpx --extra httpx2
-          pytest -q tests/test_docs.py
+          --with "asyncpg>=0.30,<1"
+          pytest -q tests/test_docs.py tests/test_catalog_sync.py
+
+      - name: Smoke test local benchmarks
+        run: >-
+          uv run --python 3.11 --extra aiohttp
+          python benchmarks/run.py --requests 20 --items 2 --concurrency 4

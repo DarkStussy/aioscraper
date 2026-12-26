@@ -1,9 +1,16 @@
+import ast
 import re
+import runpy
 import textwrap
+from importlib import import_module
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
 import pytest
+
+from recadero import run
+from tests.mocks import MockResponse, MockServer
+from tests.mocks.client import patch_aiohttp
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,7 +77,7 @@ def _rst_snippets(path: Path) -> Iterator[Snippet]:
 def _collect_snippets() -> list[Snippet]:
     snippets = list(_markdown_snippets(ROOT / "README.md"))
     for path in sorted((ROOT / "docs").rglob("*.rst")):
-        if "build" in path.parts:
+        if {"build", "_build"}.intersection(path.parts):
             continue
 
         snippets.extend(_rst_snippets(path))
@@ -115,3 +122,63 @@ def test_documentation_snippet_compiles(snippet: Snippet):
     error = _syntax_error(snippet)
     if error is not None:
         pytest.fail(f"{type(error).__name__} on snippet line {error.lineno}: {error.msg}")
+
+    # Even partial snippets should use importable names.
+    for node in ast.walk(ast.parse(snippet.source)):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "recadero":
+            module = import_module(node.module)
+            for name in node.names:
+                assert hasattr(module, name.name), f"{node.module} does not export {name.name}"
+
+
+def _example(path: str, tmp_path: Path, *blocks: int):
+    snippets = [s for s in SNIPPETS if s.path == ROOT / path]
+    script = tmp_path / "example.py"
+    script.write_text("\n".join(snippets[i].source for i in blocks), encoding="utf-8")
+    return runpy.run_path(str(script))["app"]
+
+
+@pytest.mark.parametrize(
+    ("path", "blocks", "records"),
+    [
+        ("README.md", (0,), 0),
+        ("docs/quickstart.rst", (0,), 3),
+        ("docs/concepts/pipelines.rst", (0, 1), 2),
+    ],
+)
+async def test_repository_examples(path, blocks, records, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    monkeypatch.setenv("SESSION_RETRY_BASE_DELAY", "0.001")
+    app = _example(path, tmp_path, *blocks)
+    repos = ["python/cpython", "django/django", "pallets/flask"]
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=503))
+        for name in repos[: records or 3]:
+            server.add(
+                f"https://api.github.com/repos/{name}",
+                handler=lambda _, repo=name: {"full_name": repo, "stargazers_count": 9},
+            )
+        result = await run(app, install_signal_handlers=False)
+        server.assert_all_routes_handled()
+
+    assert result.ok
+    assert result.requests_retried == 1
+    assert result.items_processed == records
+    output = capsys.readouterr().out
+    if path == "docs/quickstart.rst":
+        assert "3/3 repositories, 27 stars" in output
+    elif path == "README.md":
+        assert set(output.splitlines()) == {f"{name} 9" for name in repos}
+
+
+async def test_errback_example(tmp_path, monkeypatch):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    app = _example("docs/concepts/callbacks.rst", tmp_path, 0)
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=404))
+        server.add("https://api.github.com/repos/django/django", handler=lambda _: {"stargazers_count": 9})
+        result = await run(app, install_signal_handlers=False)
+        server.assert_all_routes_handled()
+    assert result.ok
+    assert result.requests_failed == 1
+    assert not result.all_requests_succeeded

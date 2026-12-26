@@ -1,116 +1,71 @@
-Wiring entrypoints and dependencies
-===================================
+Entrypoints and dependencies
+============================
 
-Shared resources - database clients, API clients, settings objects - are registered once on the app and reach your entrypoints, callbacks, errbacks, middleware factories and pipeline middleware factories as arguments.
+Register an async function with ``@app.entrypoint`` or pass it to
+``Recadero(fetch_repos)``. If you register several entrypoints, Recadero
+starts them concurrently. When one raises, Recadero cancels the other
+entrypoints, finishes the requests it already accepted and propagates the
+exception.
 
-How it works
-------------
+Sharing values across requests
+------------------------------
 
-1. Register with ``add_dependencies(**kwargs)``, usually from a lifespan.
-2. Name the ones you want as parameters of your function.
-3. `recadero` inspects the signature and passes the ones whose names match.
-
-Matching is **by parameter name only** - the type hint is documentation, not part of the lookup. A parameter whose name matches nothing registered is simply not passed, so a parameter without a default makes the call fail with ``TypeError``.
-
-Entrypoints
------------
-:meth:`entrypoint <recadero.core.app.Recadero.entrypoint>`: Register one async callable as an entrypoint and return it, so it works as a decorator. Call it again for each further entrypoint; they all run concurrently.
-
-Dependencies
-------------
-:meth:`add_dependencies <recadero.core.app.Recadero.add_dependencies>`: Register objects under the names they will be injected by. Calling it again adds to what is registered, and reuses a name to replace it.
-
-Example
--------
+Use ``app.add_dependencies`` to share a value across a run. Recadero
+matches each argument by parameter name. In this example, the entrypoint
+receives ``repos`` and the callback receives ``stars``.
 
 .. code-block:: python
 
-    from dataclasses import dataclass
-    from recadero import Recadero, Request, ScheduleRequest
+   from recadero import Recadero, Request, Response, ScheduleRequest
+
+   app = Recadero()
+   app.add_dependencies(repos=["python/cpython", "django/django"], stars={})
 
 
-    app = Recadero()
+   @app.entrypoint
+   async def fetch_repos(schedule_request: ScheduleRequest, repos: list[str]):
+       for name in repos:
+           await schedule_request(
+               Request(f"https://api.github.com/repos/{name}", callback=save_stars)
+           )
 
 
-    @dataclass
-    class Config:
-        github_token: str
-        api_base_url: str
+   async def save_stars(response: Response, stars: dict[str, int]):
+       repo = await response.json()
+       stars[repo["full_name"]] = repo["stargazers_count"]
 
+Type annotations help readers and type checkers. Changing ``stars`` to
+``counts`` in the callback also requires changing the registration to
+``app.add_dependencies(counts=...)``. An unmatched argument uses its
+default value. If it has no default, Python raises ``TypeError``.
 
-    class MetricsClient:
-        async def counter(self, metric: str, value: float = 1.0):
-            print(f"Metric: {metric} = {value}")
+Registering a name again before startup replaces its value. This lets a test
+supply a fake client. For resources that need cleanup, register them in a
+:doc:`lifespan`.
 
-        async def close(self): ...
+Available arguments
+-------------------
 
+- Entrypoints, callbacks, errbacks and request middleware factories receive
+  the dependencies they ask for, including ``schedule_request``, ``pipeline``
+  and ``config``. Registering your own ``config`` overrides the injected
+  value while ``app.config`` still controls the run.
+- Callbacks can also request ``request`` and ``response``. Errbacks can
+  request ``request`` and ``exc``. In both cases, entries in
+  ``Request.cb_kwargs`` take precedence over dependencies with the same name.
+- Global pipeline middleware factories receive values registered with
+  ``add_dependencies``. Pass dependencies directly to
+  :doc:`pipeline constructors <pipelines>`. Per-type pipeline middleware
+  takes the item as its only argument.
 
-    @dataclass(slots=True)
-    class RepoStats:
-        name: str
-        stars: int
+Reserved names
+--------------
 
+``add_dependencies`` rejects ``request``, ``response``, ``exc``, ``result``,
+``schedule_request``, ``schedule`` and ``pipeline`` with ``ValueError``.
+Recadero reserves ``result`` and ``schedule`` for future use.
 
-    @app.entrypoint
-    async def entrypoint(schedule_request: ScheduleRequest, config: Config):
-        await schedule_request(
-            Request(
-                url=f"{config.api_base_url}/repos/python/cpython",
-                headers={"Authorization": f"token {config.github_token}"},
-            )
-        )
-
-
-    # Middleware: factory receives injected metrics dependency
-    @app.middleware
-    def request_metrics(metrics: MetricsClient):
-        async def middleware(call_next, request):
-            await metrics.counter("request_started")
-            try:
-                response = await call_next(request)
-            except Exception:
-                await metrics.counter("request_ended")
-                raise
-            await metrics.counter("request_ended")
-            return response
-
-        return middleware
-
-
-    @app.lifespan
-    async def lifespan(app: Recadero):
-        config = Config(github_token="ghp_xxxx", api_base_url="https://api.github.com")
-        metrics = MetricsClient()
-
-        # injected by these parameter names
-        app.add_dependencies(config=config, metrics=metrics)
-
-        try:
-            yield  # the app runs here
-        finally:
-            await metrics.close()
-
-
-Rules
------
-
-1. **Names, not types**: ``config: Config`` is injected because ``add_dependencies(config=...)`` used the name ``config``. Renaming the parameter breaks the match; changing the annotation does not.
-
-2. **Always available**: three dependencies are registered by the framework itself:
-
-   - ``schedule_request: ScheduleRequest`` - schedule further requests
-   - ``pipeline: Pipeline`` - send items into the pipelines
-   - ``config: Config`` - the run's configuration, unless you registered your own ``config``
-
-3. **Callbacks also get the request**: ``response`` and ``request`` reach a callback, ``exc`` and ``request`` an errback, alongside anything in ``Request.cb_kwargs``.
-
-4. **Nothing matched**: an unmatched parameter is left out of the call, so give it a default unless you mean the call to fail.
-
-5. **Reserved names**: ``request``, ``response``, ``exc``, ``result``, ``schedule_request``, ``schedule`` and ``pipeline`` are the framework's; ``result`` and ``schedule`` are not passed to anything yet. ``add_dependencies`` raises ``ValueError`` on them, and so does a ``Request`` whose ``cb_kwargs`` takes one of the first four. ``cb_kwargs`` is checked again when the request is scheduled, sent and handed to its callback, so a name added later fails the same way; an ``errback`` runs without it. ``config`` is the exception: registering it replaces the framework's for the whole run. Precedence, highest to lowest: framework callback arguments, ``cb_kwargs``, injected dependencies.
-
-Registering in a lifespan is what ties setup to teardown; see :doc:`lifespan`. In tests, ``add_dependencies`` is also how you swap a client for a fake:
-
-.. code-block:: python
-
-   mock_db = MockDatabase()
-   app.add_dependencies(db_pool=mock_db)
+``Request.cb_kwargs`` rejects ``request``, ``response``, ``exc`` and ``result``.
+Recadero checks these names when you create, schedule and send the request
+and before calling its callback. If middleware inserts a reserved name, the
+errback receives the remaining arguments.

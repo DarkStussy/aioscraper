@@ -1,146 +1,162 @@
-CLI
-==========
+Command line
+============
 
-Run an app from the command line without wiring up the event loop yourself.
-
+Run the :doc:`quickstart` app from the directory containing ``app.py``.
 
 .. code-block:: bash
 
-   pip install "recadero[aiohttp]"
    recadero app
 
-See the minimal code in :doc:`/quickstart`.
-
-Entrypoint contract
--------------------
-
-The CLI loads a module (file path or ``module.path``) and optionally a specific attribute using ``module:attr``.
-
-Entry rules:
-
-- Without ``:attr``: the CLI looks for an ``app`` attribute that is either a :class:`Recadero <recadero.core.app.Recadero>` instance or a callable returning one.
-- With ``:attr`` pointing to a :class:`Recadero <recadero.core.app.Recadero>`: the CLI uses that instance.
-- With ``:attr`` pointing to a callable (sync **or async**): the CLI executes/awaits it and expects a :class:`Recadero <recadero.core.app.Recadero>` instance in return.
-
-Examples
-~~~~~~~~
+The CLI accepts a file path or a Python module name. By default it looks
+for ``app``. Use ``:name`` to select another attribute.
 
 .. code-block:: bash
 
-   recadero app                       # uses app variable from app.py
-   recadero mypkg.app:custom_app      # uses custom_app Recadero instance
-   recadero mypkg.factory:make        # calls make() (sync factory)
-   recadero mypkg.factory:make_async  # awaits make_async() (async factory)
-
-For resource setup/teardown around the same app instance, attach a ``lifespan(app)`` when constructing the app in code (see :doc:`/concepts/lifespan`).
+   recadero app.py
+   recadero mypkg.jobs:daily_sync
+   recadero mypkg.jobs:make_app
 
 .. _cli-entrypoint-timing:
 
 Instance or factory
-~~~~~~~~~~~~~~~~~~~
+-------------------
 
-The two forms differ in *when* the app is built. A module-level instance is built while the CLI
-imports the module, so its configuration is resolved at import time; a factory runs afterwards, once
-the arguments are parsed.
+The selected attribute can be a :class:`Recadero <recadero.core.app.Recadero>`
+instance or a function that returns one. The CLI calls the function without
+arguments and awaits it if you used ``async def``.
 
-That is what makes the factory the place for a configuration loader of your own:
-
-.. code-block:: python
-
-   from recadero import Recadero
-
-
-   def make() -> Recadero:
-       return Recadero(entrypoint, config=load_my_config())
-
-``examples/third_party_config.py`` is a runnable version.
-
-Running without the CLI
------------------------
-
-You can run the same app programmatically using :func:`run <recadero.core.runner.run>`:
+A module-level ``app = Recadero()`` reads the environment during import.
+Use a factory to defer setup until the CLI calls it. For example, save the
+following as ``jobs.py`` and run ``recadero jobs:make_app``.
 
 .. code-block:: python
 
-    import asyncio
-    from recadero import Recadero, Request, ScheduleRequest, run
-    from recadero.config import load_config
+   from recadero import Recadero, Request, Response, ScheduleRequest
+   from recadero.config import Config, SchedulerConfig
 
 
-    async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(Request(url="https://example.com"))
+   async def show_status(response: Response):
+       print(response.url, response.status)
 
 
-    async def main() -> int:
-        app = Recadero(entrypoint, config=load_config())
-        result = await run(app)
-        if result.interrupted:
-            return 130
-
-        return 0 if result.ok else 1
+   async def check_repos(schedule_request: ScheduleRequest):
+       for name in ("python/cpython", "django/django"):
+           await schedule_request(
+               Request(f"https://api.github.com/repos/{name}", callback=show_status)
+           )
 
 
-    if __name__ == "__main__":
-        raise SystemExit(asyncio.run(main()))
+   def make_app() -> Recadero:
+       config = Config(scheduler=SchedulerConfig(concurrent_requests=4))
+       return Recadero(check_repos, config=config)
 
-
-This gives you the same signal handling and graceful shutdown behavior as the CLI.
-``run`` expects ``app.config`` to be set ahead of time, which is why the example passes ``config=load_config()`` to the constructor.
-
-:func:`run <recadero.core.runner.run>` returns a :class:`RunResult <recadero.core.errors.RunResult>` and never acts on it: turning the outcome into an exit code is the caller's decision, and the CLI is one implementation of it. The handlers turn SIGINT/SIGTERM into an event, so ``KeyboardInterrupt`` never reaches the caller — ``result.interrupted`` is how a signaled run is told apart from a clean one.
-
-Overlapping runs share the handlers and each gets the signal; the last one to end restores the previous handlers, except one registered with ``loop.add_signal_handler``, which asyncio does not expose. An application that handles signals itself passes ``install_signal_handlers=False``.
+For connections that need cleanup, use a :doc:`/concepts/lifespan`.
 
 .. _cli-configuration:
 
 Configuration
 -------------
 
-A :class:`Recadero <recadero.core.app.Recadero>` built without ``config`` reads it from environment variables, falling back to :class:`Config <recadero.config.models.Config>` defaults; one built with ``config`` reads no environment variables.
-CLI flags are applied on top of ``app.config`` either way, so they override both.
-
-See :doc:`/concepts/config` for detailed configuration options and examples.
+``Recadero()`` reads environment variables at construction time and uses
+the defaults for missing values. ``Recadero(config=...)`` uses the supplied
+configuration. In either case, explicit CLI options take precedence.
+See :doc:`/concepts/config` for examples and defaults.
 
 CLI flags
 ~~~~~~~~~
 
-- ``--concurrent-requests``: Max concurrent requests (overrides ``SCHEDULER_CONCURRENT_REQUESTS``).
-- ``--pending-requests``: Pending requests to keep queued (overrides ``SCHEDULER_PENDING_REQUESTS``).
-- ``--allow-partial-success``: Exit ``0`` even when the run recorded unhandled errors (overrides ``EXECUTION_ON_ERROR``, see :ref:`unhandled errors <unhandled-errors>`).
+- ``--concurrent-requests N`` limits the number of active attempts across all
+  groups. It overrides ``SCHEDULER_CONCURRENT_REQUESTS``.
+- ``--pending-requests N`` sets the number of attempts that can wait inside
+  the scheduler. It overrides ``SCHEDULER_PENDING_REQUESTS``.
+- ``--allow-partial-success`` overrides ``EXECUTION_ON_ERROR`` for completed
+  runs with :ref:`unhandled errors <unhandled-errors>`.
+- ``--uvloop`` runs the app on uvloop. Install the :doc:`uvloop extra <installation>` first.
+- ``--log`` enables CLI logging setup (the default). ``--no-log`` skips it.
+- ``--log-level`` sets the CLI logging level to ``DEBUG``, ``INFO`` (default),
+  ``WARNING``, ``ERROR`` or ``CRITICAL``. ``EXECUTION_LOG_LEVEL`` controls
+  the severity of the run timeout message separately.
 
 Exit codes
 ~~~~~~~~~~
 
-- ``0`` - the run finished, with nothing recorded or with errors the policy waives.
-- ``1`` - the run finished but recorded unhandled errors under ``ErrorPolicy.FAIL`` (the default), or it was canceled
-  from code before it finished, which neither the policy nor the flag waives.
-- ``124`` - ``execution.timeout`` expired, so the run never finished. Not waivable by the policy or the flag.
-- ``130`` - SIGINT/SIGTERM stopped the run. Takes precedence over the rest.
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Code
+     - Outcome
+   * - ``0``
+     - The run finished without unhandled errors, or the policy allowed partial success.
+   * - ``1``
+     - The run recorded unhandled errors under the default policy, an entrypoint raised
+       an exception, or code canceled the run.
+   * - ``124``
+     - The execution timeout expired.
+   * - ``130``
+     - SIGINT or SIGTERM interrupted the run. This takes precedence over other outcomes.
+
+``--allow-partial-success`` only affects completed runs. An exception from
+an entrypoint still exits with code ``1``. An errback that returns
+normally handles the error, so a failed request can still leave the
+exit code at ``0``.
+
+Running without the CLI
+-----------------------
+
+Use :func:`run <recadero.core.runner.run>` to get a
+:class:`RunResult <recadero.core.errors.RunResult>` and decide which
+outcomes your application accepts. Save this example next to the quickstart's
+``app.py``. It requires every request to succeed, including those with an errback.
+
+.. code-block:: python
+
+   import asyncio
+
+   from recadero import run
+
+   from app import app
+
+
+   async def main():
+       result = await run(app)
+       return 0 if result.ok and result.all_requests_succeeded else 1
+
+
+   if __name__ == "__main__":
+       raise SystemExit(asyncio.run(main()))
+
+By default, ``run`` handles SIGINT and SIGTERM and reports them through
+``result.interrupted``. Overlapping runs on the same loop share signal
+handlers. The last run restores previous handlers, except those installed
+with ``loop.add_signal_handler``. If your application manages signals,
+pass ``install_signal_handlers=False``.
 
 Environment variables
-~~~~~~~~~~~~~~~~~~~~~
+---------------------
 
-All environment variables map directly to fields in :class:`Config <recadero.config.models.Config>` and its nested configuration classes.
-The CLI reads these variables automatically. For programmatic use, call :func:`load_config <recadero.config.loader.load_config>` to read environment variables and construct a ``Config`` instance.
+These variables also apply to Python apps that construct ``Recadero()``
+or call :func:`load_config <recadero.config.loader.load_config>`. Use seconds
+for durations, bytes for body sizes and comma-separated lists for retry
+methods, statuses and exception paths.
 
 :class:`SessionConfig <recadero.config.models.SessionConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-HTTP session and client behavior.
 
 - ``SESSION_REQUEST_TIMEOUT`` → ``timeout``
 - ``SESSION_SSL`` → ``ssl``
 - ``SESSION_PROXY`` → ``proxy`` (:ref:`docs <proxy-config>`)
 - ``SESSION_TRUST_ENV`` → ``trust_env`` (:ref:`docs <proxy-config>`)
 - ``SESSION_HTTP_BACKEND`` → ``http_backend``
-- ``SESSION_MAX_RESPONSE_BODY_SIZE`` → ``max_response_body_size``; ``0``, ``none`` or ``unlimited`` turns the cap off (:ref:`docs <body-limits>`)
+- ``SESSION_MAX_RESPONSE_BODY_SIZE`` → ``max_response_body_size``
+  (use ``0``, ``none`` or ``unlimited`` to disable the :ref:`limit <body-limits>`)
 - ``SESSION_MAX_ERROR_BODY_SIZE`` → ``max_error_body_size`` (:ref:`docs <body-limits>`)
 - ``SESSION_BUFFER_BODY`` → ``buffer_body`` (:ref:`docs <body-buffering>`)
 
 :class:`RequestRetryConfig <recadero.config.models.RequestRetryConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Retry behavior (:ref:`docs <retry-config>`).
+See :ref:`retry-config`.
 
 - ``SESSION_RETRY_ENABLED`` → ``enabled``
 - ``SESSION_RETRY_ATTEMPTS`` → ``attempts``
@@ -155,11 +171,10 @@ Retry behavior (:ref:`docs <retry-config>`).
 :class:`RateLimitConfig <recadero.config.models.RateLimitConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Rate limiting behavior (:ref:`docs <rate-limit-config>`).
+See :ref:`rate-limit-config`.
 
-``SESSION_RATE_LIMIT_GROUP_CONCURRENCY`` needs ``SESSION_RATE_LIMIT_PER_GROUP=true`` as well, since
-it limits one group at a time; without it :func:`load_config <recadero.config.loader.load_config>`
-raises :class:`ConfigValidationError <recadero.exceptions.ConfigValidationError>`.
+Set ``SESSION_RATE_LIMIT_PER_GROUP=true`` before setting a positive
+``SESSION_RATE_LIMIT_GROUP_CONCURRENCY``.
 
 - ``SESSION_RATE_LIMIT_PER_GROUP`` → ``per_group``
 - ``SESSION_RATE_LIMIT_INTERVAL`` → ``default_interval``
@@ -169,13 +184,13 @@ raises :class:`ConfigValidationError <recadero.exceptions.ConfigValidationError>
 :class:`AdaptiveRateLimitConfig <recadero.config.models.AdaptiveRateLimitConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Adaptive rate limiting (:ref:`docs <adaptive-rate-limiting>`).
+See :ref:`adaptive-rate-limiting`.
 
-Set ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to enable and configure other parameters. It needs
-``SESSION_RATE_LIMIT_PER_GROUP=true`` as well, since adaptive paces a group at a time; without it
-:func:`load_config <recadero.config.loader.load_config>` raises
-:class:`ConfigValidationError <recadero.exceptions.ConfigValidationError>`.
+Set both ``SESSION_RATE_LIMIT_PER_GROUP=true`` and
+``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to use the following options.
+Recadero ignores these options while adaptive rate limiting is off.
 
+- ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED`` → enables ``rate_limit.adaptive``
 - ``SESSION_RATE_LIMIT_ADAPTIVE_MIN_INTERVAL`` → ``min_interval``
 - ``SESSION_RATE_LIMIT_ADAPTIVE_MAX_INTERVAL`` → ``max_interval``
 - ``SESSION_RATE_LIMIT_ADAPTIVE_INCREASE_FACTOR`` → ``increase_factor``
@@ -188,17 +203,13 @@ Set ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to enable and configure other p
 :class:`SchedulerConfig <recadero.config.models.SchedulerConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Request scheduler behavior.
-
 - ``SCHEDULER_CONCURRENT_REQUESTS`` → ``concurrent_requests``
 - ``SCHEDULER_PENDING_REQUESTS`` → ``pending_requests``
 - ``SCHEDULER_CLOSE_TIMEOUT`` → ``close_timeout``
-- ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (throttles the entrypoints; not a hard cap)
+- ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (:ref:`queue limits <scheduler-config>`)
 
 :class:`ExecutionConfig <recadero.config.models.ExecutionConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Execution and shutdown behavior.
 
 - ``EXECUTION_TIMEOUT`` → ``timeout``
 - ``EXECUTION_SHUTDOWN_TIMEOUT`` → ``shutdown_timeout``
@@ -209,7 +220,5 @@ Execution and shutdown behavior.
 
 :class:`PipelineConfig <recadero.config.models.PipelineConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Pipeline dispatching behavior.
 
 - ``PIPELINE_STRICT`` → ``strict``

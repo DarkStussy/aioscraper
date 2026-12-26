@@ -2,7 +2,8 @@
 name = "recadero"
 version = "0.18.0"
 authors = [{ name = "darkstussy" }, ]
-description = "Async Python framework for large-scale API data collection: JSON/REST fan-out with adaptive rate limiting, retries, priority queues and pipelines."
+description = "Collect data from HTTP APIs in bulk with asyncio, per-API rate limits, retries and pipelines."
+keywords = ["asyncio", "http", "api", "data collection", "rate limiting"]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,6 +14,7 @@ dependencies = [
     "yarl>=1.23.0,<2.0.0",
 ]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -22,12 +24,14 @@ classifiers = [
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
-    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 
 [project.urls]
 Homepage = "https://github.com/darkstussy/recadero"
+Documentation = "https://recadero.readthedocs.io/"
+Changelog = "https://github.com/darkstussy/recadero/blob/main/CHANGELOG.md"
 Issues = "https://github.com/darkstussy/recadero/issues"
 
 [project.optional-dependencies]
