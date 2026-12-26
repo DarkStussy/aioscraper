@@ -215,7 +215,9 @@ async def test_per_group_ceilings_from_group_by():
         dependencies={},
         middleware_holder=MiddlewareHolder(),
         group_by=lambda request: (
-            GroupPolicy("wide", 0.001, 3) if "wide" in request.url else GroupPolicy("narrow", 0.001)
+            GroupPolicy(key="wide", interval=0.001, concurrency=3)
+            if "wide" in request.url
+            else GroupPolicy(key="narrow", interval=0.001)
         ),
     )
     manager.start_listening()

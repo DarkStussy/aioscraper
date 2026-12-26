@@ -333,11 +333,11 @@ goes to :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` and not to ``Ra
       """Group by domain with custom intervals."""
       host = URL(request.url).host
       if host == "api.example.com":
-         return GroupPolicy(host, 0.1, 16)  # 100ms for API, 16 in flight
+         return GroupPolicy(key=host, interval=0.1, concurrency=16)  # 100ms for API, 16 in flight
       elif host == "www.example.com":
-         return GroupPolicy(host, 1.0)  # 1 second for website
+         return GroupPolicy(key=host, interval=1.0)  # 1 second for website
 
-      return GroupPolicy(host, 0.5)  # 500ms default
+      return GroupPolicy(key=host, interval=0.5)  # 500ms default
 
 
    scraper = AIOScraper(
@@ -347,9 +347,10 @@ goes to :class:`AIOScraper <aioscraper.core.scraper.AIOScraper>` and not to ``Ra
 
 A policy that leaves ``concurrency`` unset takes ``group_concurrency`` from the config; ``0`` asks for no ceiling on that group.
 
-A ``group_by`` that raises or returns a malformed policy fails the run with
-:class:`~aioscraper.exceptions.AIOScraperException`. An interval of zero means no pause and
-a negative one becomes 10ms; a negative concurrency falls back to ``group_concurrency``.
+``GroupPolicy`` takes keyword arguments only, and nothing else is accepted in its place. An interval
+of zero means no pause. A ``group_by`` that raises, returns anything but a ``GroupPolicy``, or gives
+one an unhashable key, a negative or non-finite interval or a negative concurrency fails the run with
+:class:`~aioscraper.exceptions.AIOScraperException`.
 
 When ``per_group=False`` (default), ``group_by`` is not consulted and ``default_interval`` becomes a single delay between all requests.
 

@@ -661,7 +661,7 @@ async def test_none_is_a_group_key_like_any_other():
         sessionmaker=FakeSession,
         dependencies={},
         middleware_holder=MiddlewareHolder(),
-        group_by=lambda request: GroupPolicy(None, 0.001),
+        group_by=lambda request: GroupPolicy(key=None, interval=0.001),
     )
     outcomes = _spy_on_outcomes(manager)
     manager.start_listening()
@@ -932,30 +932,40 @@ def _broken_group_by(request: Request) -> GroupPolicy:
     raise ValueError("broken grouping")
 
 
+def _policy(**overrides: Any) -> GroupPolicy:
+    return GroupPolicy(**{"key": "key", "interval": 0.1, **overrides})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("group_by", "message"),
     [
         (_broken_group_by, "group_by failed"),
-        (lambda request: ("key", 0.1), "must return"),
-        (lambda request: None, "must return"),
-        (lambda request: ([], 0.1, None), "must return"),
-        (lambda request: ("key", math.nan, None), "invalid interval"),
-        (lambda request: ("key", math.inf, None), "invalid interval"),
-        (lambda request: ("key", "0.1", None), "invalid interval"),
-        (lambda request: ("key", 0.1, "3"), "invalid concurrency"),
-        (lambda request: ("key", 0.1, 2.5), "invalid concurrency"),
+        (lambda request: ("key", 0.1, None), "must return a GroupPolicy"),
+        (lambda request: None, "must return a GroupPolicy"),
+        (lambda request: _policy(key=[]), "unhashable key"),
+        (lambda request: _policy(interval=math.nan), "invalid interval"),
+        (lambda request: _policy(interval=math.inf), "invalid interval"),
+        (lambda request: _policy(interval="0.1"), "invalid interval"),
+        (lambda request: _policy(interval=True), "invalid interval"),
+        (lambda request: _policy(interval=-1.0), "invalid interval"),
+        (lambda request: _policy(concurrency="3"), "invalid concurrency"),
+        (lambda request: _policy(concurrency=2.5), "invalid concurrency"),
+        (lambda request: _policy(concurrency=-5), "invalid concurrency"),
     ],
     ids=[
         "raises",
-        "short-tuple",
-        "not-a-tuple",
+        "tuple",
+        "none",
         "unhashable-key",
         "nan",
         "inf",
         "str-interval",
+        "bool-interval",
+        "negative-interval",
         "str-ceiling",
         "float-ceiling",
+        "negative-ceiling",
     ],
 )
 async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any, message: str):

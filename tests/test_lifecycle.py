@@ -8,7 +8,7 @@ from aioscraper._helpers.asyncio import execute_coroutines
 from aioscraper.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
 from aioscraper.core import AIOScraper
 from aioscraper.exceptions import AIOScraperException
-from aioscraper.types import Request, ScheduleRequest
+from aioscraper.types import GroupPolicy, Request, ScheduleRequest
 
 
 def _scraper(run: Callable[[], Coroutine[Any, Any, None]] | None = None, **kwargs) -> AIOScraper:
@@ -355,7 +355,7 @@ async def _wait_or_flag_hang(scraper: AIOScraper, hung: list[bool]):
 
 
 async def test_a_failing_group_by_stops_a_scraper_blocked_on_admission():
-    def group_by(request: Request) -> tuple[str, float, None]:
+    def group_by(request: Request) -> GroupPolicy:
         raise ValueError("broken grouping")
 
     scraper = AIOScraper(
@@ -385,7 +385,7 @@ async def test_a_failing_group_by_stops_a_scraper_blocked_on_admission():
 
 
 async def test_a_failing_group_by_stops_a_scraper_that_never_returns():
-    def group_by(request: Request) -> tuple[str, float, None]:
+    def group_by(request: Request) -> GroupPolicy:
         raise ValueError("broken grouping")
 
     scraper = AIOScraper(

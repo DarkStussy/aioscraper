@@ -458,9 +458,9 @@ class TestRateLimitManager:
         def custom_group_by(request: Request) -> GroupPolicy:
             # Group by path and use different intervals
             if "fast" in request.url:
-                return GroupPolicy("fast", 0.01)
+                return GroupPolicy(key="fast", interval=0.01)
 
-            return GroupPolicy("slow", 0.05)
+            return GroupPolicy(key="slow", interval=0.05)
 
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
@@ -495,9 +495,9 @@ class TestRateLimitManager:
 
         def custom_group_by(request: Request) -> GroupPolicy:
             if "fast" in request.url:
-                return GroupPolicy("fast", 0.02)
+                return GroupPolicy(key="fast", interval=0.02)
             else:
-                return GroupPolicy("slow", 0.1)
+                return GroupPolicy(key="slow", interval=0.1)
 
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
@@ -624,9 +624,9 @@ class TestRateLimitManager:
 
         def group_by(request: Request) -> GroupPolicy:
             if "capped" in request.url:
-                return GroupPolicy("capped", 0.01, 2)
+                return GroupPolicy(key="capped", interval=0.01, concurrency=2)
 
-            return GroupPolicy("uncapped", 0.01, 0)
+            return GroupPolicy(key="uncapped", interval=0.01, concurrency=0)
 
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True, group_concurrency=4),
@@ -641,30 +641,12 @@ class TestRateLimitManager:
             assert manager._groups["uncapped"].concurrency == 0
 
     @pytest.mark.asyncio
-    async def test_invalid_concurrency_falls_back_to_the_config(self, mock_schedule, caplog):
-        """Test that a negative concurrency is reported and does not remove the ceiling."""
-
-        def group_by(request: Request) -> GroupPolicy:
-            return GroupPolicy("broken", 0.01, -5)
-
-        async with RateLimitManager(
-            config=RateLimitConfig(per_group=True, group_concurrency=4),
-            retry_config=RequestRetryConfig(),
-            schedule=mock_schedule,
-            group_by=group_by,
-        ) as manager:
-            await manager(Attempt(priority=1, request=Request(url="https://example.com/1")))
-
-            assert manager._groups["broken"].concurrency == 4
-            assert "Invalid concurrency -5" in caplog.text
-
-    @pytest.mark.asyncio
     async def test_concurrency_change_for_a_live_group_is_reported(self, mock_schedule, caplog):
         """Test that a live group keeps its ceiling and says so."""
         ceilings = iter((2, 8))
 
         def group_by(request: Request) -> GroupPolicy:
-            return GroupPolicy("live", 0.01, next(ceilings))
+            return GroupPolicy(key="live", interval=0.01, concurrency=next(ceilings))
 
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
@@ -679,22 +661,16 @@ class TestRateLimitManager:
             assert "runs with concurrency=2" in caplog.text
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("interval", "expected"), [(0.0, 0.0), (-1.0, 0.01)])
-    async def test_rate_limiter_non_positive_interval(self, mock_schedule, interval: float, expected: float):
-        """Test that a zero interval means no pause and a negative one is adjusted to minimum."""
-
-        def group_by(request: Request) -> GroupPolicy:
-            return GroupPolicy("group", interval)
-
+    async def test_an_interval_of_zero_from_group_by_is_kept(self, mock_schedule):
+        """Test that a zero interval means no pause rather than a minimum one."""
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
-            group_by=group_by,
+            group_by=lambda request: GroupPolicy(key="group", interval=0.0),
             retry_config=RequestRetryConfig(),
             schedule=mock_schedule,
         ) as manager:
-            attempt = Attempt(priority=1, request=Request(url="https://example.com/page"))
-            await manager(attempt)
-            assert manager._groups["group"].interval == expected
+            await manager(Attempt(priority=1, request=Request(url="https://example.com/page")))
+            assert manager._groups["group"].interval == 0.0
 
     @pytest.mark.asyncio
     async def test_default_interval_of_zero_does_not_pace_a_group(self, mock_schedule):
@@ -776,33 +752,30 @@ class TestDefaultGroupByFactory:
         group_by = default_group_by_factory(default_interval=0.3)
 
         request = Request(url="https://example.com/path?query=1")
-        key, interval, concurrency = group_by(request)
+        policy = group_by(request)
 
-        assert key == "example.com"
-        assert interval == 0.3
-        assert concurrency is None  # the default grouping defers to RateLimitConfig
+        # concurrency stays unset: the default grouping defers to RateLimitConfig
+        assert policy == GroupPolicy(key="example.com", interval=0.3)
 
     def test_default_group_by_handles_port_in_url(self):
         """Test that default group_by handles URLs with ports."""
         group_by = default_group_by_factory(default_interval=0.3)
 
         request = Request(url="https://example.com:8080/path")
-        key, interval, concurrency = group_by(request)
+        policy = group_by(request)
 
-        assert key == "example.com"
-        assert interval == 0.3
-        assert concurrency is None  # the default grouping defers to RateLimitConfig
+        # concurrency stays unset: the default grouping defers to RateLimitConfig
+        assert policy == GroupPolicy(key="example.com", interval=0.3)
 
     def test_default_group_by_handles_no_host(self):
         """Test that default group_by handles URLs without host."""
         group_by = default_group_by_factory(default_interval=0.3)
 
         request = Request(url="/relative/path")
-        key, interval, concurrency = group_by(request)
+        policy = group_by(request)
 
-        assert key == "unknown"
-        assert interval == 0.3
-        assert concurrency is None  # the default grouping defers to RateLimitConfig
+        # concurrency stays unset: the default grouping defers to RateLimitConfig
+        assert policy == GroupPolicy(key="unknown", interval=0.3)
 
     def test_default_group_by_groups_subdomains_separately(self):
         """Test that different subdomains create different groups."""
@@ -811,8 +784,8 @@ class TestDefaultGroupByFactory:
         request1 = Request(url="https://api.example.com/endpoint")
         request2 = Request(url="https://www.example.com/page")
 
-        key1, _, _ = group_by(request1)
-        key2, _, _ = group_by(request2)
+        key1 = group_by(request1).key
+        key2 = group_by(request2).key
 
         assert key1 == "api.example.com"
         assert key2 == "www.example.com"

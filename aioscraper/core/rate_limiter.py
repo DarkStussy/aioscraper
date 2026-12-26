@@ -598,41 +598,45 @@ class RateLimitManager:
         if new_interval != group.interval:
             group.set_intervals(interval=new_interval, cleanup_timeout=max(self._cleanup_timeout, new_interval * 2))
 
-    def _resolve_policy(self, request: Request) -> tuple[Hashable, float, int | None]:
+    def _resolve_policy(self, request: Request) -> GroupPolicy:
         "Call group_by and validate its result."
         try:
             policy = self._group_by(request)
         except Exception as exc:
             raise AIOScraperException(f"group_by failed for {request.method} {request.url}") from exc
 
+        if not isinstance(policy, GroupPolicy):
+            raise AIOScraperException(f"group_by must return a GroupPolicy, got {policy!r}")
+
         try:
-            group_key, interval, concurrency = policy
-            hash(group_key)
-        except (TypeError, ValueError) as exc:
-            raise AIOScraperException(
-                f"group_by must return a (hashable key, interval, concurrency) policy, got {policy!r}",
-            ) from exc
+            hash(policy.key)
+        except TypeError as exc:
+            raise AIOScraperException(f"group_by returned an unhashable key {policy.key!r}") from exc
 
         # bool is an int subclass
-        if isinstance(interval, bool) or not isinstance(interval, int | float) or not isfinite(interval):
-            raise AIOScraperException(f"group_by returned an invalid interval {interval!r} for group {group_key!r}")
+        interval = policy.interval
+        if (
+            isinstance(interval, bool)
+            or not isinstance(interval, int | float)
+            or not isfinite(interval)
+            or interval < 0
+        ):
+            raise AIOScraperException(f"group_by returned an invalid interval {interval!r} for group {policy.key!r}")
 
-        if concurrency is not None and (isinstance(concurrency, bool) or not isinstance(concurrency, int)):
+        concurrency = policy.concurrency
+        if concurrency is not None and (
+            isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 0
+        ):
             raise AIOScraperException(
-                f"group_by returned an invalid concurrency {concurrency!r} for group {group_key!r}",
+                f"group_by returned an invalid concurrency {concurrency!r} for group {policy.key!r}",
             )
 
-        return group_key, interval, concurrency
+        return policy
 
     async def _handle_with_group(self, attempt: Attempt):
-        group_key, interval, concurrency = self._resolve_policy(attempt.request)
-
-        # zero is no pause; a custom group_by can hand back less, which means nothing
-        if interval < 0:
-            logger.debug("Adjusting invalid interval %.3f to 0.01s for group %r", interval, group_key)
-            interval = 0.01
-
-        concurrency = self._resolve_concurrency(group_key, concurrency)
+        policy = self._resolve_policy(attempt.request)
+        group_key, interval = policy.key, policy.interval
+        concurrency = self._group_concurrency if policy.concurrency is None else policy.concurrency
 
         # a retired group outlives its worker: the done callback removes it a tick later, and an
         # attempt queued in between would have nothing to read it
@@ -662,22 +666,6 @@ class RateLimitManager:
 
         attempt.group_key = group_key
         await group.put(attempt)
-
-    def _resolve_concurrency(self, group_key: Hashable, concurrency: int | None) -> int:
-        "Fall back to the configured ceiling when none was asked for, or when the one asked for makes no sense."
-        if concurrency is None:
-            return self._group_concurrency
-
-        if concurrency < 0:
-            logger.warning(
-                "Invalid concurrency %d from group_by for group %r, using the configured %d",
-                concurrency,
-                group_key,
-                self._group_concurrency,
-            )
-            return self._group_concurrency
-
-        return concurrency
 
     async def _handle_without_group(self, attempt: Attempt):
         await self._schedule(attempt)
