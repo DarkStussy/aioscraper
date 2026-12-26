@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.1 (2026-12-27)
+
+aioscraper is now [recadero](https://pypi.org/project/recadero/). This is the last release under the old name.
+
+### Changed
+- Importing `aioscraper` emits a `FutureWarning` that links to the [migration notes](https://recadero.readthedocs.io/en/latest/changelog.html#migrating-from-aioscraper-0-17). A test suite that turns warnings into errors needs `ignore:aioscraper is now recadero:FutureWarning`.
+
 ## 0.17.0 (2026-12-26)
 
 Replaces the 1.0.0rc1 pre-release and includes its changes.

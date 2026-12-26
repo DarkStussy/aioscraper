@@ -1,8 +1,8 @@
 [project]
 name = "aioscraper"
-version = "0.17.0"
+version = "0.17.1"
 authors = [{ name = "darkstussy" }, ]
-description = "Async Python framework for large-scale API data collection: JSON/REST fan-out with adaptive rate limiting, retries, priority queues and pipelines."
+description = "Renamed to recadero. Async Python framework for large-scale API data collection: JSON/REST fan-out with adaptive rate limiting, retries, priority queues and pipelines."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,6 +13,7 @@ dependencies = [
     "yarl>=1.23.0,<2.0.0",
 ]
 classifiers = [
+    "Development Status :: 7 - Inactive",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -27,8 +28,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/darkstussy/aioscraper"
-Issues = "https://github.com/darkstussy/aioscraper/issues"
+Homepage = "https://github.com/darkstussy/recadero"
+Migration = "https://recadero.readthedocs.io/en/latest/changelog.html#migrating-from-aioscraper-0-17"
+Issues = "https://github.com/darkstussy/recadero/issues"
 
 [project.optional-dependencies]
 uvloop = [

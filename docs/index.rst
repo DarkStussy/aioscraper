@@ -3,6 +3,11 @@ aioscraper
 
 **An async Python framework for collecting data from APIs.**
 
+.. important::
+   aioscraper is now `recadero <https://recadero.readthedocs.io/>`_. 0.17.1 is the last release under
+   this name. Install ``recadero`` instead and follow the
+   `migration notes <https://recadero.readthedocs.io/en/latest/changelog.html#migrating-from-aioscraper-0-17>`_.
+
 .. warning::
    Beta status: APIs and behavior still change between releases, so pin the version.
 

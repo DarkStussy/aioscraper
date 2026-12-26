@@ -1,7 +1,10 @@
 # aioscraper
 
+> **aioscraper is now [recadero](https://pypi.org/project/recadero/).** 0.17.1 is the last release under
+> this name. Install `recadero` instead and follow the [migration notes](https://recadero.readthedocs.io/en/latest/changelog.html#migrating-from-aioscraper-0-17).
+
 <p align="center">
-  <img src="https://raw.githubusercontent.com/DarkStussy/aioscraper/main/docs/static/aioscraper.png" alt="aioscraper logo" width="340">
+  <img src="https://raw.githubusercontent.com/darkstussy/recadero/0.17.0/docs/static/aioscraper.png" alt="aioscraper logo" width="340">
 </p>
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
