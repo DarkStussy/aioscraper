@@ -414,30 +414,57 @@ class TestAdaptiveRateLimiterIntegration:
         await manager.close()
 
     @pytest.mark.asyncio
-    async def test_non_adaptive_mode_unchanged(self):
-        """Test that non-adaptive mode works as before."""
-        call_times = []
+    async def test_non_adaptive_mode_unchanged(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that without adaptive the pause between requests stays the same, failures or not."""
+        events: list[str | float] = []
+        test_task = asyncio.current_task()
+        real_sleep = asyncio.sleep
+
+        # The patch reaches every asyncio.sleep, the polling below included; the limiter sleeps in its own task.
+        # What it asks for is checked, not the time that passes: a sleep has no upper bound.
+        async def fake_sleep(delay: float):
+            if asyncio.current_task() is test_task:
+                await real_sleep(delay)
+                return
+
+            events.append(delay)
+            await real_sleep(0)
 
         async def mock_schedule(attempt: Attempt):
-            call_times.append(asyncio.get_event_loop().time())
+            events.append(attempt.request.url)
+            # a failure the adaptive strategy would slow down on
+            manager.on_request_outcome(
+                RequestOutcome(
+                    group_key="example.com",
+                    started_at=monotonic(),
+                    latency=0.0,
+                    retry_after=None,
+                    status_code=503,
+                    exception_type=HTTPException,
+                ),
+            )
+
+        monkeypatch.setattr("recadero.core.rate_limiter.asyncio.sleep", fake_sleep)
 
         config = RateLimitConfig(per_group=True, default_interval=0.05)
+        manager: RateLimitManager = RateLimitManager(config, retry_config=RequestRetryConfig(), schedule=mock_schedule)
 
-        manager = RateLimitManager(config, retry_config=RequestRetryConfig(), schedule=mock_schedule)
+        try:
+            for i in range(3):
+                await manager(Attempt(priority=i, request=Request(url=f"https://example.com/{i}")))
 
-        for i in range(3):
-            attempt = Attempt(priority=i, request=Request(url=f"https://example.com/{i}"))
-            await manager(attempt)
+            await wait_for(lambda: len(events) >= 6)
 
-        await asyncio.sleep(0.3)
-
-        # Intervals should be constant (non-adaptive)
-        intervals = [call_times[i] - call_times[i - 1] for i in range(1, len(call_times))]
-        if len(intervals) >= 2:
-            # All intervals should be approximately the same
-            assert all(abs(interval - 0.05) < 0.02 for interval in intervals)
-
-        await manager.close()
+            assert events == [
+                "https://example.com/0",
+                0.05,
+                "https://example.com/1",
+                0.05,
+                "https://example.com/2",
+                0.05,
+            ]
+        finally:
+            await manager.close()
 
 
 class AdaptiveRateLimitEntrypoint:
