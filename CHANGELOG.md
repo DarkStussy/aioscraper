@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0 (2026-12-26)
+## 0.18.0 (2026-12-27)
 
 The project is renamed from aioscraper to recadero: it is a framework for sending requests to APIs in bulk, not a scraper. Apart from the names and what is listed below, nothing behaves differently. The old names have no aliases.
 
