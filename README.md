@@ -1,5 +1,7 @@
 # recado
 
+Formerly aioscraper.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/darkstussy/recado/main/docs/static/recado.png" alt="recado logo" width="340">
 </p>
