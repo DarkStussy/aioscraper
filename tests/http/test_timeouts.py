@@ -8,6 +8,10 @@ from aioscraper.exceptions import InvalidRequestData, TransportTimeout
 from aioscraper.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper, MockResponse
 
+# Long enough to expire on the response and not on the connect: anyio leaks the socket of a connect
+# canceled as it completes, and the ResourceWarning then fails whichever test is running at the time.
+CONNECTED_TIMEOUT = 0.2
+
 
 class Scraper:
     def __init__(self, timeout: float | None):
@@ -36,12 +40,12 @@ class Scraper:
 @pytest.mark.asyncio
 async def test_request_timeout_triggers_errback(mock_aioscraper: MockAIOScraper):
     async def slow_handler(_):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(1.0)
         return MockResponse(text="ok")
 
     mock_aioscraper.server.add("https://api.test.com/slow", handler=slow_handler)
 
-    scraper = Scraper(timeout=0.01)
+    scraper = Scraper(timeout=CONNECTED_TIMEOUT)
     mock_aioscraper(scraper)
 
     async with mock_aioscraper:
@@ -68,7 +72,7 @@ async def test_no_timeout_succeeds(mock_aioscraper: MockAIOScraper):
 @pytest.mark.asyncio
 async def test_global_timeout_from_config(mock_aioscraper: MockAIOScraper):
     async def slow_handler(_):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(1.0)
         return MockResponse(text="ok")
 
     mock_aioscraper.server.add("https://api.test.com/slow", handler=slow_handler)
@@ -76,7 +80,7 @@ async def test_global_timeout_from_config(mock_aioscraper: MockAIOScraper):
     scraper = Scraper(timeout=None)
     mock_aioscraper(scraper)
 
-    mock_aioscraper.config = Config(session=SessionConfig(timeout=0.01))
+    mock_aioscraper.config = Config(session=SessionConfig(timeout=CONNECTED_TIMEOUT))
 
     async with mock_aioscraper:
         await mock_aioscraper.wait()
