@@ -1,6 +1,6 @@
 [project]
 name = "recadero"
-version = "0.18.0"
+version = "0.19.0"
 authors = [{ name = "darkstussy" }, ]
 description = "Collect data from HTTP APIs in bulk with asyncio, per-API rate limits, retries and pipelines."
 keywords = ["asyncio", "http", "api", "data collection", "rate limiting"]
