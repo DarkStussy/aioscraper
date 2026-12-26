@@ -110,6 +110,10 @@ interval finite and nonnegative, and its concurrency a nonnegative integer
 or ``None``. A hook that raises or returns an invalid policy fails the run
 with :class:`~recadero.exceptions.RecaderoError`.
 
+For a call to an :doc:`endpoint <endpoints>`, Recadero also calls the hook
+with each request the endpoint builds. If its key has changed, the attempt moves
+to that group.
+
 .. _adaptive-rate-limiting:
 
 Adaptive rate limiting
@@ -294,7 +298,8 @@ deduplicates requests with the same idempotency key.
        )
 
 Generate the key once per operation. Recadero reuses the request object
-on each retry, including its headers and body.
+on each retry, including its headers and body. An :doc:`endpoint <endpoints>`
+builds a new request instead, so pass the key to it as an argument.
 
 .. _retry-after:
 

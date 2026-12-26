@@ -55,6 +55,7 @@ Common tasks
 
    catalog
    concepts/config
+   concepts/endpoints
    concepts/callbacks
    concepts/pipelines
    concepts/middlewares

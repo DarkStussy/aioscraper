@@ -2,9 +2,10 @@ Request middleware
 ==================
 
 Use request middleware to add headers, measure latency or inspect responses
-before callbacks run. Recadero calls each ``@app.middleware`` factory once
-at startup and supplies its :doc:`dependencies <wiring>` by name. The factory
-returns an async function that runs on each attempt, including retries.
+before callbacks or :doc:`endpoint handlers <endpoints>` run. Recadero calls
+each ``@app.middleware`` factory once at startup and supplies its
+:doc:`dependencies <wiring>` by name. The factory returns an async function
+that runs on each attempt, including retries.
 
 .. code-block:: python
 
@@ -55,6 +56,9 @@ the same functions in reverse order.
   before reaching the errback.
 - Return a response to invoke the callback, or return ``None`` from the
   outermost middleware to skip both the callback and the errback.
+- For a :doc:`call to an endpoint <endpoints>`, ``parse`` runs after the whole
+  chain, on the response it returned. Middleware never sees a ``parse`` failure.
+  Setting ``callback``, ``errback`` or ``cb_kwargs`` on its request has no effect.
 
 .. _middleware-pause:
 
@@ -84,3 +88,6 @@ Middleware can store values in ``request.state`` for other middleware and
 the callback. Recadero leaves this dictionary untouched. Retries and
 repeated sends of the same ``Request`` object share it, even across runs.
 Create a new request for each independent set of values.
+
+A call to an endpoint gets a new request on each attempt, with its own copy
+of ``state``. Values stored there reach the handlers of that attempt only.

@@ -182,3 +182,21 @@ async def test_errback_example(tmp_path, monkeypatch):
     assert result.ok
     assert result.requests_failed == 1
     assert not result.all_requests_succeeded
+
+
+async def test_endpoint_example(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    app = _example("docs/concepts/endpoints.rst", tmp_path, 0)
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=404))
+        server.add(
+            "https://api.github.com/repos/django/django",
+            handler=lambda _: {"full_name": "django/django", "stargazers_count": 9},
+        )
+        result = await run(app, install_signal_handlers=False)
+        server.assert_all_routes_handled()
+    assert result.ok
+    assert result.requests_failed == 1
+    output = capsys.readouterr().out
+    assert "django/django 9" in output
+    assert "Skipped python/cpython" in output

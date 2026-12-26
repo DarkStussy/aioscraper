@@ -124,6 +124,7 @@ Next steps
 
 - :ref:`Limit the request rate <rate-limit-config>` to match an API's quota.
 - :ref:`Request the next page <pagination>` from a callback.
+- :doc:`Describe an API with typed endpoints <concepts/endpoints>`.
 - :doc:`Write a catalog to PostgreSQL in batches <catalog>`.
 - :doc:`Save records in a pipeline <concepts/pipelines>` or
   :doc:`manage shared resources <concepts/lifespan>`.
