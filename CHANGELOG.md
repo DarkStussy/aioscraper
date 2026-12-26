@@ -1,14 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 (2026-12-26)
 
-### Migrating from 1.0.0rc1
-- Return `GroupPolicy(key=..., interval=..., concurrency=...)` from a `group_by`: positional arguments and plain tuples are no longer accepted.
+Replaces the 1.0.0rc1 pre-release and includes its changes.
+
+### Migrating from 0.16
+- Replace `SendRequest` with `ScheduleRequest` and a `send_request` parameter with `schedule_request`.
+- `ScraperExecutor`, `RequestManager`, `RateLimitManager`, `RequestGroup`, `AdaptiveStrategy`, `RequestOutcome`, `AdaptiveMetrics`, `PipelineDispatcher` and the backend request context managers are internal and have no public replacement.
+- On `httpx`/`httpx2`, set `SessionConfig(trust_env=True)` (`SESSION_TRUST_ENV=true`) to keep reading proxy environment variables, `SSL_CERT_FILE` and `SSL_CERT_DIR`.
+- A `Request.delay` that is negative or not finite now raises `InvalidRequestData`.
+- `AdaptiveRateLimitConfig` with `min_interval` above `max_interval` now raises `ConfigValidationError`.
+- Return `GroupPolicy(key=..., interval=..., concurrency=...)` from a `group_by`: positional arguments and plain tuples are no longer accepted. The key must be hashable, the interval finite and not negative, the concurrency a non-negative `int` or `None`; anything else fails the run.
 - Delete `@compiled` and its import: callback signatures are now cached for every callback.
 - Rename a dependency or a `cb_kwargs` entry called `result`.
 - Set `Request(buffer_body=False)` on a request whose callback streams with `iter_bytes()` or ignores a large body. This matters most with `max_response_body_size=None`: such a body is now read into memory whole.
 
+### Added
+- `run_scraper(install_signal_handlers=False)` leaves signals to the embedding application.
+- `SessionConfig.trust_env` (`SESSION_TRUST_ENV`), passed to every backend: proxy environment variables everywhere, plus `.netrc` on `aiohttp` and `SSL_CERT_FILE`/`SSL_CERT_DIR` on `httpx`/`httpx2`.
+- Python 3.15 support.
+- `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.
+
 ### Changed
+- **BREAKING:** the deprecated `SendRequest` type and `send_request` dependency are removed; use `ScheduleRequest` and `schedule_request`. `send_request` is no longer a reserved dependency name.
+- **BREAKING:** `ScraperExecutor`, `RequestManager`, `RateLimitManager`, `RequestGroup`, `AdaptiveStrategy`, `RequestOutcome`, `AdaptiveMetrics`, `PipelineDispatcher` and the backend request context managers are no longer public API: they are dropped from the API reference and may change in any release.
+- **BREAKING:** `httpx` and `httpx2` no longer read proxy environment variables, `SSL_CERT_FILE` and `SSL_CERT_DIR` by default, matching `aiohttp`; set `trust_env=True` for the old behavior. With `ALL_PROXY=socks5h://...` in the environment and no `socksio` installed, the httpx session failed to build.
 - **BREAKING:** `GroupPolicy` is a frozen, keyword-only dataclass, and `GroupBy` is `Callable[[Request], GroupPolicy]`. A tuple of the same shape is rejected. A new field on a tuple breaks everyone who builds or unpacks one, as `concurrency` did in 0.16.0; on the dataclass it is an addition.
 - **BREAKING:** a negative interval or concurrency from a `group_by` fails the run, like any other malformed policy. The interval silently became 10ms, and the concurrency fell back to `group_concurrency` with a warning.
 - **BREAKING:** `compiled` is removed. A callback's signature is inspected once per function and remembered, bound methods included, which is what the decorator was for.
@@ -18,11 +34,18 @@
 - **BREAKING:** under adaptive rate limiting a `Retry-After` pauses the group instead of becoming its interval. Requests of the group not sent yet are held back without a scheduler slot, and a middleware chain cut short by the pause runs again after it. The pause is capped at `RequestRetryConfig.max_retry_after`, with retries on or off; the interval was capped at `max_interval`, so a group asked to wait a minute went on every 5 seconds. The interval goes up by `increase_factor`, as for any other failure.
 - `--uvloop` creates the loop of the run instead of setting the event loop policy, which Python 3.14 deprecated and 3.16 removes. Loops started elsewhere in the process, in a thread for one, stay on `asyncio`.
 
-### Added
-- Python 3.15 support.
-- `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.
-
 ### Fixed
+- `run_scraper` restores the SIGINT/SIGTERM handlers it replaced once the last run on the loop ends. It left its own installed, bound to the finished run. Overlapping runs share the handlers, and a signal reaches each of them; before, only the latest run got it.
+- A per-scheme proxy mapping on `httpx`/`httpx2` honors `SessionConfig.ssl`. Its transports were built with default verification.
+- Pipelines are closed if startup fails. The HTTP session is created only after middleware setup succeeds.
+- A pipeline registered for several item types is closed once.
+- A `Retry-After` of zero, or a date in the past, no longer removes the adaptive rate limiter's pacing right after a 429 or 503.
+- A negative numeric `Retry-After` is ignored by the retry policy and the adaptive rate limiter.
+- `AdaptiveRateLimitConfig` rejects `min_interval` above `max_interval`.
+- Delayed requests and retries use `Request.priority` when they become ready. They used their deadline as the priority and starved behind fresh requests.
+- `Request.delay` rejects `NaN`, infinity and negative values with `InvalidRequestData`. A non-finite delay hung the run.
+- A `group_by` that raises or returns a malformed policy fails the run with `AIOScraperException` instead of hanging it; scrapers still running are canceled.
+- A teardown canceled midway still closes the remaining resources, pipelines included, then re-raises the cancellation.
 - Closing goes on to the remaining resources when one of them fails with an exception that is not an `Exception`, a `BaseExceptionGroup` for one, and raises it at the end, several of them as a `BaseExceptionGroup`. The HTTP session stayed open.
 - A run no longer waits for a rate limit group's interval, or its pause, once nothing is left to send.
 - The adaptive rate limiter counts a burst of failures once. Every request in flight when a server started answering `429` raised the interval again: 20 of them took it from 0.1 to 5 seconds, and coming back took 494 successes, about 21 minutes. The successes of requests sent before an increase no longer undo it either.
@@ -33,38 +56,6 @@
 - An interval of zero means no pause under `per_group`, from `default_interval` and from a `group_by`. It was raised to 10ms, which held a group that only needed `group_concurrency` to about 90 requests per second.
 - A request whose URL is `stub` no longer stops its rate limit group. The request was lost and the run reported `ok`.
 - An `int` is accepted for `ExecutionConfig.timeout` and `SchedulerConfig.close_timeout`, as for every other `float` setting.
-
-## 1.0.0rc1 (2026-10-18)
-
-### Migrating from 0.16
-- Replace `SendRequest` with `ScheduleRequest` and a `send_request` parameter with `schedule_request`.
-- `ScraperExecutor`, `RequestManager`, `RateLimitManager`, `RequestGroup`, `AdaptiveStrategy`, `RequestOutcome`, `AdaptiveMetrics`, `PipelineDispatcher` and the backend request context managers are internal and have no public replacement.
-- On `httpx`/`httpx2`, set `SessionConfig(trust_env=True)` (`SESSION_TRUST_ENV=true`) to keep reading proxy environment variables, `SSL_CERT_FILE` and `SSL_CERT_DIR`.
-- A `Request.delay` that is negative or not finite now raises `InvalidRequestData`.
-- A `group_by` must return a hashable key, a finite interval and an `int` or `None` concurrency; anything else fails the run.
-- `AdaptiveRateLimitConfig` with `min_interval` above `max_interval` now raises `ConfigValidationError`.
-
-### Added
-- `run_scraper(install_signal_handlers=False)` leaves signals to the embedding application.
-- `SessionConfig.trust_env` (`SESSION_TRUST_ENV`), passed to every backend: proxy environment variables everywhere, plus `.netrc` on `aiohttp` and `SSL_CERT_FILE`/`SSL_CERT_DIR` on `httpx`/`httpx2`.
-
-### Changed
-- **BREAKING:** the deprecated `SendRequest` type and `send_request` dependency are removed; use `ScheduleRequest` and `schedule_request`. `send_request` is no longer a reserved dependency name.
-- **BREAKING:** `ScraperExecutor`, `RequestManager`, `RateLimitManager`, `RequestGroup`, `AdaptiveStrategy`, `RequestOutcome`, `AdaptiveMetrics`, `PipelineDispatcher` and the backend request context managers are no longer public API: they are dropped from the API reference and may change in any release.
-- **BREAKING:** `httpx` and `httpx2` no longer read proxy environment variables, `SSL_CERT_FILE` and `SSL_CERT_DIR` by default, matching `aiohttp`; set `trust_env=True` for the old behavior. With `ALL_PROXY=socks5h://...` in the environment and no `socksio` installed, the httpx session failed to build.
-
-### Fixed
-- `run_scraper` restores the SIGINT/SIGTERM handlers it replaced once the last run on the loop ends. It left its own installed, bound to the finished run. Overlapping runs share the handlers, and a signal reaches each of them; before, only the latest run got it.
-- A per-scheme proxy mapping on `httpx`/`httpx2` honors `SessionConfig.ssl`. Its transports were built with default verification.
-- Pipelines are closed if startup fails. The HTTP session is created only after middleware setup succeeds.
-- A pipeline registered for several item types is closed once.
-- The adaptive rate limiter clamps a `Retry-After` interval to `min_interval`. A `Retry-After` of zero, or a date in the past, removed pacing right after a 429 or 503.
-- A negative numeric `Retry-After` is ignored by the retry policy and the adaptive rate limiter.
-- `AdaptiveRateLimitConfig` rejects `min_interval` above `max_interval`.
-- Delayed requests and retries use `Request.priority` when they become ready. They used their deadline as the priority and starved behind fresh requests.
-- `Request.delay` rejects `NaN`, infinity and negative values with `InvalidRequestData`. A non-finite delay hung the run.
-- A `group_by` that raises or returns a malformed policy fails the run with `AIOScraperException` instead of hanging it; scrapers still running are canceled.
-- A teardown canceled midway still closes the remaining resources, pipelines included, then re-raises the cancellation.
 
 ## 0.16.0 (2026-08-25)
 
