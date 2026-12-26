@@ -370,14 +370,21 @@ Adaptive rate limiting adjusts each group's interval from how its requests end, 
 - **A burst counts once.** Requests already in flight when the interval went up were sent at the old
   pace, so neither their failures nor their successes move it. Twenty ``429`` to twenty requests in
   flight double the interval, and only a failure of a request sent after that doubles it again.
-- A **``Retry-After``** on a trigger outcome also pauses the group, when ``respect_retry_after`` is on:
-  none of its requests are sent until the time is up. The pause is capped at
-  :ref:`max_retry_after <retry-after>`, and the interval goes up as for any other failure.
+- A **``Retry-After``** on a trigger outcome also pauses the group, when ``respect_retry_after`` is on.
+  A request of the group not sent yet, a retry included, waits until the time is up and holds no
+  scheduler slot meanwhile. The pause is capped at :ref:`max_retry_after <retry-after>`, and the
+  interval goes up as for any other failure.
 - Anything else counts as a success. From the ``success_threshold``-th consecutive one on, every
   further success subtracts ``decrease_step``, until a trigger outcome resets the streak.
 - The interval is clamped between ``min_interval`` and ``max_interval``. A ``default_interval`` of zero
   therefore lasts until the first outcome, then becomes ``min_interval``, and takes several rounds of
   failures to grow from there: start from a realistic interval where the server has a known limit.
+
+The pause covers what has not been handed to the HTTP client yet. A request handed over before the
+``Retry-After`` arrived runs to its end: that includes the redirects it follows, the time it waits for a
+connection from the client's pool, and anything :ref:`a middleware sends <middleware-pause>` by awaiting
+``call_next`` again. To have a repeated send wait as well, let the retry policy repeat the request
+instead of the middleware.
 
 Each group keeps its own interval and its own streaks, so a host pushing back does not slow the rest.
 

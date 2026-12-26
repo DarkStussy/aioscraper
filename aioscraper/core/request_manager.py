@@ -11,6 +11,7 @@ from typing import Any
 from aiojobs import Scheduler
 
 from aioscraper._helpers.asyncio import execute_coroutine, execute_coroutines
+from aioscraper._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved_cb_kwargs
 from aioscraper._helpers.func import get_func_kwargs
 from aioscraper._helpers.http import parse_retry_after, parse_url
 from aioscraper.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
@@ -30,6 +31,24 @@ logger = getLogger(__name__)
 
 _RequestQueue = asyncio.PriorityQueue[Attempt]
 _RequestHead = list[Attempt]
+
+
+class _HeldBack(BaseException):
+    "Unwinds the middleware chain of an attempt whose group is paused. No failure, so not an Exception."
+
+
+def _get_failure(exc: BaseException) -> BaseException | None:
+    "What a middleware chain failed with apart from the pause signal, or ``None`` if that was all."
+    if isinstance(exc, _HeldBack):
+        return None
+
+    # a TaskGroup in a middleware wraps the signal, possibly next to a failure of its own
+    if isinstance(exc, BaseExceptionGroup):
+        signal, failure = exc.split(_HeldBack)
+        if signal is not None:
+            return failure
+
+    return exc
 
 
 async def _raise_for_status(request: Request, response: Response, max_error_body_size: int):
@@ -96,6 +115,12 @@ class _PendingSlots:
         self._count -= 1
         self._space.set()
 
+    def reclaim(self, attempt: Attempt):
+        "Count an attempt the scheduler gave back. Never waits: it was admitted once already."
+        if self._limit and not attempt.holds_slot:
+            attempt.holds_slot = True
+            self._count += 1
+
     def close_entrypoint(self):
         "Admit nothing more from the entrypoint, and let go of everyone waiting for a slot."
         self._entrypoint_closed = True
@@ -150,7 +175,9 @@ def _log_url(request: Request) -> str:
 
 
 def _validate(request: Request):
-    """Reject a request no backend could send, whoever built it."""
+    """Reject a request no backend could send or no callback could take, whoever built it."""
+    reject_reserved_cb_kwargs(request.cb_kwargs)
+
     try:
         parse_url(request.url, request.params)
     except ValueError as exc:
@@ -314,6 +341,11 @@ class RequestManager:
             attempt.release_permit()
             return
 
+        # the pause can start while the attempt waits for a scheduler slot
+        if self._rate_limiter_manager.is_paused(attempt):
+            self._take_back(attempt)
+            return
+
         await execute_coroutine(
             self._send_request(attempt),
             on_error=partial(self._error_collector.record, "request"),
@@ -331,6 +363,12 @@ class RequestManager:
             raise
         finally:
             self._pending_slots.release(attempt)
+
+    def _take_back(self, attempt: Attempt):
+        "Return an attempt whose group is paused to that group. The job ends, and its slot goes to another."
+        logger.debug("Rate limit group %r is paused, holding %s", attempt.group_key, attempt.request.url)
+        self._rate_limiter_manager.take_back(attempt)
+        self._pending_slots.reclaim(attempt)
 
     @property
     def error_collector(self) -> ErrorCollector:
@@ -351,11 +389,22 @@ class RequestManager:
 
     def _build_handler(self, stack: AsyncExitStack, attempt: Attempt) -> RequestHandler:
         "Compose the middleware chain around the innermost dispatch."
+        sent = False
 
         async def dispatch(request: Request) -> Response | None:
             # Revalidated: a middleware can change the request after it was queued. Outside the
             # try, like the build: a rejection is a contract error, not a transport outcome.
             _validate(request)
+
+            # The pause can start while a middleware awaits too. An attempt already sent goes on,
+            # with whatever its middlewares send again: running the chain anew would repeat it. One
+            # held back sends nothing until the chain runs again, for the same reason.
+            nonlocal sent
+            if attempt.held or (not sent and self._rate_limiter_manager.is_paused(attempt)):
+                attempt.held = True
+                raise _HeldBack
+
+            sent = True
             request_ctx = self._session.make_request(request)
 
             start_time = monotonic()
@@ -464,7 +513,12 @@ class RequestManager:
         request = attempt.request
         start_time = monotonic()
         url = _log_url(request)
-        self._stats.request_started()
+        # an attempt held back was counted when it was first handed to the chain
+        if not attempt.held:
+            self._stats.request_started()
+
+        attempt.held = False
+        take_back = False
 
         try:
             async with AsyncExitStack() as stack:
@@ -473,14 +527,24 @@ class RequestManager:
                 logger.debug("Sending request: %s %s", request.method, url)
                 try:
                     response = await handler(request)
-                except Exception as exc:
+                except (Exception, BaseExceptionGroup, _HeldBack) as exc:
+                    failure = _get_failure(exc)
+                    if failure is None:
+                        take_back = True
+                        return
+
                     # Wraps the chain rather than dispatch, so a middleware turning a 200 into a
                     # failure is retried too. The callback below stays outside: failing to process
                     # a response is no reason to fetch it again.
-                    if await self._retry(attempt, exc):
+                    if isinstance(failure, Exception) and await self._retry(attempt, failure):
                         return
 
-                    raise
+                    raise failure  # noqa: B904, it is exc itself or a part of it
+
+                # a middleware can swallow the signal, and nothing was sent all the same
+                if attempt.held:
+                    take_back = True
+                    return
 
                 if response is None:
                     logger.debug(
@@ -507,11 +571,17 @@ class RequestManager:
         finally:
             # Covers the same span as the scheduler slot, callback included, so that a group's
             # ceiling means the same thing as its share of concurrent_requests.
-            attempt.release_permit()
+            if take_back and not self._stopped:
+                self._take_back(attempt)
+            else:
+                attempt.release_permit()
 
     async def _callback(self, request: Request, response: Response):
         if request.callback is None:
             return
+
+        # a middleware can have changed them since the request was sent, or answered without sending it
+        reject_reserved_cb_kwargs(request.cb_kwargs)
 
         # built rather than unpacked at the call: duplicate keys across two ** is a TypeError,
         # and cb_kwargs is free-form
@@ -520,7 +590,9 @@ class RequestManager:
 
     async def _handle_exception(self, request: Request, exc: Exception):
         if request.errback is not None:
-            kwargs = {**self._dependencies, **request.cb_kwargs, "request": request, "exc": exc}
+            # dropped rather than rejected: raising here would hide the failure being handled
+            cb_kwargs = {name: value for name, value in request.cb_kwargs.items() if name not in CALLBACK_ARGUMENTS}
+            kwargs = {**self._dependencies, **cb_kwargs, "request": request, "exc": exc}
             try:
                 await request.errback(**get_func_kwargs(request.errback, **kwargs))
             except Exception as errback_exc:

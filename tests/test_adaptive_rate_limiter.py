@@ -583,8 +583,9 @@ async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
         ),
     )
 
-    async with mock_aioscraper:
-        await asyncio.wait_for(mock_aioscraper.wait(), timeout=10.0)
+    # not wait_for: on Python 3.11 it starts wait() a tick late, and that is what picks the mocked backend
+    async with mock_aioscraper, asyncio.timeout(10.0):
+        await mock_aioscraper.wait()
 
     assert len(sent) == burst + 2
     assert intervals == [0.02]

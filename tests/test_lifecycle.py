@@ -345,6 +345,47 @@ async def test_a_canceled_teardown_still_runs_the_remaining_closes():
     assert closed == ["pipelines", "other"]
 
 
+@pytest.mark.parametrize("failure", [SystemExit(3), BaseExceptionGroup("group", [SystemExit(3)])])
+async def test_a_teardown_failing_with_a_base_exception_still_runs_the_remaining_closes(failure: BaseException):
+    """And raises it, rather than a cancellation that came with it."""
+    closed: list[str] = []
+
+    async def failing(exc: BaseException):
+        raise exc
+
+    async def close(name: str):
+        closed.append(name)
+
+    with pytest.raises(type(failure)) as raised:
+        await execute_coroutines(
+            failing(asyncio.CancelledError()),
+            close("scheduler"),
+            failing(failure),
+            failing(asyncio.CancelledError()),
+            close("session"),
+        )
+
+    assert raised.value is failure
+    assert closed == ["scheduler", "session"]
+
+
+async def test_a_teardown_failing_twice_with_a_base_exception_raises_both():
+    failures = [BaseExceptionGroup("group", [asyncio.CancelledError()]), SystemExit(3)]
+    closed: list[str] = []
+
+    async def failing(exc: BaseException):
+        raise exc
+
+    async def close(name: str):
+        closed.append(name)
+
+    with pytest.raises(BaseExceptionGroup) as raised:
+        await execute_coroutines(*map(failing, (asyncio.CancelledError(), *failures)), close("session"))
+
+    assert list(raised.value.exceptions) == failures
+    assert closed == ["session"]
+
+
 async def _wait_or_flag_hang(scraper: AIOScraper, hung: list[bool]):
     "Flagged, not failed: close() would raise the run's error over pytest.fail."
     try:

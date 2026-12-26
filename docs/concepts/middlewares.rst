@@ -67,9 +67,21 @@ When a queued request is dispatched:
 
 - Middlewares run outer-to-inner. Each can mutate the request before awaiting ``call_next``.
 - Dispatch issues the HTTP request. On a status of ``400`` or above it raises :class:`HTTPException <aioscraper.exceptions.HTTPException>`.
+- If the request's group is waiting out a ``Retry-After`` by then, nothing is sent and the chain runs again later: see :ref:`middleware-pause`.
 - The chain unwinds back outer-ward; each middleware can inspect the returned ``Response`` (or ``None``) or catch the propagating exception.
 - The request's ``callback`` runs on a non-``None`` ``Response``; ``errback`` runs if an exception reaches the top. Returning ``None`` from a middleware signals the request was handled internally — neither callback nor errback fires.
 - The response body stays readable through the entire chain and the callback, so any layer can lazily call ``await response.json()`` / ``.text()`` / ``.read()``.
+
+.. _middleware-pause:
+
+Paused groups
+-------------
+
+Under :ref:`adaptive rate limiting <adaptive-rate-limiting>` a ``Retry-After`` pauses the request's group. If that happens while a middleware is still at work, before anything was sent, ``call_next`` raises an internal signal instead of sending. The chain unwinds, the request goes back to its group without holding a scheduler slot, and the whole chain runs again once the pause is over.
+
+- The signal is a ``BaseException``: ``except Exception`` does not see it, ``finally`` and ``__aexit__`` do. Let it through. An ``asyncio.TaskGroup`` around ``call_next`` is fine.
+- An exception a middleware raises while the chain unwinds is an ordinary failure. It goes to the retry policy and the ``errback``, and the request does not come back after the pause.
+- The pause holds a request back only until it is first sent. A middleware that awaits ``call_next`` again after that, to retry on its own or to repeat the request with a fresh token, sends at once, pause or not: running the chain anew would repeat what was already sent. Raise instead, and the retry policy repeats the request after the pause.
 
 Passing data along the chain
 ----------------------------

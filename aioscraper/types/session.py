@@ -17,7 +17,7 @@ from typing import (
 
 from multidict import MultiMapping
 
-from aioscraper._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved
+from aioscraper._helpers.deps import reject_reserved_cb_kwargs
 from aioscraper.exceptions import ResponseTooLarge, StreamConsumed
 
 QueryParams = MutableMapping[str, str | int | float]
@@ -113,7 +113,8 @@ class Request:
 
     Raises:
         ValueError: ``cb_kwargs`` takes ``request``, ``response`` or ``exc``, which the framework
-            passes to the callback itself, or ``result``, which is reserved for later use
+            passes to the callback itself, or ``result``, which is reserved for later use. Checked
+            again when the request is scheduled, sent and handed to its callback
     """
 
     url: str = field(kw_only=False)
@@ -143,8 +144,7 @@ class Request:
     state: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.cb_kwargs:
-            reject_reserved(self.cb_kwargs, CALLBACK_ARGUMENTS, "cb_kwargs names")
+        reject_reserved_cb_kwargs(self.cb_kwargs)
 
 
 @dataclass(slots=True, order=True)
@@ -163,6 +163,8 @@ class Attempt:
             limit group that admitted this attempt, when the group has a ceiling.
         group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
             a middleware can change the request it came from.
+        held (bool): Whether the last run through the middleware chain met a paused group, and so sent
+            nothing. Excludes having sent something in that run.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
 
@@ -172,6 +174,7 @@ class Attempt:
     retries: int = field(default=0, compare=False)
     permit_release: Callable[[], None] | None = field(default=None, compare=False)
     group_key: Hashable | None = field(default=None, compare=False)
+    held: bool = field(default=False, compare=False)
     seq: int = field(default_factory=count().__next__)
 
     def release_permit(self):

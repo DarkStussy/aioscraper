@@ -249,8 +249,10 @@ class RequestGroup:
     between them, so the requests of a group never overlap in dispatch. The worker exits once the
     group has been idle for ``cleanup_timeout``, and the manager drops the group with it.
 
-    :meth:`pause` holds everything back for a while. A paused group is not collected: the requests
-    waiting for a retry are not in its queue, and the pause would be lost with it.
+    :meth:`pause` holds everything back for a while. An attempt already handed off and not sent yet
+    comes back through :meth:`take_back`, so waiting out a pause occupies no scheduler slot either. A
+    paused group is not collected: the requests waiting for a retry are not in its queue, and the
+    pause would be lost with it.
 
     With a ``concurrency`` ceiling the worker takes a permit before handing an attempt off, and
     blocks while the group has that many in flight. Held back here, at admission, rather than
@@ -286,6 +288,7 @@ class RequestGroup:
         self._queue: asyncio.PriorityQueue[Attempt] = asyncio.PriorityQueue()
         self._task: asyncio.Task[None] | None = None
         self._paused_until = 0.0
+        self._stopping = False
         self._concurrency = concurrency
         self._permits = asyncio.Semaphore(concurrency) if concurrency else None
         self._in_flight = 0
@@ -300,7 +303,8 @@ class RequestGroup:
     @property
     def active(self) -> bool:
         "Whether anything is still queued or in flight."
-        return not self._queue.empty() or self._in_flight > 0
+        # the stop sentinel is no work: a paused worker gets to it only once the pause is over
+        return self._queue.qsize() > self._stopping or self._in_flight > 0
 
     @property
     def in_flight(self) -> int:
@@ -342,6 +346,17 @@ class RequestGroup:
 
     async def put(self, attempt: Attempt):
         await self._queue.put(attempt)
+
+    def take_back(self, attempt: Attempt):
+        "Queue an attempt handed off before a pause again, in its old place, and free its permit."
+        # queued first: in neither place, it would let the run finish without it
+        self._queue.put_nowait(attempt)
+        attempt.release_permit()
+
+    def stop(self):
+        "Queue a stop sentinel behind whatever the group still holds."
+        self._stopping = True
+        self._queue.put_nowait(Attempt(priority=inf, request=_STOP_REQUEST))
 
     def start_listening(self):
         if self._task is not None:
@@ -402,7 +417,7 @@ class RequestGroup:
                 # the worker's done callback reports it: breaking here is not a cancellation
                 break
 
-            # the sentinel RateLimitManager.shutdown() queues behind the real work
+            # the sentinel stop() queues behind the real work
             if attempt.request is _STOP_REQUEST:
                 break
 
@@ -411,8 +426,7 @@ class RequestGroup:
             # The pause can start while the worker waits for a request or a permit. The attempt goes
             # back to the queue, so that what is sent first after the pause is up to the priorities.
             if self.paused:
-                self._queue.put_nowait(attempt)
-                attempt.release_permit()
+                self.take_back(attempt)
                 continue
 
             # kept on the group: the shield leaves it running when the worker is canceled, and
@@ -611,7 +625,7 @@ class RateLimitManager:
                     ",".join(str(group.key) for group in groups),
                 )
                 for group in groups:
-                    await group.put(Attempt(priority=inf, request=_STOP_REQUEST))
+                    group.stop()
 
             self._stopped = True
             return True
@@ -625,6 +639,15 @@ class RateLimitManager:
 
         for group in groups:
             await group.close()
+
+    def is_paused(self, attempt: Attempt) -> bool:
+        "Whether the group this attempt was routed to is waiting out a ``Retry-After``."
+        group = self._groups.get(attempt.group_key)
+        return group is not None and group.paused
+
+    def take_back(self, attempt: Attempt):
+        "Return an attempt to its group, which is not retired while it has one in flight."
+        self._groups[attempt.group_key].take_back(attempt)
 
     def on_request_outcome(self, outcome: RequestOutcome):
         "Retune the group this request belongs to. A group already retired is left alone."
