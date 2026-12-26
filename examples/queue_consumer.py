@@ -33,7 +33,7 @@ from typing import Self
 from faststream.redis import RedisBroker, RedisChannelMessage
 from faststream.redis.subscriber.usecases import ChannelSubscriber
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest, compiled
+from aioscraper import AIOScraper, Request, Response, ScheduleRequest
 
 scraper = AIOScraper()
 
@@ -66,14 +66,12 @@ async def scrape(schedule_request: ScheduleRequest, subscriber: ChannelSubscribe
         )
 
 
-@compiled
 async def callback(response: Response, task: Task):
     print(f"[page] {task.id}: {response.url} - {response.status}")
     # local bookkeeping only: a Pub/Sub message is never redelivered
     await task.message.ack()
 
 
-@compiled
 async def errback(exc: Exception, task: Task):
     print(f"[error] {task.id}: {task.url} - {exc}")
 

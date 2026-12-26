@@ -1,25 +1,29 @@
 import inspect
-from functools import wraps
+from types import MethodType
 from typing import Any, Callable
+from weakref import WeakKeyDictionary
+
+# weak: a callback defined per request must not outlive it here
+_parameter_names: WeakKeyDictionary[Callable[..., Any], tuple[str, ...]] = WeakKeyDictionary()
+
+
+def _inspect_parameters(func: Callable[..., Any]) -> tuple[str, ...]:
+    try:
+        return _parameter_names[func]
+    except KeyError:
+        names = _parameter_names[func] = tuple(inspect.signature(func).parameters)
+        return names
+    except TypeError:
+        # an unhashable callable, or one that takes no weak reference
+        return tuple(inspect.signature(func).parameters)
 
 
 def get_func_kwargs(func: Callable[..., Any], /, **kwargs: Any) -> dict[str, Any]:
-    return {param: kwargs[param] for param in inspect.signature(func).parameters if param in kwargs}
+    "Pick the arguments a callable names in its signature, which is inspected once per function."
+    if isinstance(func, MethodType):
+        # a bound method is a new object on every access, its function is not
+        names = _inspect_parameters(func.__func__)[1:]
+    else:
+        names = _inspect_parameters(func)
 
-
-def compiled(func: Callable[..., Any]) -> Callable[..., Any]:
-    """
-    Take the parameter names of a callback once, at import time, instead of on every call.
-
-    Without it every call inspects the signature to decide which dependencies to pass. Use it on
-    callbacks and errbacks that run often; the injection they get is the same either way.
-    """
-    params = set(inspect.signature(func).parameters)
-
-    @wraps(func)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        filtered = {k: v for k, v in kwargs.items() if k in params}
-        return await func(*args, **filtered)
-
-    wrapper.__compiled__ = True  # type: ignore[reportAttributeAccessIssue]
-    return wrapper
+    return {name: kwargs[name] for name in names if name in kwargs}

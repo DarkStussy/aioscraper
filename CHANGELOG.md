@@ -4,10 +4,12 @@
 
 ### Migrating from 1.0.0rc1
 - Return `GroupPolicy(key=..., interval=..., concurrency=...)` from a `group_by`: positional arguments and plain tuples are no longer accepted.
+- Delete `@compiled` and its import: callback signatures are now cached for every callback.
 
 ### Changed
 - **BREAKING:** `GroupPolicy` is a frozen, keyword-only dataclass, and `GroupBy` is `Callable[[Request], GroupPolicy]`. A tuple of the same shape is rejected. A new field on a tuple breaks everyone who builds or unpacks one, as `concurrency` did in 0.16.0; on the dataclass it is an addition.
 - **BREAKING:** a negative interval or concurrency from a `group_by` fails the run, like any other malformed policy. The interval silently became 10ms, and the concurrency fell back to `group_concurrency` with a warning.
+- **BREAKING:** `compiled` is removed. A callback's signature is inspected once per function and remembered, bound methods included, which is what the decorator was for.
 
 ### Added
 - `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.

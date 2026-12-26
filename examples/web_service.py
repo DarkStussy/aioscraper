@@ -27,7 +27,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, HTTPException
 from fastapi import Request as WebRequest
 
-from aioscraper import AIOScraper, Request, Response, ScheduleRequest, compiled
+from aioscraper import AIOScraper, Request, Response, ScheduleRequest
 
 logger = logging.getLogger("web_service")
 
@@ -49,14 +49,12 @@ async def track_repos(schedule_request: ScheduleRequest, queue: asyncio.Queue[st
         )
 
 
-@compiled
 async def store_stars(response: Response, repo: str, stars: Stars):
     data = await response.json()
     stars[repo] = data["stargazers_count"]
     logger.info("%s: %s stars", repo, stars[repo])
 
 
-@compiled
 async def on_failure(exc: Exception, repo: str):
     logger.error("%s: %s", repo, exc, exc_info=exc)
 

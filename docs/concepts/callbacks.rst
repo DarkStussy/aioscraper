@@ -89,35 +89,6 @@ without async support - has to be pushed off it, for example with ``asyncio.to_t
 :class:`ResponseTooLarge <aioscraper.exceptions.ResponseTooLarge>` inside the callback, which routes it
 to ``errback``.
 
-Optimizing callbacks
---------------------
-
-Deciding what to pass a callback means inspecting its signature, which by default happens on every call. ``@compiled`` does it once, at import time, and keeps the parameter names on the wrapper.
-
-.. code-block:: python
-
-    from aioscraper import AIOScraper, Request, Response, ScheduleRequest, compiled
-
-    scraper = AIOScraper()
-
-
-    @scraper
-    async def scrape(schedule_request: ScheduleRequest):
-        await schedule_request(Request(url="https://api.example.com/data", callback=parse))
-
-
-    @compiled
-    async def parse(response: Response, schedule_request: ScheduleRequest):
-        data = await response.json()
-        # process data...
-
-
-It works on callbacks and errbacks alike, and changes nothing about which arguments they receive. Worth it where a callback runs thousands of times; not worth the import elsewhere.
-
-
 .. autoclass:: aioscraper.types.session.Request
    :members:
-   :no-index:
-
-.. autofunction:: aioscraper.compiled
    :no-index:

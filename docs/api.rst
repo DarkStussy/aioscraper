@@ -15,8 +15,6 @@ Core
 
 .. autoclass:: aioscraper.core.errors.ScraperError
 
-.. autofunction:: aioscraper.compiled
-
 .. autodata:: aioscraper.core.scraper.Lifespan
 .. autodata:: aioscraper.types.scraper.Scraper
 

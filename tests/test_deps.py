@@ -1,8 +1,14 @@
+import gc
+import inspect
+import weakref
+from types import MethodType
+from typing import Any
+
 import pytest
 
 from aioscraper import AIOScraper
 from aioscraper._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
-from aioscraper._helpers.func import compiled, get_func_kwargs
+from aioscraper._helpers.func import get_func_kwargs
 from aioscraper.types import Request, Response, ScheduleRequest
 from tests.mocks import MockAIOScraper
 
@@ -121,49 +127,69 @@ def test_get_func_kwargs_handles_missing_optional_params():
     assert kwargs == {"a": 1}
 
 
-@pytest.mark.asyncio
-async def test_compiled_decorator_filters_kwargs():
-    @compiled
-    async def callback(a: int, b: str):
-        return {"a": a, "b": b}
-
-    result = await callback(a=1, b="test", c=3, d=4)
-
-    assert result == {"a": 1, "b": "test"}
+class _Handler:
+    def parse(self, a: int): ...
 
 
-@pytest.mark.asyncio
-async def test_compiled_decorator_sets_marker():
-    @compiled
-    async def callback():
-        pass
+def test_a_signature_is_inspected_once_per_function(monkeypatch: pytest.MonkeyPatch):
+    """Every access makes a new bound method, so the function behind it has to be what is remembered."""
 
-    assert hasattr(callback, "__compiled__")
-    assert callback.__compiled__ is True
+    class Handler:
+        def parse(self, a: int): ...
+
+    inspected: list[Any] = []
+    signature = inspect.signature
+
+    def counting(func: Any) -> inspect.Signature:
+        inspected.append(func)
+        return signature(func)
+
+    monkeypatch.setattr(inspect, "signature", counting)
+
+    for handler in (Handler(), Handler()):
+        for _ in range(3):
+            assert get_func_kwargs(handler.parse, a=1, b=2) == {"a": 1}
+
+    assert inspected == [Handler.parse]
 
 
-@pytest.mark.asyncio
-async def test_compiled_decorator_with_scraper(mock_aioscraper: MockAIOScraper):
-    class CompiledScraper:
-        def __init__(self):
-            self.results = {}
+@pytest.mark.parametrize("bound_first", [True, False])
+def test_a_function_called_bound_and_plain_keeps_both_signatures(bound_first: bool):
+    def fn(a: int, b: int): ...
 
-        async def __call__(self, schedule_request: ScheduleRequest):
-            await schedule_request(Request(url="https://api.test.com/compiled", callback=self.parse))
+    calls = [(MethodType(fn, object()), {"b": 2}), (fn, {"a": 1, "b": 2})]
+    for func, expected in calls if bound_first else reversed(calls):
+        assert get_func_kwargs(func, a=1, b=2) == expected
 
-        @compiled
-        async def parse(self, response: Response, dep: str):
-            self.results["dep"] = dep
-            self.results["status"] = response.status
 
-    mock_aioscraper.server.add("https://api.test.com/compiled", handler=lambda _: {"ok": True})
+def test_the_instance_of_a_method_is_not_an_argument_to_inject():
+    assert get_func_kwargs(_Handler().parse, self="mine", a=1) == {"a": 1}
 
-    scraper = CompiledScraper()
-    mock_aioscraper(scraper)
 
-    async with mock_aioscraper:
-        mock_aioscraper.add_dependencies(dep="optimized")
-        await mock_aioscraper.wait()
+def test_an_unhashable_callable_is_accepted():
+    class Callback:
+        __hash__ = None  # type: ignore[reportAssignmentType]
 
-    assert scraper.results["dep"] == "optimized"
-    assert scraper.results["status"] == 200
+        def __call__(self, a: int): ...
+
+    assert get_func_kwargs(Callback(), a=1, b=2) == {"a": 1}
+
+
+def test_a_callable_without_weak_references_is_accepted():
+    class Callback:
+        __slots__ = ()
+
+        def __call__(self, a: int): ...
+
+    assert get_func_kwargs(Callback(), a=1, b=2) == {"a": 1}
+
+
+def test_a_remembered_signature_does_not_keep_the_callable_alive():
+    def fn(a: int): ...
+
+    get_func_kwargs(fn, a=1)
+    ref = weakref.ref(fn)
+    del fn
+    gc.collect()
+
+    assert ref() is None
