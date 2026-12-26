@@ -18,6 +18,7 @@
 - **BREAKING:** under adaptive rate limiting a `Retry-After` pauses the group instead of becoming its interval. Requests of the group not sent yet are held back without a scheduler slot, and a middleware chain cut short by the pause runs again after it. The pause is capped at `RequestRetryConfig.max_retry_after`, with retries on or off; the interval was capped at `max_interval`, so a group asked to wait a minute went on every 5 seconds. The interval goes up by `increase_factor`, as for any other failure.
 
 ### Added
+- Python 3.15 support.
 - `RunResult.canceled`: the run was cut short with work still to do. It makes `ok` false, and the CLI exits `1` when neither a signal nor the timeout accounts for it.
 
 ### Fixed

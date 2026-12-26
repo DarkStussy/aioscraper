@@ -19,7 +19,7 @@ Setup
 
   .. code-block:: bash
 
-     uv python install 3.11 3.12 3.13 3.14
+     uv python install 3.11 3.12 3.13 3.14 3.15
 
 - Sync the environment with all extras and dev dependencies:
 
