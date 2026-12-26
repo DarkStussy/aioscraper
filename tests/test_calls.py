@@ -16,7 +16,7 @@ from aiohttp import web
 from multidict import CIMultiDict
 from yarl import URL
 
-from recadero import Call, Pipeline, Recadero, Request, Response, RunResult, Schedule, ScheduleRequest
+from recadero import Call, Pipeline, Recadero, Request, Response, Router, RunResult, Schedule, ScheduleRequest
 from recadero._helpers.deps import RESERVED_DEPENDENCIES
 from recadero.config import (
     AdaptiveRateLimitConfig,
@@ -1239,6 +1239,83 @@ async def test_an_override_is_an_endpoint_of_its_own():
     app.on(Overridden.get_text)(_ignore)
     assert (await _run(app, Overridden().get_text, "a")).ok
     assert session.paths == ["new/a"]
+
+
+# --- Router ---
+
+
+async def test_an_app_runs_the_handlers_of_the_routers_it_includes():
+    app = _app(MemorySession(statuses={"bad": [404]}))
+    api = Api()
+    seen: list[tuple[str, str]] = []
+    inner, outer = Router(), Router()
+
+    @inner.on_error(Api.get_text)
+    async def on_text_error(exc: Exception, path: str):
+        seen.append(("on_error", path))
+
+    outer.include(inner)
+
+    @outer.on(Api.get_text)
+    async def on_text(text: str, path: str, source: str):
+        seen.append((source, path))
+
+    # one kind each, so the endpoint is in both without a conflict
+    app.on(Api.get_item)(_ignore)
+    app.include(outer)
+
+    @app.entrypoint
+    async def entrypoint(schedule: Schedule):
+        for path in ("ok", "bad"):
+            await schedule.using(source="context")(api.get_text, path)
+
+    result = await _run(app)
+
+    assert sorted(seen) == [("context", "ok"), ("on_error", "bad")]
+    assert result.ok
+
+
+@pytest.mark.parametrize("conflict", ["on", "on_error"])
+def test_include_adds_nothing_when_a_handler_is_taken(conflict: str):
+    app, router = _app(MemorySession()), Router()
+    getattr(app, conflict)(Api.get_text)(_ignore)
+    for endpoint in (Api.get_item, Api.get_text, Api.get_stream):
+        router.on(endpoint)(_ignore)
+        router.on_error(endpoint)(_ignore)
+
+    with pytest.raises(ValueError, match=rf"already have an {conflict} handler: Api\.get_text$"):
+        app.include(router)
+
+    # everything else is still free
+    other = "on" if conflict == "on_error" else "on_error"
+    getattr(app, other)(Api.get_text)(_ignore)
+    for endpoint in (Api.get_item, Api.get_stream):
+        app.on(endpoint)(_ignore)
+        app.on_error(endpoint)(_ignore)
+
+
+async def test_include_copies_the_handlers_registered_so_far():
+    app, router = _app(MemorySession()), Router()
+    app.include(router)
+    router.on(Api.get_text)(_ignore)
+
+    with pytest.raises(LookupError, match=r"Api\.get_text has no on handler"):
+        await _run(app, Api().get_text, "late")
+
+    # and nothing goes the other way
+    app.on(Api.get_item)(_ignore)
+    router.on(Api.get_item)(_ignore)
+
+
+def test_a_router_has_the_early_errors_of_an_app():
+    router = Router()
+    router.on(Api.get_text)(_ignore)
+
+    with pytest.raises(ValueError, match=r"Endpoint Api\.get_text already has an on handler"):
+        router.on(Api.get_text)(_ignore)
+
+    with pytest.raises(TypeError, match="first positional parameter"):
+        router.on_error(Api.get_text)(_no_parameters)  # type: ignore[reportArgumentType]
 
 
 # --- early errors ---
