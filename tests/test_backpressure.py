@@ -3,11 +3,11 @@ from typing import Callable
 
 import pytest
 
-from recado.config import BackoffStrategy, RateLimitConfig, RequestRetryConfig, SchedulerConfig
-from recado.core.request_manager import RequestManager
-from recado.core.session import BaseSession
-from recado.holders import MiddlewareHolder
-from recado.types import Request, ScheduleRequest
+from recadero.config import BackoffStrategy, RateLimitConfig, RequestRetryConfig, SchedulerConfig
+from recadero.core.request_manager import RequestManager
+from recadero.core.session import BaseSession
+from recadero.holders import MiddlewareHolder
+from recadero.types import Request, ScheduleRequest
 from tests.test_request_manager import FakeSession, FixedStatusSession
 
 

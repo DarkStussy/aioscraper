@@ -7,14 +7,14 @@ below is at its default except the intervals; see docs/concepts/config.rst for w
 
 Run it:
 
-    $ recado adaptive_rate_limiting
+    $ recadero adaptive_rate_limiting
 """
 
-from recado import Recado
-from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
-from recado.types import Request, Response, ScheduleRequest
+from recadero import Recadero
+from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
+from recadero.types import Request, Response, ScheduleRequest
 
-app = Recado(
+app = Recadero(
     config=Config(
         session=SessionConfig(
             rate_limit=RateLimitConfig(

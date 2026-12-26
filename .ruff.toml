@@ -1,7 +1,7 @@
 line-length = 120
 target-version = "py311"
 
-include = ["recado/**.py", "examples/**.py", "tests/**.py"]
+include = ["recadero/**.py", "examples/**.py", "tests/**.py"]
 
 force-exclude = true
 exclude = [
@@ -67,7 +67,7 @@ pylint.max-branches = 15
 max-complexity = 15
 
 [lint.flake8-bugbear]
-extend-immutable-calls = ["recado.config.model_validator.field"]
+extend-immutable-calls = ["recadero.config.model_validator.field"]
 
 [lint.per-file-ignores]
 "tests/**" = ["A002", "C901", "INP001", "PLR0915", "PLR2004", "S101", "TID252"]

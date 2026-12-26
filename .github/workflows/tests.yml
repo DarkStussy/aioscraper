@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/tests.yml"
-      - "recado/**"
+      - "recadero/**"
       - "examples/**"
       - "tests/**"
       - "pyproject.toml"
@@ -19,7 +19,7 @@ on:
       - main
     paths:
       - ".github/workflows/tests.yml"
-      - "recado/**"
+      - "recadero/**"
       - "examples/**"
       - "tests/**"
       - "pyproject.toml"
@@ -57,8 +57,8 @@ jobs:
 
       - name: Lint code
         run: |
-          uv run --python 3.11 --no-sync ruff check --output-format=github recado examples tests
-          uv run --python 3.11 --no-sync ruff format --check --diff recado tests
+          uv run --python 3.11 --no-sync ruff check --output-format=github recadero examples tests
+          uv run --python 3.11 --no-sync ruff format --check --diff recadero tests
 
   # macOS runs weekly in macos.yml: its runners are too scarce to block a push or a release on.
   tests:
@@ -99,7 +99,7 @@ jobs:
         run: uv sync --python ${{ matrix.python-version }} --extra aiohttp --extra httpx --extra httpx2
 
       - name: Type check
-        run: uv run --python ${{ matrix.python-version }} basedpyright recado tests
+        run: uv run --python ${{ matrix.python-version }} basedpyright recadero tests
 
       - name: Run tests
         run: uv run --python ${{ matrix.python-version }} pytest -v
@@ -171,10 +171,10 @@ jobs:
           "${RUNNER_TEMP}/extra-env/bin/python" -I - <<'PY'
           import os
 
-          import recado
-          from recado.config import SessionConfig
-          from recado.core.session.factory import get_sessionmaker
-          from recado.exceptions import RecadoError
+          import recadero
+          from recadero.config import SessionConfig
+          from recadero.core.session.factory import get_sessionmaker
+          from recadero.exceptions import RecaderoError
 
           extra = os.environ["EXTRA"]
 
@@ -196,14 +196,14 @@ jobs:
           else:
               try:
                   get_sessionmaker(SessionConfig())
-              except RecadoError as exc:
+              except RecaderoError as exc:
                   print(f"no backend: {exc}")
               else:
                   raise SystemExit("an install without extras must not resolve a backend")
 
-          print(recado.__all__)
+          print(recadero.__all__)
           PY
-          "${RUNNER_TEMP}/extra-env/bin/recado" --help
+          "${RUNNER_TEMP}/extra-env/bin/recadero" --help
 
   coverage:
     name: Coverage
@@ -265,11 +265,11 @@ jobs:
         run: |
           "${RUNNER_TEMP}/wheel-env/bin/python" -I -c "
           import pathlib
-          import recado
-          from recado.core.session.aiohttp import AiohttpSession
-          from recado.core.session.httpx import HttpxSession
-          from recado.core.session.httpx2 import Httpx2Session
-          assert (pathlib.Path(recado.__file__).parent / 'py.typed').is_file(), 'py.typed missing'
-          print(recado.__all__)
+          import recadero
+          from recadero.core.session.aiohttp import AiohttpSession
+          from recadero.core.session.httpx import HttpxSession
+          from recadero.core.session.httpx2 import Httpx2Session
+          assert (pathlib.Path(recadero.__file__).parent / 'py.typed').is_file(), 'py.typed missing'
+          print(recadero.__all__)
           "
-          "${RUNNER_TEMP}/wheel-env/bin/recado" --help
+          "${RUNNER_TEMP}/wheel-env/bin/recadero" --help

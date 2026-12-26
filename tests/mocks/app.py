@@ -1,16 +1,16 @@
 from dataclasses import replace
 
-from recado.config import Config, RequestRetryConfig
-from recado.core import Recado
-from recado.core.errors import RunResult
-from recado.types import Entrypoint
+from recadero.config import Config, RequestRetryConfig
+from recadero.core import Recadero
+from recadero.core.errors import RunResult
+from recadero.types import Entrypoint
 
 from .server import MockServer
 
 _NO_RETRIES = RequestRetryConfig(enabled=False)
 
 
-class MockRecado(Recado):
+class MockRecadero(Recadero):
     def __init__(self, *entrypoints: Entrypoint, server: MockServer, http_backend: str):
         super().__init__(*entrypoints, config=Config())
         self._server = server

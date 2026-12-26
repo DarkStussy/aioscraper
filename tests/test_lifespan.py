@@ -2,19 +2,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from recado.core import Recado
+from recadero.core import Recadero
 
 
 async def test_lifespan_startup_shutdown():
     startup_mock = AsyncMock()
     shutdown_mock = AsyncMock()
 
-    async def lifespan(app: Recado):
+    async def lifespan(app: Recadero):
         await startup_mock()
         yield
         await shutdown_mock()
 
-    app = Recado(lifespan=lifespan)
+    app = Recadero(lifespan=lifespan)
     app._run = AsyncMock()
 
     async with app:
@@ -27,11 +27,11 @@ async def test_lifespan_startup_shutdown():
 async def test_lifespan_decorator():
     events = []
 
-    app = Recado()
+    app = Recadero()
     app._run = AsyncMock()
 
     @app.lifespan
-    async def lifespan(instance: Recado):
+    async def lifespan(instance: Recadero):
         assert instance is app
         events.append("startup")
         yield
@@ -44,11 +44,11 @@ async def test_lifespan_decorator():
 
 
 async def test_lifespan_error_in_startup():
-    async def simple_lifespan(app: Recado):
+    async def simple_lifespan(app: Recadero):
         raise ValueError("Startup error")
         yield
 
-    app = Recado(lifespan=simple_lifespan)
+    app = Recadero(lifespan=simple_lifespan)
     app._run = AsyncMock()
 
     with pytest.raises(ValueError, match="Startup error"):
@@ -57,11 +57,11 @@ async def test_lifespan_error_in_startup():
 
 
 async def test_lifespan_error_in_shutdown():
-    async def simple_lifespan(app: Recado):
+    async def simple_lifespan(app: Recadero):
         yield
         raise ValueError("Shutdown error")
 
-    app = Recado(lifespan=simple_lifespan)
+    app = Recadero(lifespan=simple_lifespan)
     app._run = AsyncMock()
 
     with pytest.raises(ValueError, match="Shutdown error"):
@@ -73,17 +73,17 @@ async def test_multiple_lifespans_override():
     # Only the last registered lifespan should be active
     events = []
 
-    async def lifespan1(app: Recado):
+    async def lifespan1(app: Recadero):
         events.append("1_start")
         yield
         events.append("1_stop")
 
-    async def lifespan2(app: Recado):
+    async def lifespan2(app: Recadero):
         events.append("2_start")
         yield
         events.append("2_stop")
 
-    app = Recado(lifespan=lifespan1)
+    app = Recadero(lifespan=lifespan1)
     # This manually overwrites the internal handler via the decorator method
     app.lifespan(lifespan2)
     app._run = AsyncMock()
@@ -97,12 +97,12 @@ async def test_multiple_lifespans_override():
 async def test_lifespan_execution_order():
     events = []
 
-    async def lifespan(app: Recado):
+    async def lifespan(app: Recadero):
         events.append("startup")
         yield
         events.append("shutdown")
 
-    app = Recado(lifespan=lifespan)
+    app = Recadero(lifespan=lifespan)
 
     # Mock the start method to verify it runs after startup
     original_start = app._start

@@ -5,7 +5,7 @@ Pipelines are where an extracted item goes after a callback produces it. Routing
 
 Core
 ----
-- Implement the :class:`BasePipeline <recado.types.pipeline.BasePipeline>` protocol: provide ``put_item`` (persist/transform/fan out and return the item) and ``close`` for cleanup.
+- Implement the :class:`BasePipeline <recadero.types.pipeline.BasePipeline>` protocol: provide ``put_item`` (persist/transform/fan out and return the item) and ``close`` for cleanup.
 - Pipelines are keyed by item type; every pipeline registered for that type runs sequentially.
 - Missing pipeline handling is controlled by ``PipelineConfig.strict`` (defaults to raising; set ``PIPELINE_STRICT=false`` to warn and continue).
 - ``app.pipeline.add(ItemType, *pipelines)`` registers instances you built yourself, which is what a pipeline needing a dependency takes.
@@ -15,9 +15,9 @@ Core
 .. code-block:: python
 
     from dataclasses import dataclass
-    from recado import Recado, Request, ScheduleRequest, Response, Pipeline, ItemHandler
+    from recadero import Recadero, Request, ScheduleRequest, Response, Pipeline, ItemHandler
 
-    app = Recado()
+    app = Recadero()
 
 
     # stands in for a real database client
@@ -52,7 +52,7 @@ Core
 
 
     @app.lifespan
-    async def lifespan(app: Recado):
+    async def lifespan(app: Recadero):
         db = DatabaseClient()
         await db.connect()
 
@@ -84,7 +84,7 @@ Use ``@app.pipeline.middleware("pre", ItemType)`` to normalize or enrich items o
 
 Global middlewares registered via ``@app.pipeline.global_middleware`` wrap the entire chain for every item type. Such a middleware is a factory that receives injected dependencies and returns a wrapper, which must ``await handler(item)`` for the rest of the chain to run.
 
-If you need to bail out of a pre/post stage, raise :class:`StopMiddlewareProcessing <recado.exceptions.StopMiddlewareProcessing>` to skip the remaining middlewares in that stage but continue the rest of the flow, or raise :class:`StopItemProcessing <recado.exceptions.StopItemProcessing>` to stop processing the current item altogether.
+If you need to bail out of a pre/post stage, raise :class:`StopMiddlewareProcessing <recadero.exceptions.StopMiddlewareProcessing>` to skip the remaining middlewares in that stage but continue the rest of the flow, or raise :class:`StopItemProcessing <recadero.exceptions.StopItemProcessing>` to stop processing the current item altogether.
 
 .. code-block:: python
 
@@ -142,7 +142,7 @@ When you call ``await pipeline(item)``:
   never awaits ``handler(item)`` keeps the type lookup from happening at all, and one that wraps the
   call in ``try/except`` also catches what that lookup raises.
 - The dispatcher then picks the container by ``type(item)``; if none is registered it raises
-  :class:`PipelineException <recado.exceptions.PipelineException>` or warns and returns the item,
+  :class:`PipelineException <recadero.exceptions.PipelineException>` or warns and returns the item,
   depending on ``PipelineConfig.strict``.
 - Inside the core chain: run all pre-middlewares in registration order (each can mutate/replace the item).
 - Run each pipeline instance in order; each must return the (possibly mutated) item for the next step.

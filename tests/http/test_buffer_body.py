@@ -3,11 +3,11 @@ from dataclasses import replace
 import pytest
 from aiohttp import web
 
-from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
-from recado.core.rate_limiter import RateLimitManager, RequestOutcome
-from recado.exceptions import ConnectionFailed
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
+from recadero.core.rate_limiter import RateLimitManager, RequestOutcome
+from recadero.exceptions import ConnectionFailed
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 _URL = "https://api.test.com/flaky-body"
 _BODY = b"x" * 4096
@@ -52,7 +52,7 @@ class _Entrypoint:
         self.error = exc
 
 
-def _configure(app: MockRecado, **session_kwargs: object):
+def _configure(app: MockRecadero, **session_kwargs: object):
     "The default cap must not be what fails the read, and retries are what the buffering feeds."
     session = replace(
         SessionConfig(retry=RequestRetryConfig(attempts=3, base_delay=0.01), max_response_body_size=None),
@@ -62,7 +62,7 @@ def _configure(app: MockRecado, **session_kwargs: object):
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_body_is_retried_by_default(mock_app: MockRecado):
+async def test_a_truncated_body_is_retried_by_default(mock_app: MockRecadero):
     handler, attempts = _truncate_until(succeed_from=2)
     mock_app.server.add(_URL, handler=handler, repeat=2)
     entrypoint = _Entrypoint()
@@ -79,7 +79,7 @@ async def test_a_truncated_body_is_retried_by_default(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_a_truncated_body_is_not_retried_without_buffering(mock_app: MockRecado):
+async def test_a_truncated_body_is_not_retried_without_buffering(mock_app: MockRecadero):
     """The read happens in the callback, past the retry policy, so the errback is the only outcome."""
     handler, attempts = _truncate_until(succeed_from=2)
     mock_app.server.add(_URL, handler=handler, repeat=2)
@@ -97,7 +97,7 @@ async def test_a_truncated_body_is_not_retried_without_buffering(mock_app: MockR
 
 
 @pytest.mark.asyncio
-async def test_the_session_default_applies_and_the_request_overrides_it(mock_app: MockRecado):
+async def test_the_session_default_applies_and_the_request_overrides_it(mock_app: MockRecadero):
     handler, attempts = _truncate_until(succeed_from=2)
     mock_app.server.add(_URL, handler=handler, repeat=2)
     entrypoint = _Entrypoint(buffer_body=False)
@@ -114,7 +114,7 @@ async def test_the_session_default_applies_and_the_request_overrides_it(mock_app
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("buffer_body", "expected"), [(True, ConnectionFailed), (False, None)])
 async def test_a_buffered_body_failure_reaches_the_rate_limiter(
-    mock_app: MockRecado,
+    mock_app: MockRecadero,
     monkeypatch: pytest.MonkeyPatch,
     buffer_body: bool,
     expected: type[Exception] | None,
@@ -147,7 +147,7 @@ async def test_a_buffered_body_failure_reaches_the_rate_limiter(
 
 
 @pytest.mark.asyncio
-async def test_a_buffered_body_replays_to_the_stream(mock_app: MockRecado):
+async def test_a_buffered_body_replays_to_the_stream(mock_app: MockRecadero):
     chunks: list[bytes] = []
 
     async def parse(response: Response):

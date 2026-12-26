@@ -2,16 +2,16 @@
 Build the whole Config with a third-party loader instead of load_config().
 
 Any loader that fills dataclasses from their annotations works, because Config holds only data -
-group_by and should_retry are Recado arguments, not config fields. The fields that name their
+group_by and should_retry are Recadero arguments, not config fields. The fields that name their
 object indirectly need a converter: session.ssl takes a CA bundle path, and the exception tuples
 take dotted paths.
 
-This one uses dature, which needs Python 3.12 - one minor above recado's own floor - and its
+This one uses dature, which needs Python 3.12 - one minor above recadero's own floor - and its
 TOML extra:
 
-    $ pip install "recado[aiohttp]" "dature[toml]"
+    $ pip install "recadero[aiohttp]" "dature[toml]"
 
-Write recado.toml next to this file:
+Write recadero.toml next to this file:
 
     [session]
     timeout = 20.0
@@ -22,8 +22,8 @@ Write recado.toml next to this file:
     attempts = 5
     backoff = "exponential_jitter"
     exceptions = [
-        "recado.exceptions.TransportTimeout",
-        "recado.exceptions.ConnectionFailed",
+        "recadero.exceptions.TransportTimeout",
+        "recadero.exceptions.ConnectionFailed",
     ]
 
     [session.rate_limit]
@@ -46,10 +46,10 @@ import ssl
 
 import dature
 
-from recado import Recado, Request, Response, ScheduleRequest, run
-from recado.config import Config
-from recado.config.converters import parse_exception, parse_ssl
-from recado.types import GroupPolicy
+from recadero import Recadero, Request, Response, ScheduleRequest, run
+from recadero.config import Config
+from recadero.config.converters import parse_exception, parse_ssl
+from recadero.types import GroupPolicy
 
 # the two fields a file can only name, not hold
 TYPE_LOADERS = {ssl.SSLContext: parse_ssl, type[BaseException]: parse_exception}
@@ -70,15 +70,15 @@ def should_retry(request: Request, exc: Exception, retries: int) -> bool | None:
 
 
 def load() -> Config:
-    """Read the TOML file, then let RECADO_-prefixed variables override it.
+    """Read the TOML file, then let RECADERO_-prefixed variables override it.
 
-    dature nests with a double underscore, so RECADO_SESSION__RETRY__ATTEMPTS=9 sets
+    dature nests with a double underscore, so RECADERO_SESSION__RETRY__ATTEMPTS=9 sets
     session.retry.attempts. The names load_config() reads are unrelated and are not consulted here.
     The field validators run either way.
     """
     return dature.load(
-        dature.Toml11Source(file="recado.toml"),
-        dature.EnvSource(prefix="RECADO_"),
+        dature.Toml11Source(file="recadero.toml"),
+        dature.EnvSource(prefix="RECADERO_"),
         schema=Config,
         type_loaders=TYPE_LOADERS,
     )
@@ -97,7 +97,7 @@ async def main():
     print(f"timeout={config.session.timeout} attempts={config.session.retry.attempts}")
     print(f"exceptions={[exc.__name__ for exc in config.session.retry.exceptions]}")
 
-    app = Recado(entrypoint, config=config, group_by=group_by, should_retry=should_retry)
+    app = Recadero(entrypoint, config=config, group_by=group_by, should_retry=should_retry)
     result = await run(app)
     print(f"ok={result.ok} requests={result.requests_started}")
 

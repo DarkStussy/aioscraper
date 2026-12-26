@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from recado.exceptions import InvalidURL
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.exceptions import InvalidURL
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -31,7 +31,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_broken_json_triggers_errback(mock_app: MockRecado):
+async def test_broken_json_triggers_errback(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/bad-json", handler=lambda _: MockResponse(text="not valid json"))
 
     entrypoint = Entrypoint()
@@ -67,7 +67,7 @@ class _BadUrlEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecado):
+async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecadero):
     entrypoint = _BadUrlEntrypoint("http://[::1", via_middleware=False)
     mock_app.entrypoint(entrypoint)
 
@@ -79,7 +79,7 @@ async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_an_unparsable_url_from_a_middleware_reaches_the_errback(mock_app: MockRecado):
+async def test_an_unparsable_url_from_a_middleware_reaches_the_errback(mock_app: MockRecadero):
     """Nothing may raise it past the dispatcher, where no errback and no counter would see it."""
 
     @mock_app.middleware

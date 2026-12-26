@@ -3,10 +3,10 @@ import asyncio
 import pytest
 from aiohttp import web
 
-from recado.config import Config, SessionConfig
-from recado.exceptions import InvalidRequestData, TransportTimeout
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.config import Config, SessionConfig
+from recadero.exceptions import InvalidRequestData, TransportTimeout
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 # Long enough to expire on the response and not on the connect: anyio leaks the socket of a connect
 # canceled as it completes, and the ResourceWarning then fails whichever test is running at the time.
@@ -38,7 +38,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_request_timeout_triggers_errback(mock_app: MockRecado):
+async def test_request_timeout_triggers_errback(mock_app: MockRecadero):
     async def slow_handler(_):
         await asyncio.sleep(1.0)
         return MockResponse(text="ok")
@@ -56,7 +56,7 @@ async def test_request_timeout_triggers_errback(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_no_timeout_succeeds(mock_app: MockRecado):
+async def test_no_timeout_succeeds(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/slow", handler=lambda _: MockResponse(text="ok"))
 
     entrypoint = Entrypoint(timeout=1.0)
@@ -70,7 +70,7 @@ async def test_no_timeout_succeeds(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_global_timeout_from_config(mock_app: MockRecado):
+async def test_global_timeout_from_config(mock_app: MockRecadero):
     async def slow_handler(_):
         await asyncio.sleep(1.0)
         return MockResponse(text="ok")
@@ -127,7 +127,7 @@ def _drip(chunks: int, pause: float):
 
 
 @pytest.mark.asyncio
-async def test_the_timeout_is_a_budget_for_the_whole_response(mock_app: MockRecado):
+async def test_the_timeout_is_a_budget_for_the_whole_response(mock_app: MockRecadero):
     """A drip-fed body must not outlive the timeout on any backend: httpx times each phase, not the
     request, so the framework holds the budget itself."""
     mock_app.server.add("https://api.test.com/drip", handler=_drip(chunks=40, pause=0.05))
@@ -143,7 +143,7 @@ async def test_the_timeout_is_a_budget_for_the_whole_response(mock_app: MockReca
 
 
 @pytest.mark.asyncio
-async def test_a_body_within_the_budget_is_read_whole(mock_app: MockRecado):
+async def test_a_body_within_the_budget_is_read_whole(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/drip", handler=_drip(chunks=4, pause=0.01))
 
     entrypoint = _StreamEntrypoint("https://api.test.com/drip", timeout=5.0)
@@ -158,7 +158,7 @@ async def test_a_body_within_the_budget_is_read_whole(mock_app: MockRecado):
 
 @pytest.mark.parametrize("timeout", [0, -1.0, float("nan"), float("inf")])
 @pytest.mark.asyncio
-async def test_a_non_positive_timeout_is_rejected(mock_app: MockRecado, timeout: float):
+async def test_a_non_positive_timeout_is_rejected(mock_app: MockRecadero, timeout: float):
     """Every backend gets the same answer, instead of aiohttp and httpx each inventing one."""
     sent: list[Request] = []
 

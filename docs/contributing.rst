@@ -12,8 +12,8 @@ Setup
 
   .. code-block:: bash
 
-     git clone https://github.com/darkstussy/recado.git
-     cd recado
+     git clone https://github.com/darkstussy/recadero.git
+     cd recadero
 
 - Install Python interpreters used by the test matrix (uv will fetch them if missing):
 
@@ -74,5 +74,5 @@ Submitting changes
 ------------------
 
 - Open an issue first if you’re proposing a larger change.
-- By submitting a contribution, you agree to license it under the project's `MIT License <https://github.com/darkstussy/recado/blob/main/LICENSE>`_.
+- By submitting a contribution, you agree to license it under the project's `MIT License <https://github.com/darkstussy/recadero/blob/main/LICENSE>`_.
 - Keep commits focused and include a brief description of motivation and behavior.

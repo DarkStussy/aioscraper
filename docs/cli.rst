@@ -6,8 +6,8 @@ Run an app from the command line without wiring up the event loop yourself.
 
 .. code-block:: bash
 
-   pip install "recado[aiohttp]"
-   recado app
+   pip install "recadero[aiohttp]"
+   recadero app
 
 See the minimal code in :doc:`/quickstart`.
 
@@ -18,19 +18,19 @@ The CLI loads a module (file path or ``module.path``) and optionally a specific 
 
 Entry rules:
 
-- Without ``:attr``: the CLI looks for an ``app`` attribute that is either a :class:`Recado <recado.core.app.Recado>` instance or a callable returning one.
-- With ``:attr`` pointing to a :class:`Recado <recado.core.app.Recado>`: the CLI uses that instance.
-- With ``:attr`` pointing to a callable (sync **or async**): the CLI executes/awaits it and expects a :class:`Recado <recado.core.app.Recado>` instance in return.
+- Without ``:attr``: the CLI looks for an ``app`` attribute that is either a :class:`Recadero <recadero.core.app.Recadero>` instance or a callable returning one.
+- With ``:attr`` pointing to a :class:`Recadero <recadero.core.app.Recadero>`: the CLI uses that instance.
+- With ``:attr`` pointing to a callable (sync **or async**): the CLI executes/awaits it and expects a :class:`Recadero <recadero.core.app.Recadero>` instance in return.
 
 Examples
 ~~~~~~~~
 
 .. code-block:: bash
 
-   recado app                       # uses app variable from app.py
-   recado mypkg.app:custom_app      # uses custom_app Recado instance
-   recado mypkg.factory:make        # calls make() (sync factory)
-   recado mypkg.factory:make_async  # awaits make_async() (async factory)
+   recadero app                       # uses app variable from app.py
+   recadero mypkg.app:custom_app      # uses custom_app Recadero instance
+   recadero mypkg.factory:make        # calls make() (sync factory)
+   recadero mypkg.factory:make_async  # awaits make_async() (async factory)
 
 For resource setup/teardown around the same app instance, attach a ``lifespan(app)`` when constructing the app in code (see :doc:`/concepts/lifespan`).
 
@@ -47,24 +47,24 @@ That is what makes the factory the place for a configuration loader of your own:
 
 .. code-block:: python
 
-   from recado import Recado
+   from recadero import Recadero
 
 
-   def make() -> Recado:
-       return Recado(entrypoint, config=load_my_config())
+   def make() -> Recadero:
+       return Recadero(entrypoint, config=load_my_config())
 
 ``examples/third_party_config.py`` is a runnable version.
 
 Running without the CLI
 -----------------------
 
-You can run the same app programmatically using :func:`run <recado.core.runner.run>`:
+You can run the same app programmatically using :func:`run <recadero.core.runner.run>`:
 
 .. code-block:: python
 
     import asyncio
-    from recado import Recado, Request, ScheduleRequest, run
-    from recado.config import load_config
+    from recadero import Recadero, Request, ScheduleRequest, run
+    from recadero.config import load_config
 
 
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -72,7 +72,7 @@ You can run the same app programmatically using :func:`run <recado.core.runner.r
 
 
     async def main() -> int:
-        app = Recado(entrypoint, config=load_config())
+        app = Recadero(entrypoint, config=load_config())
         result = await run(app)
         if result.interrupted:
             return 130
@@ -87,7 +87,7 @@ You can run the same app programmatically using :func:`run <recado.core.runner.r
 This gives you the same signal handling and graceful shutdown behavior as the CLI.
 ``run`` expects ``app.config`` to be set ahead of time, which is why the example passes ``config=load_config()`` to the constructor.
 
-:func:`run <recado.core.runner.run>` returns a :class:`RunResult <recado.core.errors.RunResult>` and never acts on it: turning the outcome into an exit code is the caller's decision, and the CLI is one implementation of it. The handlers turn SIGINT/SIGTERM into an event, so ``KeyboardInterrupt`` never reaches the caller — ``result.interrupted`` is how a signaled run is told apart from a clean one.
+:func:`run <recadero.core.runner.run>` returns a :class:`RunResult <recadero.core.errors.RunResult>` and never acts on it: turning the outcome into an exit code is the caller's decision, and the CLI is one implementation of it. The handlers turn SIGINT/SIGTERM into an event, so ``KeyboardInterrupt`` never reaches the caller — ``result.interrupted`` is how a signaled run is told apart from a clean one.
 
 Overlapping runs share the handlers and each gets the signal; the last one to end restores the previous handlers, except one registered with ``loop.add_signal_handler``, which asyncio does not expose. An application that handles signals itself passes ``install_signal_handlers=False``.
 
@@ -96,7 +96,7 @@ Overlapping runs share the handlers and each gets the signal; the last one to en
 Configuration
 -------------
 
-A :class:`Recado <recado.core.app.Recado>` built without ``config`` reads it from environment variables, falling back to :class:`Config <recado.config.models.Config>` defaults; one built with ``config`` reads no environment variables.
+A :class:`Recadero <recadero.core.app.Recadero>` built without ``config`` reads it from environment variables, falling back to :class:`Config <recadero.config.models.Config>` defaults; one built with ``config`` reads no environment variables.
 CLI flags are applied on top of ``app.config`` either way, so they override both.
 
 See :doc:`/concepts/config` for detailed configuration options and examples.
@@ -120,11 +120,11 @@ Exit codes
 Environment variables
 ~~~~~~~~~~~~~~~~~~~~~
 
-All environment variables map directly to fields in :class:`Config <recado.config.models.Config>` and its nested configuration classes.
-The CLI reads these variables automatically. For programmatic use, call :func:`load_config <recado.config.loader.load_config>` to read environment variables and construct a ``Config`` instance.
+All environment variables map directly to fields in :class:`Config <recadero.config.models.Config>` and its nested configuration classes.
+The CLI reads these variables automatically. For programmatic use, call :func:`load_config <recadero.config.loader.load_config>` to read environment variables and construct a ``Config`` instance.
 
-:class:`SessionConfig <recado.config.models.SessionConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`SessionConfig <recadero.config.models.SessionConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 HTTP session and client behavior.
 
@@ -137,8 +137,8 @@ HTTP session and client behavior.
 - ``SESSION_MAX_ERROR_BODY_SIZE`` → ``max_error_body_size`` (:ref:`docs <body-limits>`)
 - ``SESSION_BUFFER_BODY`` → ``buffer_body`` (:ref:`docs <body-buffering>`)
 
-:class:`RequestRetryConfig <recado.config.models.RequestRetryConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`RequestRetryConfig <recadero.config.models.RequestRetryConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Retry behavior (:ref:`docs <retry-config>`).
 
@@ -152,29 +152,29 @@ Retry behavior (:ref:`docs <retry-config>`).
 - ``SESSION_RETRY_EXCEPTIONS`` → ``exceptions``
 - ``SESSION_RETRY_METHODS`` → ``methods``
 
-:class:`RateLimitConfig <recado.config.models.RateLimitConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`RateLimitConfig <recadero.config.models.RateLimitConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Rate limiting behavior (:ref:`docs <rate-limit-config>`).
 
 ``SESSION_RATE_LIMIT_GROUP_CONCURRENCY`` needs ``SESSION_RATE_LIMIT_PER_GROUP=true`` as well, since
-it limits one group at a time; without it :func:`load_config <recado.config.loader.load_config>`
-raises :class:`ConfigValidationError <recado.exceptions.ConfigValidationError>`.
+it limits one group at a time; without it :func:`load_config <recadero.config.loader.load_config>`
+raises :class:`ConfigValidationError <recadero.exceptions.ConfigValidationError>`.
 
 - ``SESSION_RATE_LIMIT_PER_GROUP`` → ``per_group``
 - ``SESSION_RATE_LIMIT_INTERVAL`` → ``default_interval``
 - ``SESSION_RATE_LIMIT_CLEANUP_TIMEOUT`` → ``cleanup_timeout``
 - ``SESSION_RATE_LIMIT_GROUP_CONCURRENCY`` → ``group_concurrency``
 
-:class:`AdaptiveRateLimitConfig <recado.config.models.AdaptiveRateLimitConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`AdaptiveRateLimitConfig <recadero.config.models.AdaptiveRateLimitConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Adaptive rate limiting (:ref:`docs <adaptive-rate-limiting>`).
 
 Set ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to enable and configure other parameters. It needs
 ``SESSION_RATE_LIMIT_PER_GROUP=true`` as well, since adaptive paces a group at a time; without it
-:func:`load_config <recado.config.loader.load_config>` raises
-:class:`ConfigValidationError <recado.exceptions.ConfigValidationError>`.
+:func:`load_config <recadero.config.loader.load_config>` raises
+:class:`ConfigValidationError <recadero.exceptions.ConfigValidationError>`.
 
 - ``SESSION_RATE_LIMIT_ADAPTIVE_MIN_INTERVAL`` → ``min_interval``
 - ``SESSION_RATE_LIMIT_ADAPTIVE_MAX_INTERVAL`` → ``max_interval``
@@ -185,8 +185,8 @@ Set ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to enable and configure other p
 - ``SESSION_RATE_LIMIT_ADAPTIVE_RESPECT_RETRY_AFTER`` → ``respect_retry_after``
 - ``SESSION_RATE_LIMIT_ADAPTIVE_INHERIT_RETRY_TRIGGERS`` → ``inherit_retry_triggers``
 
-:class:`SchedulerConfig <recado.config.models.SchedulerConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`SchedulerConfig <recadero.config.models.SchedulerConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Request scheduler behavior.
 
@@ -195,8 +195,8 @@ Request scheduler behavior.
 - ``SCHEDULER_CLOSE_TIMEOUT`` → ``close_timeout``
 - ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (throttles the entrypoints; not a hard cap)
 
-:class:`ExecutionConfig <recado.config.models.ExecutionConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`ExecutionConfig <recadero.config.models.ExecutionConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Execution and shutdown behavior.
 
@@ -207,8 +207,8 @@ Execution and shutdown behavior.
 - ``EXECUTION_MAX_RETAINED_ERRORS`` → ``max_retained_errors`` (:ref:`docs <unhandled-errors>`)
 - ``EXECUTION_LOG_LEVEL`` → ``log_level``
 
-:class:`PipelineConfig <recado.config.models.PipelineConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+:class:`PipelineConfig <recadero.config.models.PipelineConfig>`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Pipeline dispatching behavior.
 

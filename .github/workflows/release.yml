@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/recado
+      url: https://pypi.org/p/recadero
     permissions:
       id-token: write
 

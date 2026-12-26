@@ -1385,7 +1385,7 @@ wheels = [
 ]
 
 [[package]]
-name = "recado"
+name = "recadero"
 version = "0.18.0"
 source = { editable = "." }
 dependencies = [

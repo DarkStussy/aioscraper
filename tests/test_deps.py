@@ -7,11 +7,11 @@ from typing import Any
 
 import pytest
 
-from recado import Recado, RunResult
-from recado._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
-from recado._helpers.func import get_func_kwargs
-from recado.types import Request, RequestHandler, Response, ScheduleRequest
-from tests.mocks import MockRecado, make_response
+from recadero import Recadero, RunResult
+from recadero._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
+from recadero._helpers.func import get_func_kwargs
+from recadero.types import Request, RequestHandler, Response, ScheduleRequest
+from tests.mocks import MockRecadero, make_response
 
 
 class Entrypoint:
@@ -28,7 +28,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_dependencies(mock_app: MockRecado):
+async def test_dependencies(mock_app: MockRecadero):
     response_data = {"status": "OK"}
     mock_app.server.add("https://api.test.com/deps", handler=lambda _: response_data)
 
@@ -48,16 +48,16 @@ async def test_dependencies(mock_app: MockRecado):
 @pytest.mark.parametrize("name", sorted(RESERVED_DEPENDENCIES))
 def test_add_dependencies_rejects_a_reserved_name(name: str):
     with pytest.raises(ValueError, match=f"Dependency names reserved by the framework: {name}"):
-        Recado().add_dependencies(**{name: "registered"})
+        Recadero().add_dependencies(**{name: "registered"})
 
 
 def test_schedule_is_reserved_before_anything_is_passed_under_it():
     with pytest.raises(ValueError, match=r"Dependency names reserved by the framework: schedule$"):
-        Recado().add_dependencies(schedule="registered")
+        Recadero().add_dependencies(schedule="registered")
 
 
 @pytest.mark.asyncio
-async def test_config_stays_overridable(mock_app: MockRecado):
+async def test_config_stays_overridable(mock_app: MockRecadero):
     captured = {}
 
     async def entrypoint(config: object = None):
@@ -72,7 +72,7 @@ async def test_config_stays_overridable(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_a_reserved_name_written_into_the_mapping_fails_the_start(mock_app: MockRecado):
+async def test_a_reserved_name_written_into_the_mapping_fails_the_start(mock_app: MockRecadero):
     """add_dependencies is not the only way in: dependencies is a public attribute."""
     mock_app.dependencies["pipeline"] = "registered"
     seen = []
@@ -96,7 +96,7 @@ def test_cb_kwargs_rejects_a_callback_argument(name: str):
         Request("https://api.test.com/deps", cb_kwargs={name: "mine"})
 
 
-async def _run_request(app: MockRecado, request: Request) -> RunResult:
+async def _run_request(app: MockRecadero, request: Request) -> RunResult:
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(request)
@@ -106,7 +106,7 @@ async def _run_request(app: MockRecado, request: Request) -> RunResult:
 
 
 @pytest.mark.parametrize("name", sorted(CALLBACK_ARGUMENTS))
-async def test_a_reserved_name_added_later_is_rejected_when_scheduled(mock_app: MockRecado, name: str):
+async def test_a_reserved_name_added_later_is_rejected_when_scheduled(mock_app: MockRecadero, name: str):
     """Through the dict the request was built from: it is the same object."""
     cb_kwargs: dict[str, Any] = {"page": 1}
     request = Request("https://api.test.com/deps", cb_kwargs=cb_kwargs)
@@ -119,7 +119,7 @@ async def test_a_reserved_name_added_later_is_rejected_when_scheduled(mock_app: 
 
 
 @pytest.mark.parametrize("when", ["before", "after", "instead"])
-async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_app: MockRecado, when: str):
+async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_app: MockRecadero, when: str):
     """Before the request is sent, once it has come back, and with nothing sent at all."""
     if when != "instead":
         mock_app.server.add("https://api.test.com/deps", handler=lambda _: {}, repeat=1)
@@ -157,7 +157,7 @@ async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_a
     assert (result.requests_failed, result.requests_succeeded) == (1, 0)
 
 
-async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_app: MockRecado):
+async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/deps", handler=lambda _: {})
     failures: list[Exception] = []
 
@@ -179,7 +179,7 @@ async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_app:
 
 
 @pytest.mark.asyncio
-async def test_cb_kwargs_wins_over_a_dependency(mock_app: MockRecado):
+async def test_cb_kwargs_wins_over_a_dependency(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/deps", handler=lambda _: {})
     captured = {}
 

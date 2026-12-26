@@ -2,8 +2,8 @@ from typing import Any
 
 import pytest
 
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -27,7 +27,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_cookies_passed_to_server(mock_app: MockRecado):
+async def test_cookies_passed_to_server(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/cookies",
         handler=lambda r: {"session": r.cookies.get("session")},
@@ -45,7 +45,7 @@ async def test_cookies_passed_to_server(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_cookies_received_from_server(mock_app: MockRecado):
+async def test_cookies_received_from_server(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/cookies",
         handler=lambda _: MockResponse(json={"ok": True}, headers={"Set-Cookie": "token=xyz; Path=/"}),

@@ -3,7 +3,7 @@ from dataclasses import fields
 
 import pytest
 
-from recado.config.models import (
+from recadero.config.models import (
     AdaptiveRateLimitConfig,
     BackoffStrategy,
     Config,
@@ -15,7 +15,7 @@ from recado.config.models import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.exceptions import ConfigValidationError, ConnectionFailed, TransportTimeout
+from recadero.exceptions import ConfigValidationError, ConnectionFailed, TransportTimeout
 
 
 class TestSessionConfig:

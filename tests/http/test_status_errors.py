@@ -1,8 +1,8 @@
 import pytest
 
-from recado.exceptions import HTTPException
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.exceptions import HTTPException
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -31,7 +31,7 @@ class Entrypoint:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [400, 404, 500])
-async def test_status_errors_raise_http_exception(mock_app: MockRecado, status: int):
+async def test_status_errors_raise_http_exception(mock_app: MockRecadero, status: int):
     mock_app.server.add(f"https://api.test.com/{status}", handler=lambda _: MockResponse(status=status))
 
     entrypoint = Entrypoint(status)
@@ -47,7 +47,7 @@ async def test_status_errors_raise_http_exception(mock_app: MockRecado, status: 
 
 
 @pytest.mark.asyncio
-async def test_status_ok_calls_callback(mock_app: MockRecado):
+async def test_status_ok_calls_callback(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/200", handler=lambda _: {"ok": True})
 
     entrypoint = Entrypoint(200)

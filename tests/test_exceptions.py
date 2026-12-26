@@ -6,10 +6,10 @@ from typing import Callable
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from recado.exceptions import (
+from recadero.exceptions import (
     ConnectionFailed,
     HTTPException,
-    RecadoError,
+    RecaderoError,
     ResponseTooLarge,
     StreamConsumed,
     TransportError,
@@ -40,14 +40,14 @@ EXCEPTIONS = (
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_the_message_is_in_args(build: Callable[[], RecadoError]):
+def test_the_message_is_in_args(build: Callable[[], RecaderoError]):
     exception = build()
 
     assert exception.args == (str(exception),)
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_survives_pickling(build: Callable[[], RecadoError]):
+def test_survives_pickling(build: Callable[[], RecaderoError]):
     exception = build()
     exception.add_note("context worth keeping")
 
@@ -59,7 +59,7 @@ def test_survives_pickling(build: Callable[[], RecadoError]):
 
 
 @pytest.mark.parametrize("build", EXCEPTIONS)
-def test_survives_deepcopy(build: Callable[[], RecadoError]):
+def test_survives_deepcopy(build: Callable[[], RecaderoError]):
     exception = build()
     exception.add_note("context worth keeping")
 

@@ -1,5 +1,5 @@
 """
-Recado inside a FastAPI service: one app for the life of the process.
+Recadero inside a FastAPI service: one app for the life of the process.
 
 The host framework's lifespan starts and stops it, routes hand it work through a queue, and both
 the queue and the result store reach the callbacks through add_dependencies. Nothing here is
@@ -7,7 +7,7 @@ FastAPI-specific: any framework with a startup/shutdown hook wires up the same w
 
 Requires fastapi:
 
-    $ pip install "recado[aiohttp]" "fastapi[standard]"
+    $ pip install "recadero[aiohttp]" "fastapi[standard]"
 
 Run it:
 
@@ -27,7 +27,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, HTTPException
 from fastapi import Request as WebRequest
 
-from recado import Recado, Request, Response, ScheduleRequest
+from recadero import Recadero, Request, Response, ScheduleRequest
 
 logger = logging.getLogger("web_service")
 
@@ -64,17 +64,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     queue: asyncio.Queue[str] = asyncio.Queue()
     stars: Stars = {}
 
-    recado_app = Recado(track_repos)
-    recado_app.add_dependencies(queue=queue, stars=stars)
+    recadero_app = Recadero(track_repos)
+    recadero_app.add_dependencies(queue=queue, stars=stars)
     # start() returns immediately; the app runs alongside the server
-    recado_app.start()
+    recadero_app.start()
 
     app.state.queue = queue
     app.state.stars = stars
     try:
         yield
     finally:
-        await recado_app.shutdown()
+        await recadero_app.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)

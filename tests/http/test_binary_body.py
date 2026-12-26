@@ -2,8 +2,8 @@ from typing import Any
 
 import pytest
 
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 
 class Entrypoint:
@@ -27,7 +27,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_binary_body_sent_as_bytes(mock_app: MockRecado):
+async def test_binary_body_sent_as_bytes(mock_app: MockRecadero):
     payload = bytes(range(256)) * 4  # 1 KB of binary data
     seen_body: bytes | None = None
 

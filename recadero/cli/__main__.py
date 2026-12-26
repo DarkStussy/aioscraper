@@ -1,0 +1,113 @@
+import asyncio
+import inspect
+import logging
+from dataclasses import replace
+from typing import Callable, Sequence
+
+from recadero.config import ErrorPolicy
+from recadero.core import Recadero, run
+from recadero.exceptions import CLIError
+
+from ._args import parse_args
+from ._entrypoint import resolve_entrypoint_factory
+
+logger = logging.getLogger("recadero.cli")
+
+
+def _uvloop_factory() -> Callable[[], asyncio.AbstractEventLoop]:
+    try:
+        import uvloop  # type: ignore[reportMissingImports]
+    except ModuleNotFoundError as exc:
+        raise CLIError("uvloop is not installed. Install it to use the --uvloop flag.") from exc
+
+    logger.info("uvloop event loop enabled")
+    return uvloop.new_event_loop
+
+
+async def _run(
+    entrypoint: str,
+    concurrent_requests: int | None = None,
+    pending_requests: int | None = None,
+    *,
+    allow_partial_success: bool = False,
+) -> int:
+    logger.debug("Resolving entrypoint: %s", entrypoint)
+    init = resolve_entrypoint_factory(entrypoint)
+    app: Recadero = await init() if inspect.iscoroutinefunction(init) else init()
+
+    if concurrent_requests is not None or pending_requests is not None:
+        logger.info(
+            "Overriding scheduler config: concurrent_requests=%s, pending_requests=%s",
+            concurrent_requests or "default",
+            pending_requests or "default",
+        )
+        overrides = {
+            name: value
+            for name, value in (
+                ("concurrent_requests", concurrent_requests),
+                ("pending_requests", pending_requests),
+            )
+            if value is not None
+        }
+        app.config = replace(
+            app.config,
+            scheduler=replace(app.config.scheduler, **overrides),
+        )
+
+    logger.info("Starting app from entrypoint: %s", entrypoint)
+    result = await run(app)
+
+    fail_on_error = not allow_partial_success and app.config.execution.on_error is ErrorPolicy.FAIL
+    counts = result.error_counts
+    if counts:
+        # Summary only: each error was already logged with its traceback where it happened.
+        summary = ", ".join(f"{context}={count}" for context, count in sorted(counts.items()))
+        logger.log(
+            logging.ERROR if fail_on_error else logging.WARNING,
+            "Finished with %d unhandled error(s): %s",
+            result.total_errors,
+            summary,
+        )
+
+    if result.interrupted:
+        logger.info("Stopped by signal")
+        return 130
+
+    # --allow-partial-success and ErrorPolicy.LOG waive recorded errors, not an unfinished run:
+    # work still queued when the budget expired was never attempted.
+    if result.timed_out:
+        logger.error("Stopped by execution timeout (%0.10gs)", app.config.execution.timeout)
+        return 124
+
+    if result.canceled:
+        logger.error("Canceled before the run finished")
+        return 1
+
+    return 1 if counts and fail_on_error else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+
+    try:
+        if args.logging:
+            logging.basicConfig(level=args.log_level)
+            logger.info("Logging enabled at level: %s", args.log_level)
+
+        # Not asyncio.run: it takes a loop_factory only from Python 3.12
+        with asyncio.Runner(loop_factory=_uvloop_factory() if args.uvloop else None) as runner:
+            return runner.run(
+                _run(
+                    args.entrypoint,
+                    concurrent_requests=args.concurrent_requests,
+                    pending_requests=args.pending_requests,
+                    allow_partial_success=args.allow_partial_success,
+                ),
+            )
+    except KeyboardInterrupt:
+        logger.info("Interrupted, shutting down...")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

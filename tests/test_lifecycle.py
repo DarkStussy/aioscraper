@@ -4,15 +4,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from recado._helpers.asyncio import execute_coroutines
-from recado.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-from recado.core import Recado
-from recado.exceptions import RecadoError
-from recado.types import GroupPolicy, Request, ScheduleRequest
+from recadero._helpers.asyncio import execute_coroutines
+from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recadero.core import Recadero
+from recadero.exceptions import RecaderoError
+from recadero.types import GroupPolicy, Request, ScheduleRequest
 
 
-def _app(run: Callable[[], Coroutine[Any, Any, None]] | None = None, **kwargs) -> Recado:
-    app = Recado(**kwargs)
+def _app(run: Callable[[], Coroutine[Any, Any, None]] | None = None, **kwargs) -> Recadero:
+    app = Recadero(**kwargs)
     app._run = run or AsyncMock()
     return app
 
@@ -39,7 +39,7 @@ async def test_start_after_close_is_rejected():
 async def test_reentering_the_context_is_rejected():
     events = []
 
-    async def lifespan(_: Recado):
+    async def lifespan(_: Recadero):
         events.append("startup")
         yield
         events.append("shutdown")
@@ -107,7 +107,7 @@ async def test_close_is_idempotent():
 async def test_concurrent_entry_sets_the_lifespan_up_once():
     started = 0
 
-    async def lifespan(_: Recado):
+    async def lifespan(_: Recadero):
         nonlocal started
         started += 1
         await asyncio.sleep(0)
@@ -166,7 +166,7 @@ async def test_start_during_startup_is_rejected():
         runs += 1
         await asyncio.Event().wait()
 
-    async def lifespan(_: Recado):
+    async def lifespan(_: Recadero):
         await release_lifespan.wait()
         yield
 
@@ -195,7 +195,7 @@ async def test_close_waits_for_an_unfinished_startup():
         finally:
             canceled.set()
 
-    async def lifespan(_: Recado):
+    async def lifespan(_: Recadero):
         await release_lifespan.wait()
         yield
 
@@ -245,7 +245,7 @@ async def test_wait_in_flight_is_not_canceled_by_close():
             await release_teardown.wait()
             app._error_collector.record("close", RuntimeError("teardown failed"))
 
-    app: Recado = _app(run)
+    app: Recadero = _app(run)
     app.start()
     await asyncio.sleep(0)
 
@@ -306,7 +306,7 @@ async def test_wait_during_close_reports_errors_recorded_by_teardown():
             await release_teardown.wait()
             app._error_collector.record("close", RuntimeError("teardown failed"))
 
-    app: Recado = _app(run)
+    app: Recadero = _app(run)
     app.start()
     await asyncio.sleep(0)
 
@@ -386,7 +386,7 @@ async def test_a_teardown_failing_twice_with_a_base_exception_raises_both():
     assert closed == ["session"]
 
 
-async def _wait_or_flag_hang(app: Recado, hung: list[bool]):
+async def _wait_or_flag_hang(app: Recadero, hung: list[bool]):
     "Flagged, not failed: close() would raise the run's error over pytest.fail."
     try:
         await asyncio.wait_for(app.wait(), timeout=2.0)
@@ -399,7 +399,7 @@ async def test_a_failing_group_by_stops_an_entrypoint_blocked_on_admission():
     def group_by(request: Request) -> GroupPolicy:
         raise ValueError("broken grouping")
 
-    app = Recado(
+    app = Recadero(
         config=Config(
             scheduler=SchedulerConfig(ready_queue_max_size=1),
             session=SessionConfig(rate_limit=RateLimitConfig(per_group=True)),
@@ -416,7 +416,7 @@ async def test_a_failing_group_by_stops_an_entrypoint_blocked_on_admission():
 
     hung: list[bool] = []
     # close() re-raises the run's error
-    with pytest.raises(RecadoError, match="group_by failed") as exc_info:
+    with pytest.raises(RecaderoError, match="group_by failed") as exc_info:
         async with app:
             await _wait_or_flag_hang(app, hung)
 
@@ -429,7 +429,7 @@ async def test_a_failing_group_by_stops_an_entrypoint_that_never_returns():
     def group_by(request: Request) -> GroupPolicy:
         raise ValueError("broken grouping")
 
-    app = Recado(
+    app = Recadero(
         config=Config(session=SessionConfig(rate_limit=RateLimitConfig(per_group=True))),
         group_by=group_by,
     )
@@ -445,7 +445,7 @@ async def test_a_failing_group_by_stops_an_entrypoint_that_never_returns():
             raise
 
     hung: list[bool] = []
-    with pytest.raises(RecadoError, match="group_by failed"):
+    with pytest.raises(RecaderoError, match="group_by failed"):
         async with app:
             await _wait_or_flag_hang(app, hung)
 
@@ -454,7 +454,7 @@ async def test_a_failing_group_by_stops_an_entrypoint_that_never_returns():
 
 
 async def test_close_waits_for_entrypoint_cleanup(caplog: pytest.LogCaptureFixture):
-    app = Recado()
+    app = Recadero()
     started = asyncio.Event()
     cleaned: list[bool] = []
 

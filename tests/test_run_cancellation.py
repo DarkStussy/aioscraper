@@ -5,8 +5,8 @@ from time import monotonic
 
 import pytest
 
-from recado import Recado
-from recado.config import (
+from recadero import Recadero
+from recadero.config import (
     Config,
     ExecutionConfig,
     RateLimitConfig,
@@ -14,9 +14,9 @@ from recado.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.core.session import BaseRequestContextManager, BaseSession
-from recado.exceptions import ConnectionFailed
-from recado.types import Request, Response, ScheduleRequest
+from recadero.core.session import BaseRequestContextManager, BaseSession
+from recadero.exceptions import ConnectionFailed
+from recadero.types import Request, Response, ScheduleRequest
 from tests.helpers import wait_for
 from tests.mocks import make_response
 
@@ -60,8 +60,8 @@ def _app(
     timeout: float | None = None,
     pending_requests: int = 1,
     ready_queue_max_size: int = 0,
-) -> Recado:
-    return Recado(
+) -> Recadero:
+    return Recadero(
         config=Config(
             scheduler=SchedulerConfig(
                 concurrent_requests=concurrent_requests,
@@ -431,7 +431,7 @@ async def test_a_failure_keeps_the_retries_and_follow_ups_of_accepted_requests()
             return context
 
     session = FlakySession()
-    app = Recado(
+    app = Recadero(
         config=Config(session=SessionConfig(retry=RequestRetryConfig(attempts=1, base_delay=0.05))),
         sessionmaker_factory=lambda _: lambda: session,
     )

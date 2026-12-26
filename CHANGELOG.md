@@ -2,35 +2,35 @@
 
 ## 0.18.0 (2026-12-26)
 
-The project is renamed from aioscraper to recado: it is a framework for sending requests to APIs in bulk, not a scraper. Apart from the names and what is listed below, nothing behaves differently. The old names have no aliases.
+The project is renamed from aioscraper to recadero: it is a framework for sending requests to APIs in bulk, not a scraper. Apart from the names and what is listed below, nothing behaves differently. The old names have no aliases.
 
 ### Migrating from aioscraper 0.17
-- Replace the `aioscraper` dependency with `recado`, extras included: `aioscraper[aiohttp]` becomes `recado[aiohttp]`.
+- Replace the `aioscraper` dependency with `recadero`, extras included: `aioscraper[aiohttp]` becomes `recadero[aiohttp]`.
 - Replace the names:
 
-  | aioscraper 0.17 | recado 0.18 |
+  | aioscraper 0.17 | recadero 0.18 |
   | --- | --- |
-  | `import aioscraper` | `import recado` |
-  | `AIOScraper` | `Recado` |
+  | `import aioscraper` | `import recadero` |
+  | `AIOScraper` | `Recadero` |
   | `run_scraper` | `run` |
   | `@scraper`, `scraper(func)` | `@app.entrypoint`, `app.entrypoint(func)` |
-  | `AIOScraper.scrapers` | `Recado.entrypoints` |
-  | `AIOScraperException` | `RecadoError` |
-  | `aioscraper.core.ScraperError` | `recado.core.RunError` |
-  | `aioscraper.types.Scraper` | `recado.types.Entrypoint` |
-  | `aioscraper.core.scraper` | `recado.core.app` |
-  | `aioscraper.types.scraper` | `recado.types.app` |
+  | `AIOScraper.scrapers` | `Recadero.entrypoints` |
+  | `AIOScraperException` | `RecaderoError` |
+  | `aioscraper.core.ScraperError` | `recadero.core.RunError` |
+  | `aioscraper.types.Scraper` | `recadero.types.Entrypoint` |
+  | `aioscraper.core.scraper` | `recadero.core.app` |
+  | `aioscraper.types.scraper` | `recadero.types.app` |
 
 - `run` is a short name: a function of your own called `run` in the same module hides it.
-- Run `recado` instead of `aioscraper` on the command line. Without `:attr` it looks for an `app` attribute instead of `scraper`: rename the variable, or pass `module:scraper`.
+- Run `recadero` instead of `aioscraper` on the command line. Without `:attr` it looks for an `app` attribute instead of `scraper`: rename the variable, or pass `module:scraper`.
 - Rename a dependency called `schedule`.
-- Loggers are named `recado.*` instead of `aioscraper.*`. Logging configuration that names the old ones silently stops applying.
+- Loggers are named `recadero.*` instead of `aioscraper.*`. Logging configuration that names the old ones silently stops applying.
 - Update dotted paths kept in configuration, such as `aioscraper.exceptions.TransportTimeout` in `SESSION_RETRY_EXCEPTIONS`. The names of the environment variables are the same.
 
 ### Changed
-- **BREAKING:** the package, the import name and the CLI command are `recado`.
+- **BREAKING:** the package, the import name and the CLI command are `recadero`.
 - **BREAKING:** the public names in the table above are replaced.
-- **BREAKING:** an application is no longer callable. `Recado.entrypoint` registers an entrypoint and returns it, as `AIOScraper.__call__` did.
+- **BREAKING:** an application is no longer callable. `Recadero.entrypoint` registers an entrypoint and returns it, as `AIOScraper.__call__` did.
 - **BREAKING:** the CLI looks for an `app` attribute when the entrypoint names none.
 - **BREAKING:** `schedule` is a reserved name: `add_dependencies` raises `ValueError` on it. Nothing is passed under it yet.
 

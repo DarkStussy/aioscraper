@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
 
-from recado.config import (
+from recadero.config import (
     AdaptiveRateLimitConfig,
     Config,
     RateLimitConfig,
@@ -13,15 +13,15 @@ from recado.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.core.request_manager import RequestManager
-from recado.core.session import BaseRequestContextManager, BaseSession
-from recado.core.stats import RunStats
-from recado.exceptions import HTTPException
-from recado.holders import MiddlewareHolder
-from recado.types import Request, RequestHandler, Response, ScheduleRequest
-from recado.types.session import Attempt
+from recadero.core.request_manager import RequestManager
+from recadero.core.session import BaseRequestContextManager, BaseSession
+from recadero.core.stats import RunStats
+from recadero.exceptions import HTTPException
+from recadero.holders import MiddlewareHolder
+from recadero.types import Request, RequestHandler, Response, ScheduleRequest
+from recadero.types.session import Attempt
 from tests.helpers import wait_and_settle, wait_for
-from tests.mocks import MockRecado, MockResponse, make_response
+from tests.mocks import MockRecadero, MockResponse, make_response
 
 # never over within a test: whatever is sent under it was let through
 FOREVER = "60"
@@ -534,7 +534,7 @@ async def test_a_later_retry_after_extends_the_pause():
     await manager.close()
 
 
-def _configure(app: MockRecado, *, retry: RequestRetryConfig):
+def _configure(app: MockRecadero, *, retry: RequestRetryConfig):
     # the interval has the worker asleep when the 429 lands, so that the pause comes before the sentinel
     rate_limit = RateLimitConfig(per_group=True, default_interval=0.05, adaptive=AdaptiveRateLimitConfig())
     app.config = Config(
@@ -543,7 +543,7 @@ def _configure(app: MockRecado, *, retry: RequestRetryConfig):
     )
 
 
-async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_app: MockRecado):
+async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_app: MockRecadero):
     mock_app.server.add(
         f"{API}/only",
         handler=lambda _: MockResponse(status=429, headers={"Retry-After": FOREVER}),
@@ -565,7 +565,7 @@ async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_app:
     assert error.exception.status_code == 429
 
 
-async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_app: MockRecado):
+async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_app: MockRecadero):
     responses = iter((MockResponse(status=429, headers={"Retry-After": "0.4"}), MockResponse(text="ok")))
     mock_app.server.add(f"{API}/only", handler=lambda _: next(responses), repeat=2)
 
@@ -580,7 +580,7 @@ async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_app: MockRecado):
     assert (result.requests_retried, result.requests_succeeded) == (1, 1)
 
 
-async def test_a_timeout_cuts_a_pause_short(mock_app: MockRecado):
+async def test_a_timeout_cuts_a_pause_short(mock_app: MockRecadero):
     """Work is left here, so the run has to wait for it, up to its own deadline."""
     mock_app.server.add(
         f"{API}/item",

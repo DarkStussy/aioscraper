@@ -1,5 +1,5 @@
-from recado._helpers.http import parse_retry_after
-from recado.exceptions import HTTPException
+from recadero._helpers.http import parse_retry_after
+from recadero.exceptions import HTTPException
 
 
 def test_parse_retry_after_seconds():

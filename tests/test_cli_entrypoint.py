@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from recado.cli.__main__ import _run, main
-from recado.cli._entrypoint import resolve_entrypoint_factory
-from recado.core import Recado, run
-from recado.exceptions import CLIError, ConfigValidationError
+from recadero.cli.__main__ import _run, main
+from recadero.cli._entrypoint import resolve_entrypoint_factory
+from recadero.core import Recadero, run
+from recadero.exceptions import CLIError, ConfigValidationError
 
 
 def _write_module(tmp_path: Path, code: str) -> Path:
@@ -23,56 +23,56 @@ def test_resolve_instance(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
 
     app = resolve_entrypoint_factory(str(path))()
-    assert isinstance(app, Recado)
+    assert isinstance(app, Recadero)
 
 
 def test_resolve_factory_with_attr(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
+        from recadero import Recadero
         def make():
-            return Recado()
+            return Recadero()
         """,
     )
 
     app = resolve_entrypoint_factory(f"{path}:make")()
-    assert isinstance(app, Recado)
+    assert isinstance(app, Recadero)
 
 
 def test_resolve_factory_default_attr(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
+        from recadero import Recadero
         def app():
-            return Recado()
+            return Recadero()
         """,
     )
 
     app = resolve_entrypoint_factory(str(path))()
-    assert isinstance(app, Recado)
+    assert isinstance(app, Recadero)
 
 
 async def test_resolve_async_factory(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
+        from recadero import Recadero
         async def build():
-            return Recado()
+            return Recadero()
         """,
     )
 
     init = resolve_entrypoint_factory(f"{path}:build")
     app = await init()
-    assert isinstance(app, Recado)
+    assert isinstance(app, Recadero)
 
 
 def test_factory_returns_wrong_type(tmp_path: Path):
@@ -99,8 +99,8 @@ def test_relative_module_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
     # simulate running from parent dir
@@ -108,7 +108,7 @@ def test_relative_module_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     rel_path = Path(tmp_path.name) / path.name
 
     app = resolve_entrypoint_factory(str(rel_path))()
-    assert isinstance(app, Recado)
+    assert isinstance(app, Recadero)
 
 
 def test_resolve_entrypoint_missing_module_raises():
@@ -123,8 +123,8 @@ async def test_scheduler_override_is_validated(tmp_path: Path, concurrent_reques
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
 
@@ -137,19 +137,19 @@ async def test_scheduler_override_applies(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
 
     captured: dict[str, int] = {}
 
-    async def capture(app: Recado):
+    async def capture(app: Recadero):
         captured["concurrent_requests"] = app.config.scheduler.concurrent_requests
         captured["pending_requests"] = app.config.scheduler.pending_requests
         return await run(app)
 
-    with patch("recado.cli.__main__.run", capture):
+    with patch("recadero.cli.__main__.run", capture):
         await _run(str(path), concurrent_requests=7)
 
     assert captured == {"concurrent_requests": 7, "pending_requests": 1}
@@ -174,18 +174,18 @@ def test_uvloop_flag_picks_the_event_loop(
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
     monkeypatch.setitem(sys.modules, "uvloop", _FakeUvloop("uvloop"))
     loops: list[asyncio.AbstractEventLoop] = []
 
-    async def capture(app: Recado):
+    async def capture(app: Recadero):
         loops.append(asyncio.get_running_loop())
         return await run(app)
 
-    with patch("recado.cli.__main__.run", capture):
+    with patch("recadero.cli.__main__.run", capture):
         assert main([str(path), *flags]) == 0
 
     assert [isinstance(loop, _FakeUvloop.Loop) for loop in loops] == [on_uvloop]
@@ -196,8 +196,8 @@ def test_uvloop_flag_leaves_other_threads_on_asyncio(tmp_path: Path, monkeypatch
     path = _write_module(
         tmp_path,
         """
-        from recado import Recado
-        app = Recado()
+        from recadero import Recadero
+        app = Recadero()
         """,
     )
     monkeypatch.setitem(sys.modules, "uvloop", _FakeUvloop("uvloop"))
@@ -206,12 +206,12 @@ def test_uvloop_flag_leaves_other_threads_on_asyncio(tmp_path: Path, monkeypatch
     async def running_loop() -> asyncio.AbstractEventLoop:
         return asyncio.get_running_loop()
 
-    async def capture(app: Recado):
+    async def capture(app: Recadero):
         loops["run"] = await running_loop()
         loops["thread"] = await asyncio.to_thread(lambda: asyncio.run(running_loop()))
         return await run(app)
 
-    with patch("recado.cli.__main__.run", capture):
+    with patch("recadero.cli.__main__.run", capture):
         assert main([str(path), "--uvloop"]) == 0
 
     assert isinstance(loops["run"], _FakeUvloop.Loop)

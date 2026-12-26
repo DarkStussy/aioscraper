@@ -1,5 +1,5 @@
 [project]
-name = "recado"
+name = "recadero"
 version = "0.18.0"
 authors = [{ name = "darkstussy" }, ]
 description = "Async Python framework for large-scale API data collection: JSON/REST fan-out with adaptive rate limiting, retries, priority queues and pipelines."
@@ -27,8 +27,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/darkstussy/recado"
-Issues = "https://github.com/darkstussy/recado/issues"
+Homepage = "https://github.com/darkstussy/recadero"
+Issues = "https://github.com/darkstussy/recadero/issues"
 
 [project.optional-dependencies]
 uvloop = [
@@ -48,14 +48,14 @@ httpx2 = [
 ]
 
 [project.scripts]
-recado = "recado.cli:main"
+recadero = "recadero.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["recado"]
+packages = ["recadero"]
 
 [dependency-groups]
 dev = [
@@ -68,7 +68,7 @@ dev = [
 ]
 
 [tool.coverage.run]
-source = ["recado"]
+source = ["recadero"]
 branch = true
 
 [tool.coverage.report]

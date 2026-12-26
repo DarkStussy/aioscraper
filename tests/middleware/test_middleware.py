@@ -2,9 +2,9 @@ from typing import Callable
 
 import pytest
 
-from recado.config import BackoffStrategy, Config, RequestRetryConfig, SessionConfig
-from recado.exceptions import HTTPException
-from recado.types import (
+from recadero.config import BackoffStrategy, Config, RequestRetryConfig, SessionConfig
+from recadero.exceptions import HTTPException
+from recadero.types import (
     Request,
     RequestHandler,
     RequestMiddleware,
@@ -12,7 +12,7 @@ from recado.types import (
     Response,
     ScheduleRequest,
 )
-from tests.mocks import MockRecado, MockResponse
+from tests.mocks import MockRecadero, MockResponse
 
 
 class MiddlewareEntrypoint:
@@ -35,11 +35,11 @@ class MiddlewareEntrypoint:
         self.exception_seen = isinstance(exc, HTTPException)
 
 
-def register_via_decorator(app: MockRecado, factory: RequestMiddlewareFactory):
+def register_via_decorator(app: MockRecadero, factory: RequestMiddlewareFactory):
     app.middleware(factory)
 
 
-def register_via_add(app: MockRecado, factory: RequestMiddlewareFactory):
+def register_via_add(app: MockRecadero, factory: RequestMiddlewareFactory):
     app.middleware.add(factory)
 
 
@@ -52,8 +52,8 @@ def register_via_add(app: MockRecado, factory: RequestMiddlewareFactory):
     ],
 )
 async def test_middleware(
-    mock_app: MockRecado,
-    register: Callable[[MockRecado, RequestMiddlewareFactory], None],
+    mock_app: MockRecadero,
+    register: Callable[[MockRecadero, RequestMiddlewareFactory], None],
 ):
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
     mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
@@ -93,7 +93,7 @@ async def test_middleware(
 
 
 @pytest.mark.asyncio
-async def test_middleware_registration_order_controls_wrapping(mock_app: MockRecado):
+async def test_middleware_registration_order_controls_wrapping(mock_app: MockRecadero):
     """First registered middleware is the outermost wrapper."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
@@ -135,7 +135,7 @@ async def test_middleware_registration_order_controls_wrapping(mock_app: MockRec
 
 
 @pytest.mark.asyncio
-async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_app: MockRecado):
+async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_app: MockRecadero):
     """Middleware that returns without calling call_next short-circuits dispatch and callback."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
@@ -165,7 +165,7 @@ async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_app: Mo
 
 
 @pytest.mark.asyncio
-async def test_middleware_catches_exception_skips_errback(mock_app: MockRecado):
+async def test_middleware_catches_exception_skips_errback(mock_app: MockRecadero):
     """Middleware that catches the exception and returns None should skip the errback."""
     mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
@@ -200,7 +200,7 @@ async def test_middleware_catches_exception_skips_errback(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_middleware_reads_response_body_lazily_after_call_next(mock_app: MockRecado):
+async def test_middleware_reads_response_body_lazily_after_call_next(mock_app: MockRecadero):
     """Middleware can consume the response body after ``call_next`` returns.
 
     The response context manager is kept open by the per-request AsyncExitStack
@@ -239,7 +239,7 @@ async def test_middleware_reads_response_body_lazily_after_call_next(mock_app: M
 
 
 @pytest.mark.asyncio
-async def test_outer_middleware_catches_inner_exception(mock_app: MockRecado):
+async def test_outer_middleware_catches_inner_exception(mock_app: MockRecadero):
     """Outer middleware can catch an exception raised by an inner middleware (or dispatch)."""
     mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
@@ -286,7 +286,7 @@ async def test_outer_middleware_catches_inner_exception(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_app: MockRecado):
+async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_app: MockRecadero):
     """When an inner middleware returns ``None``, the outer sees ``None`` from ``call_next``."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
@@ -329,7 +329,7 @@ async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_app:
 
 
 @pytest.mark.asyncio
-async def test_middleware_factory_receives_dependencies(mock_app: MockRecado):
+async def test_middleware_factory_receives_dependencies(mock_app: MockRecadero):
     """Middleware factories receive injected dependencies via parameter names."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
@@ -361,7 +361,7 @@ async def test_middleware_factory_receives_dependencies(mock_app: MockRecado):
     assert callable(captured["schedule_request"])
 
 
-def _retry_everything(app: MockRecado, attempts: int = 1):
+def _retry_everything(app: MockRecadero, attempts: int = 1):
     app.config = Config(
         session=SessionConfig(
             retry=RequestRetryConfig(
@@ -376,7 +376,7 @@ def _retry_everything(app: MockRecado, attempts: int = 1):
 
 
 @pytest.mark.asyncio
-async def test_middleware_failure_reaches_the_retry_policy(mock_app: MockRecado):
+async def test_middleware_failure_reaches_the_retry_policy(mock_app: MockRecadero):
     """A middleware turning a 200 into a failure is a failure of the attempt, not of the response."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"}, repeat=2)
 
@@ -417,7 +417,7 @@ async def test_middleware_failure_reaches_the_retry_policy(mock_app: MockRecado)
 
 
 @pytest.mark.asyncio
-async def test_callback_failure_is_not_retried(mock_app: MockRecado):
+async def test_callback_failure_is_not_retried(mock_app: MockRecadero):
     """Retrying a callback failure would send the request again over a response already read."""
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
@@ -447,7 +447,7 @@ async def test_callback_failure_is_not_retried(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_middleware_can_swallow_a_failure_before_the_retry_policy(mock_app: MockRecado):
+async def test_middleware_can_swallow_a_failure_before_the_retry_policy(mock_app: MockRecadero):
     """Returning None means the middleware handled it, so there is nothing left to retry."""
     mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 

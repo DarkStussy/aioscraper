@@ -4,13 +4,13 @@ from typing import AsyncIterator
 
 import pytest
 
-from recado.config import HttpBackend, SessionConfig
-from recado.core.session import get_sessionmaker
-from recado.core.session._httpx import BaseHttpxSession
-from recado.core.session.httpx import HttpxSession
-from recado.core.session.httpx2 import Httpx2Session
-from recado.exceptions import TransportError
-from recado.types.session import DEFAULT_MAX_REDIRECTS, Request
+from recadero.config import HttpBackend, SessionConfig
+from recadero.core.session import get_sessionmaker
+from recadero.core.session._httpx import BaseHttpxSession
+from recadero.core.session.httpx import HttpxSession
+from recadero.core.session.httpx2 import Httpx2Session
+from recadero.exceptions import TransportError
+from recadero.types.session import DEFAULT_MAX_REDIRECTS, Request
 
 
 @pytest.fixture(params=[HttpxSession, Httpx2Session], ids=["httpx", "httpx2"])
