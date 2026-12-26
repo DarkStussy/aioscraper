@@ -2,7 +2,7 @@
 Build the whole Config with a third-party loader instead of load_config().
 
 Any loader that fills dataclasses from their annotations works, because Config holds only data -
-group_by and should_retry are AIOScraper arguments, not config fields. The fields that name their
+group_by and should_retry are Recado arguments, not config fields. The fields that name their
 object indirectly need a converter: session.ssl takes a CA bundle path, and the exception tuples
 take dotted paths.
 
@@ -46,7 +46,7 @@ import ssl
 
 import dature
 
-from recado import AIOScraper, Request, Response, ScheduleRequest, run_scraper
+from recado import Recado, Request, Response, ScheduleRequest, run
 from recado.config import Config
 from recado.config.converters import parse_exception, parse_ssl
 from recado.types import GroupPolicy
@@ -88,7 +88,7 @@ async def parse(response: Response):
     print(f"{response.status} {response.url}")
 
 
-async def scrape(schedule_request: ScheduleRequest):
+async def entrypoint(schedule_request: ScheduleRequest):
     await schedule_request(Request("https://api.github.com/repos/django/django", callback=parse))
 
 
@@ -97,8 +97,8 @@ async def main():
     print(f"timeout={config.session.timeout} attempts={config.session.retry.attempts}")
     print(f"exceptions={[exc.__name__ for exc in config.session.retry.exceptions]}")
 
-    scraper = AIOScraper(scrape, config=config, group_by=group_by, should_retry=should_retry)
-    result = await run_scraper(scraper)
+    app = Recado(entrypoint, config=config, group_by=group_by, should_retry=should_retry)
+    result = await run(app)
     print(f"ok={result.ok} requests={result.requests_started}")
 
 

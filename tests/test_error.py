@@ -2,10 +2,10 @@ import pytest
 
 from recado.exceptions import ClientException, HTTPException
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.status = None
         self.response_data = None
@@ -20,24 +20,24 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_error(mock_aioscraper: MockAIOScraper):
+async def test_error(mock_app: MockRecado):
     response_data = "Internal Server Error"
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         "https://api.test.com/v1",
         handler=lambda _: MockResponse(status=500, text=response_data),
     )
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.status == 500
-    assert scraper.response_data == response_data
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.status == 500
+    assert entrypoint.response_data == response_data
+    mock_app.server.assert_all_routes_handled()
 
 
-class CallbackErrorScraper:
+class CallbackErrorEntrypoint:
     def __init__(self):
         self.exc_message = None
         self.request_url = None
@@ -54,20 +54,20 @@ class CallbackErrorScraper:
 
 
 @pytest.mark.asyncio
-async def test_callback_error_triggers_errback(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/v2")
+async def test_callback_error_triggers_errback(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/v2")
 
-    scraper = CallbackErrorScraper()
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    entrypoint = CallbackErrorEntrypoint()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.exc_message == "parse failed"
-    assert scraper.request_url == "https://api.test.com/v2"
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.exc_message == "parse failed"
+    assert entrypoint.request_url == "https://api.test.com/v2"
+    mock_app.server.assert_all_routes_handled()
 
 
-class ErrbackKwargsScraper:
+class ErrbackKwargsEntrypoint:
     def __init__(self):
         self.status = None
         self.meta = None
@@ -84,17 +84,17 @@ class ErrbackKwargsScraper:
 
 
 @pytest.mark.asyncio
-async def test_errback_receives_cb_kwargs(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_errback_receives_cb_kwargs(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/v3",
         handler=lambda _: MockResponse(status=503, text="Service Unavailable"),
     )
 
-    scraper = ErrbackKwargsScraper()
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    entrypoint = ErrbackKwargsEntrypoint()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.status == 503
-    assert scraper.meta == "value"
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.status == 503
+    assert entrypoint.meta == "value"
+    mock_app.server.assert_all_routes_handled()

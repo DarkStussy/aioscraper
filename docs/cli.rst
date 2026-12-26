@@ -1,13 +1,13 @@
 CLI
 ==========
 
-Run scrapers from the command line without wiring up the event loop yourself.
+Run an app from the command line without wiring up the event loop yourself.
 
 
 .. code-block:: bash
 
    pip install "recado[aiohttp]"
-   recado scraper
+   recado app
 
 See the minimal code in :doc:`/quickstart`.
 
@@ -18,28 +18,28 @@ The CLI loads a module (file path or ``module.path``) and optionally a specific 
 
 Entry rules:
 
-- Without ``:attr``: the CLI looks for a ``scraper`` attribute that is either an :class:`AIOScraper <recado.core.scraper.AIOScraper>` instance or a callable returning one.
-- With ``:attr`` pointing to an :class:`AIOScraper <recado.core.scraper.AIOScraper>`: the CLI uses that instance.
-- With ``:attr`` pointing to a callable (sync **or async**): the CLI executes/awaits it and expects an :class:`AIOScraper <recado.core.scraper.AIOScraper>` instance in return.
+- Without ``:attr``: the CLI looks for an ``app`` attribute that is either a :class:`Recado <recado.core.app.Recado>` instance or a callable returning one.
+- With ``:attr`` pointing to a :class:`Recado <recado.core.app.Recado>`: the CLI uses that instance.
+- With ``:attr`` pointing to a callable (sync **or async**): the CLI executes/awaits it and expects a :class:`Recado <recado.core.app.Recado>` instance in return.
 
 Examples
 ~~~~~~~~
 
 .. code-block:: bash
 
-   recado scraper                   # uses scraper variable from scraper.py
-   recado mypkg.scraper:custom_app  # uses custom_app AIOScraper instance
+   recado app                       # uses app variable from app.py
+   recado mypkg.app:custom_app      # uses custom_app Recado instance
    recado mypkg.factory:make        # calls make() (sync factory)
    recado mypkg.factory:make_async  # awaits make_async() (async factory)
 
-For resource setup/teardown around the same scraper instance, attach a ``lifespan(scraper)`` when constructing the scraper in code (see :doc:`/concepts/lifespan`).
+For resource setup/teardown around the same app instance, attach a ``lifespan(app)`` when constructing the app in code (see :doc:`/concepts/lifespan`).
 
 .. _cli-entrypoint-timing:
 
 Instance or factory
 ~~~~~~~~~~~~~~~~~~~
 
-The two forms differ in *when* the scraper is built. A module-level instance is built while the CLI
+The two forms differ in *when* the app is built. A module-level instance is built while the CLI
 imports the module, so its configuration is resolved at import time; a factory runs afterwards, once
 the arguments are parsed.
 
@@ -47,33 +47,33 @@ That is what makes the factory the place for a configuration loader of your own:
 
 .. code-block:: python
 
-   from recado import AIOScraper
+   from recado import Recado
 
 
-   def make() -> AIOScraper:
-       return AIOScraper(scrape, config=load_my_config())
+   def make() -> Recado:
+       return Recado(entrypoint, config=load_my_config())
 
 ``examples/third_party_config.py`` is a runnable version.
 
 Running without the CLI
 -----------------------
 
-You can run the same scraper programmatically using :func:`run_scraper <recado.core.runner.run_scraper>`:
+You can run the same app programmatically using :func:`run <recado.core.runner.run>`:
 
 .. code-block:: python
 
     import asyncio
-    from recado import AIOScraper, Request, ScheduleRequest, run_scraper
+    from recado import Recado, Request, ScheduleRequest, run
     from recado.config import load_config
 
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://example.com"))
 
 
     async def main() -> int:
-        scraper = AIOScraper(scrape, config=load_config())
-        result = await run_scraper(scraper)
+        app = Recado(entrypoint, config=load_config())
+        result = await run(app)
         if result.interrupted:
             return 130
 
@@ -85,9 +85,9 @@ You can run the same scraper programmatically using :func:`run_scraper <recado.c
 
 
 This gives you the same signal handling and graceful shutdown behavior as the CLI.
-``run_scraper`` expects ``scraper.config`` to be set ahead of time, which is why the example passes ``config=load_config()`` to the constructor.
+``run`` expects ``app.config`` to be set ahead of time, which is why the example passes ``config=load_config()`` to the constructor.
 
-:func:`run_scraper <recado.core.runner.run_scraper>` returns a :class:`RunResult <recado.core.errors.RunResult>` and never acts on it: turning the outcome into an exit code is the caller's decision, and the CLI is one implementation of it. The handlers turn SIGINT/SIGTERM into an event, so ``KeyboardInterrupt`` never reaches the caller — ``result.interrupted`` is how a signaled run is told apart from a clean one.
+:func:`run <recado.core.runner.run>` returns a :class:`RunResult <recado.core.errors.RunResult>` and never acts on it: turning the outcome into an exit code is the caller's decision, and the CLI is one implementation of it. The handlers turn SIGINT/SIGTERM into an event, so ``KeyboardInterrupt`` never reaches the caller — ``result.interrupted`` is how a signaled run is told apart from a clean one.
 
 Overlapping runs share the handlers and each gets the signal; the last one to end restores the previous handlers, except one registered with ``loop.add_signal_handler``, which asyncio does not expose. An application that handles signals itself passes ``install_signal_handlers=False``.
 
@@ -96,8 +96,8 @@ Overlapping runs share the handlers and each gets the signal; the last one to en
 Configuration
 -------------
 
-An :class:`AIOScraper <recado.core.scraper.AIOScraper>` built without ``config`` reads it from environment variables, falling back to :class:`Config <recado.config.models.Config>` defaults; one built with ``config`` reads no environment variables.
-CLI flags are applied on top of ``scraper.config`` either way, so they override both.
+A :class:`Recado <recado.core.app.Recado>` built without ``config`` reads it from environment variables, falling back to :class:`Config <recado.config.models.Config>` defaults; one built with ``config`` reads no environment variables.
+CLI flags are applied on top of ``app.config`` either way, so they override both.
 
 See :doc:`/concepts/config` for detailed configuration options and examples.
 
@@ -193,7 +193,7 @@ Request scheduler behavior.
 - ``SCHEDULER_CONCURRENT_REQUESTS`` → ``concurrent_requests``
 - ``SCHEDULER_PENDING_REQUESTS`` → ``pending_requests``
 - ``SCHEDULER_CLOSE_TIMEOUT`` → ``close_timeout``
-- ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (throttles the scraper entrypoint; not a hard cap)
+- ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (throttles the entrypoints; not a hard cap)
 
 :class:`ExecutionConfig <recado.config.models.ExecutionConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

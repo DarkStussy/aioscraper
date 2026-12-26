@@ -10,21 +10,21 @@ from recado._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recado._helpers.log import get_log_name
 from recado.config import Config, load_config
 from recado.holders import MiddlewareHolder, PipelineHolder
-from recado.types import GroupBy, Scraper, ShouldRetry
+from recado.types import Entrypoint, GroupBy, ShouldRetry
 
-from .errors import ErrorCollector, RunResult, ScraperError
-from .executor import ScraperExecutor
+from .errors import ErrorCollector, RunError, RunResult
+from .executor import Executor
 from .pipeline import PipelineDispatcher, close_pipelines
 from .session import HttpClient, SessionMakerFactory, get_sessionmaker
 from .stats import RunStats
 
 logger = getLogger(__name__)
 
-Lifespan = Callable[["AIOScraper"], AsyncGenerator[None, None]]
+Lifespan = Callable[["Recado"], AsyncGenerator[None, None]]
 
 
 class _State(Enum):
-    """Lifecycle position of an :class:`AIOScraper`.
+    """Lifecycle position of a :class:`Recado`.
 
     Attributes:
         CREATED: Configured, never started.
@@ -41,19 +41,19 @@ class _State(Enum):
     CLOSED = auto()
 
 
-class AIOScraper:
-    """Core entrypoint that wires scrapers, middlewares, and pipelines.
+class Recado:
+    """The application: wires entrypoints, middlewares, and pipelines.
 
     An instance is single-use: :meth:`start` and ``async with`` raise ``RuntimeError`` on a second
     run, because closing it closes the executor and its sessions and neither is rebuilt. A finished
-    run stays readable through :attr:`errors`; scraping again takes a new instance.
+    run stays readable through :attr:`errors`; running again takes a new instance.
 
     Args:
-        *scrapers (Scraper): Callable scrapers queued on startup.
+        *entrypoints (Entrypoint): Async callables run on startup.
         config (Config | None): Pre-built configuration; when ``None`` one is
             built with :func:`load_config`.
         lifespan (Lifespan | None): Optional async context manager factory
-            that wraps the scraper's lifecycle (setup/teardown).
+            that wraps the app's lifecycle (setup/teardown).
         http_client (ClientSession | AsyncClient | None): Send through this
             ``aiohttp``/``httpx`` client instead of creating one. It selects the
             backend, is used as configured, and stays open when the run ends.
@@ -63,7 +63,7 @@ class AIOScraper:
             Mutually exclusive with ``http_client``.
         group_by (GroupBy | None): Maps a request to its rate limit group key, that group's
             interval in seconds and its concurrency ceiling, as a
-            :class:`GroupPolicy <recado.types.scraper.GroupPolicy>`; ``None`` groups by hostname at
+            :class:`GroupPolicy <recado.types.app.GroupPolicy>`; ``None`` groups by hostname at
             :attr:`RateLimitConfig.default_interval <recado.config.models.RateLimitConfig>`.
         should_retry (ShouldRetry | None): Decides a failure the retry config's
             ``statuses``/``exceptions`` cannot express, such as a marker in the error body;
@@ -75,7 +75,7 @@ class AIOScraper:
 
     def __init__(
         self,
-        *scrapers: Scraper,
+        *entrypoints: Entrypoint,
         config: Config | None = None,
         lifespan: Lifespan | None = None,
         http_client: HttpClient | None = None,
@@ -86,7 +86,7 @@ class AIOScraper:
         if http_client is not None and sessionmaker_factory is not None:
             raise ValueError("http_client and sessionmaker_factory are mutually exclusive")
 
-        self.scrapers = [*scrapers]
+        self.entrypoints = [*entrypoints]
         self.config = config or load_config()
         self.group_by = group_by
         self.should_retry = should_retry
@@ -114,14 +114,14 @@ class AIOScraper:
         self._closed = asyncio.Event()
         self._lifecycle = asyncio.Lock()
 
-    def __call__(self, scraper: Scraper) -> Scraper:
-        "Add a scraper callable and return it for decorator use."
-        logger.debug("Adding scraper %s", get_log_name(scraper))
-        self.scrapers.append(scraper)
-        return scraper
+    def entrypoint(self, entrypoint: Entrypoint) -> Entrypoint:
+        "Add an entrypoint and return it for decorator use."
+        logger.debug("Adding entrypoint %s", get_log_name(entrypoint))
+        self.entrypoints.append(entrypoint)
+        return entrypoint
 
     def add_dependencies(self, **kwargs: Any):
-        """Register objects injected by parameter name into scrapers, callbacks, errbacks and
+        """Register objects injected by parameter name into entrypoints, callbacks, errbacks and
         middleware factories. A pipeline gets what its own constructor was given, nothing more.
 
         Raises:
@@ -136,13 +136,13 @@ class AIOScraper:
         return lifespan
 
     @property
-    def errors(self) -> tuple[ScraperError, ...]:
+    def errors(self) -> tuple[RunError, ...]:
         """Errors that were logged and swallowed during the run.
 
         Capped at the collector's retention limit; use :attr:`error_counts` for exact totals.
 
         Returns:
-            tuple[ScraperError, ...]: The most recent unhandled request and resource-close failures.
+            tuple[RunError, ...]: The most recent unhandled request and resource-close failures.
         """
         return self._error_collector.errors
 
@@ -196,16 +196,16 @@ class AIOScraper:
 
     def _reject_rerun(self):
         if self._state is not _State.CREATED:
-            raise RuntimeError(f"AIOScraper is single-use and is already {self._state.name.lower()}; create a new one")
+            raise RuntimeError(f"Recado is single-use and is already {self._state.name.lower()}; create a new one")
 
     def _require_started(self) -> asyncio.Task[None]:
         if self._task is None:
-            raise RuntimeError("AIOScraper was not started: call start() or use it as an async context manager")
+            raise RuntimeError("Recado was not started: call start() or use it as an async context manager")
 
         return self._task
 
     def start(self):
-        """Start the scraper and run it in the background.
+        """Start the app and run it in the background.
 
         Raises:
             RuntimeError: The instance was already started or closed, or there is no running
@@ -233,9 +233,9 @@ class AIOScraper:
         try:
             # before anything is wired: the pipeline middleware factories are handed the same mapping
             reject_reserved(self.dependencies, RESERVED_DEPENDENCIES, "Dependency names")
-            executor = ScraperExecutor(
+            executor = Executor(
                 config=self.config,
-                scrapers=self.scrapers,
+                entrypoints=self.entrypoints,
                 dependencies=self.dependencies,
                 middleware_holder=self._middleware_holder,
                 pipeline_dispatcher=PipelineDispatcher(
@@ -261,19 +261,19 @@ class AIOScraper:
             logger.debug("Starting executor")
             await executor.run()
             self._completed = True
-            logger.debug("Scraper execution completed successfully")
+            logger.debug("App execution completed successfully")
         finally:
             logger.debug("Closing executor resources")
             await executor.close()
 
     async def shutdown(self) -> RunResult:
-        """Trigger a graceful shutdown of the scraper.
+        """Trigger a graceful shutdown of the app.
 
         Returns:
             RunResult: What the run recorded before it was shut down.
 
         Raises:
-            RuntimeError: The scraper was never started.
+            RuntimeError: The app was never started.
         """
         self._require_started()
         if self._state is not _State.RUNNING:
@@ -286,9 +286,9 @@ class AIOScraper:
             await self.close()
 
     async def wait(self, timeout: float | None = None) -> RunResult:
-        """Wait for the scraper to finish.
+        """Wait for the app to finish.
 
-        On a closing or closed scraper the call waits for teardown instead, so the result covers
+        On a closing or closed app the call waits for teardown instead, so the result covers
         the errors it recorded. A ``close()`` landing mid-wait is reported the same way rather
         than canceling the caller.
 
@@ -302,7 +302,7 @@ class AIOScraper:
             RunResult: What the run recorded, including whether the timeout expired.
 
         Raises:
-            RuntimeError: The scraper was never started.
+            RuntimeError: The app was never started.
         """
         task = self._require_started()
         if self._state is not _State.RUNNING:
@@ -312,7 +312,7 @@ class AIOScraper:
         if timeout is None:
             timeout = self.config.execution.timeout
 
-        logger.debug("Waiting for scraper to finish (timeout=%ss)", timeout)
+        logger.debug("Waiting for app to finish (timeout=%ss)", timeout)
         # watching the task rather than awaiting it: a close() that cancels the run must not
         # cancel this call too
         done, _ = await asyncio.wait((task,), timeout=timeout)
@@ -344,7 +344,7 @@ class AIOScraper:
         if self._completed:
             return False
 
-        # a scraper raising CancelledError cancels the run with nobody asking for it
+        # an entrypoint raising CancelledError cancels the run with nobody asking for it
         return self._cancel_requested or (self._task is not None and self._task.cancelled())
 
     @property
@@ -376,10 +376,10 @@ class AIOScraper:
         return self._result()
 
     async def close(self):
-        """Close the scraper and its associated resources; the instance cannot run again.
+        """Close the app and its associated resources; the instance cannot run again.
 
         Concurrent calls wait for the teardown started by the first one, and a call landing while
-        the scraper is starting waits for the startup to settle before tearing it down.
+        the app is starting waits for the startup to settle before tearing it down.
         """
         if self._state is _State.CLOSED:
             return

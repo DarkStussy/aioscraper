@@ -2,10 +2,10 @@ import pytest
 
 from recado.exceptions import HTTPException
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self, status: int):
         self.status = status
         self.seen_error: HTTPException | None = None
@@ -31,31 +31,31 @@ class Scraper:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [400, 404, 500])
-async def test_status_errors_raise_http_exception(mock_aioscraper: MockAIOScraper, status: int):
-    mock_aioscraper.server.add(f"https://api.test.com/{status}", handler=lambda _: MockResponse(status=status))
+async def test_status_errors_raise_http_exception(mock_app: MockRecado, status: int):
+    mock_app.server.add(f"https://api.test.com/{status}", handler=lambda _: MockResponse(status=status))
 
-    scraper = Scraper(status)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(status)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.seen_response is None
-    assert isinstance(scraper.seen_error, HTTPException)
-    assert scraper.seen_error.status_code == status
-    assert scraper.seen_error.url == f"https://api.test.com/{status}"
+    assert entrypoint.seen_response is None
+    assert isinstance(entrypoint.seen_error, HTTPException)
+    assert entrypoint.seen_error.status_code == status
+    assert entrypoint.seen_error.url == f"https://api.test.com/{status}"
 
 
 @pytest.mark.asyncio
-async def test_status_ok_calls_callback(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/200", handler=lambda _: {"ok": True})
+async def test_status_ok_calls_callback(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/200", handler=lambda _: {"ok": True})
 
-    scraper = Scraper(200)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(200)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.seen_error is None
-    assert scraper.seen_response is not None
-    assert scraper.seen_response.status == 200
+    assert entrypoint.seen_error is None
+    assert entrypoint.seen_response is not None
+    assert entrypoint.seen_response.status == 200

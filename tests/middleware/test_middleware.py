@@ -12,10 +12,10 @@ from recado.types import (
     Response,
     ScheduleRequest,
 )
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class MiddlewareScraper:
+class MiddlewareEntrypoint:
     def __init__(self):
         self.response: dict | None = None
         self.before: bool | None = None
@@ -35,12 +35,12 @@ class MiddlewareScraper:
         self.exception_seen = isinstance(exc, HTTPException)
 
 
-def register_via_decorator(scraper: MockAIOScraper, factory: RequestMiddlewareFactory):
-    scraper.middleware(factory)
+def register_via_decorator(app: MockRecado, factory: RequestMiddlewareFactory):
+    app.middleware(factory)
 
 
-def register_via_add(scraper: MockAIOScraper, factory: RequestMiddlewareFactory):
-    scraper.middleware.add(factory)
+def register_via_add(app: MockRecado, factory: RequestMiddlewareFactory):
+    app.middleware.add(factory)
 
 
 @pytest.mark.asyncio
@@ -52,11 +52,11 @@ def register_via_add(scraper: MockAIOScraper, factory: RequestMiddlewareFactory)
     ],
 )
 async def test_middleware(
-    mock_aioscraper: MockAIOScraper,
-    register: Callable[[MockAIOScraper, RequestMiddlewareFactory], None],
+    mock_app: MockRecado,
+    register: Callable[[MockRecado, RequestMiddlewareFactory], None],
 ):
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
-    mock_aioscraper.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
     calls = {"before": 0, "after": 0, "exception": 0}
 
@@ -75,27 +75,27 @@ async def test_middleware(
 
         return middleware
 
-    register(mock_aioscraper, factory)
+    register(mock_app, factory)
 
-    scraper = MiddlewareScraper()
-    mock_aioscraper(scraper)
+    entrypoint = MiddlewareEntrypoint()
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.response == {"status": "OK"}
-    assert scraper.before is True
-    assert scraper.after_flag is True
-    assert scraper.exception_seen is True
+    assert entrypoint.response == {"status": "OK"}
+    assert entrypoint.before is True
+    assert entrypoint.after_flag is True
+    assert entrypoint.exception_seen is True
     assert calls == {"before": 2, "after": 1, "exception": 1}
 
 
 @pytest.mark.asyncio
-async def test_middleware_registration_order_controls_wrapping(mock_aioscraper: MockAIOScraper):
+async def test_middleware_registration_order_controls_wrapping(mock_app: MockRecado):
     """First registered middleware is the outermost wrapper."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     order: list[str] = []
 
@@ -117,27 +117,27 @@ async def test_middleware_registration_order_controls_wrapping(mock_aioscraper: 
 
         return middleware
 
-    mock_aioscraper.middleware.add(outer_factory)
-    mock_aioscraper.middleware.add(inner_factory)
+    mock_app.middleware.add(outer_factory)
+    mock_app.middleware.add(inner_factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=handle))
 
     async def handle():
         return None
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert order == ["outer-before", "inner-before", "inner-after", "outer-after"]
 
 
 @pytest.mark.asyncio
-async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_aioscraper: MockAIOScraper):
+async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_app: MockRecado):
     """Middleware that returns without calling call_next short-circuits dispatch and callback."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     calls: list[str] = []
 
@@ -148,26 +148,26 @@ async def test_middleware_short_circuit_skips_dispatch_and_callback(mock_aioscra
 
         return middleware
 
-    mock_aioscraper.middleware.add(factory)
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback))
 
     async def callback():
         calls.append("callback")
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert calls == ["middleware"]
 
 
 @pytest.mark.asyncio
-async def test_middleware_catches_exception_skips_errback(mock_aioscraper: MockAIOScraper):
+async def test_middleware_catches_exception_skips_errback(mock_app: MockRecado):
     """Middleware that catches the exception and returns None should skip the errback."""
-    mock_aioscraper.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
+    mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
     calls: list[str] = []
 
@@ -181,33 +181,33 @@ async def test_middleware_catches_exception_skips_errback(mock_aioscraper: MockA
 
         return middleware
 
-    mock_aioscraper.middleware.add(factory)
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/error", errback=errback))
 
     async def errback(exc: Exception):
         calls.append("errback")
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
     assert calls == ["caught"]
 
 
 @pytest.mark.asyncio
-async def test_middleware_reads_response_body_lazily_after_call_next(mock_aioscraper: MockAIOScraper):
+async def test_middleware_reads_response_body_lazily_after_call_next(mock_app: MockRecado):
     """Middleware can consume the response body after ``call_next`` returns.
 
     The response context manager is kept open by the per-request AsyncExitStack
     until the whole chain unwinds, so body reads work even though dispatch has
     already returned.
     """
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     captured: dict[str, object] = {}
 
@@ -221,27 +221,27 @@ async def test_middleware_reads_response_body_lazily_after_call_next(mock_aioscr
 
         return middleware
 
-    mock_aioscraper.middleware.add(factory)
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback))
 
     async def callback(): ...
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
     assert captured == {"status": 200, "body": {"status": "OK"}}
 
 
 @pytest.mark.asyncio
-async def test_outer_middleware_catches_inner_exception(mock_aioscraper: MockAIOScraper):
+async def test_outer_middleware_catches_inner_exception(mock_app: MockRecado):
     """Outer middleware can catch an exception raised by an inner middleware (or dispatch)."""
-    mock_aioscraper.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
+    mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
     calls: list[str] = []
 
@@ -266,29 +266,29 @@ async def test_outer_middleware_catches_inner_exception(mock_aioscraper: MockAIO
 
         return middleware
 
-    mock_aioscraper.middleware.add(outer_factory)
-    mock_aioscraper.middleware.add(inner_factory)
+    mock_app.middleware.add(outer_factory)
+    mock_app.middleware.add(inner_factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/error", errback=errback))
 
     async def errback(exc: Exception):
         calls.append("errback")
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
     assert calls == ["inner-before", "inner-rethrow", "outer-caught"]
 
 
 @pytest.mark.asyncio
-async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_aioscraper: MockAIOScraper):
+async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_app: MockRecado):
     """When an inner middleware returns ``None``, the outer sees ``None`` from ``call_next``."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     calls: list[str] = []
     received: dict[str, Response | None] = {}
@@ -310,28 +310,28 @@ async def test_inner_middleware_short_circuit_propagates_none_to_outer(mock_aios
 
         return middleware
 
-    mock_aioscraper.middleware.add(outer_factory)
-    mock_aioscraper.middleware.add(inner_factory)
+    mock_app.middleware.add(outer_factory)
+    mock_app.middleware.add(inner_factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback))
 
     async def callback():
         calls.append("callback")
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert calls == ["outer-before", "inner-short-circuit", "outer-after"]
     assert received["response"] is None
 
 
 @pytest.mark.asyncio
-async def test_middleware_factory_receives_dependencies(mock_aioscraper: MockAIOScraper):
+async def test_middleware_factory_receives_dependencies(mock_app: MockRecado):
     """Middleware factories receive injected dependencies via parameter names."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     captured: dict = {}
 
@@ -344,25 +344,25 @@ async def test_middleware_factory_receives_dependencies(mock_aioscraper: MockAIO
 
         return middleware
 
-    mock_aioscraper.add_dependencies(custom_dep="injected")
-    mock_aioscraper.middleware.add(factory)
+    mock_app.add_dependencies(custom_dep="injected")
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback))
 
     async def callback(): ...
 
-    mock_aioscraper(scrape)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert captured["custom_dep"] == "injected"
     assert callable(captured["schedule_request"])
 
 
-def _retry_everything(scraper: MockAIOScraper, attempts: int = 1):
-    scraper.config = Config(
+def _retry_everything(app: MockRecado, attempts: int = 1):
+    app.config = Config(
         session=SessionConfig(
             retry=RequestRetryConfig(
                 enabled=True,
@@ -372,13 +372,13 @@ def _retry_everything(scraper: MockAIOScraper, attempts: int = 1):
             ),
         ),
     )
-    scraper.should_retry = lambda request, exc, retries: True
+    app.should_retry = lambda request, exc, retries: True
 
 
 @pytest.mark.asyncio
-async def test_middleware_failure_reaches_the_retry_policy(mock_aioscraper: MockAIOScraper):
+async def test_middleware_failure_reaches_the_retry_policy(mock_app: MockRecado):
     """A middleware turning a 200 into a failure is a failure of the attempt, not of the response."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"}, repeat=2)
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"}, repeat=2)
 
     attempts = 0
     errors: list[Exception] = []
@@ -398,28 +398,28 @@ async def test_middleware_failure_reaches_the_retry_policy(mock_aioscraper: Mock
 
         return middleware
 
-    mock_aioscraper.middleware.add(factory)
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback, errback=on_error))
 
     async def callback(): ...
 
-    mock_aioscraper(scrape)
-    _retry_everything(mock_aioscraper)
+    mock_app.entrypoint(entrypoint)
+    _retry_everything(mock_app)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert attempts == 2
     assert errors == []
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
-async def test_callback_failure_is_not_retried(mock_aioscraper: MockAIOScraper):
+async def test_callback_failure_is_not_retried(mock_app: MockRecado):
     """Retrying a callback failure would send the request again over a response already read."""
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: {"status": "OK"})
 
     calls = 0
     errors: list[Exception] = []
@@ -432,24 +432,24 @@ async def test_callback_failure_is_not_retried(mock_aioscraper: MockAIOScraper):
         calls += 1
         raise RuntimeError("bad payload")
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=callback, errback=on_error))
 
-    mock_aioscraper(scrape)
-    _retry_everything(mock_aioscraper)
+    mock_app.entrypoint(entrypoint)
+    _retry_everything(mock_app)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert calls == 1
     assert [type(exc) for exc in errors] == [RuntimeError]
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
-async def test_middleware_can_swallow_a_failure_before_the_retry_policy(mock_aioscraper: MockAIOScraper):
+async def test_middleware_can_swallow_a_failure_before_the_retry_policy(mock_app: MockRecado):
     """Returning None means the middleware handled it, so there is nothing left to retry."""
-    mock_aioscraper.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
+    mock_app.server.add("https://api.test.com/error", handler=lambda _: MockResponse(status=500))
 
     errors: list[Exception] = []
 
@@ -465,16 +465,16 @@ async def test_middleware_can_swallow_a_failure_before_the_retry_policy(mock_aio
 
         return middleware
 
-    mock_aioscraper.middleware.add(factory)
+    mock_app.middleware.add(factory)
 
-    async def scrape(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/error", errback=on_error))
 
-    mock_aioscraper(scrape)
-    _retry_everything(mock_aioscraper, attempts=3)
+    mock_app.entrypoint(entrypoint)
+    _retry_everything(mock_app, attempts=3)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert errors == []
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()

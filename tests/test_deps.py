@@ -7,19 +7,19 @@ from typing import Any
 
 import pytest
 
-from recado import AIOScraper, RunResult
+from recado import Recado, RunResult
 from recado._helpers.deps import CALLBACK_ARGUMENTS, RESERVED_DEPENDENCIES
 from recado._helpers.func import get_func_kwargs
 from recado.types import Request, RequestHandler, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, make_response
+from tests.mocks import MockRecado, make_response
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self):
         self.results = {}
 
     async def __call__(self, schedule_request: ScheduleRequest, dep: str):
-        self.results["scraper_dep"] = dep
+        self.results["entrypoint_dep"] = dep
         await schedule_request(Request(url="https://api.test.com/deps", callback=self.parse))
 
     async def parse(self, response: Response, dep: str):
@@ -28,58 +28,63 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_dependencies(mock_aioscraper: MockAIOScraper):
+async def test_dependencies(mock_app: MockRecado):
     response_data = {"status": "OK"}
-    mock_aioscraper.server.add("https://api.test.com/deps", handler=lambda _: response_data)
+    mock_app.server.add("https://api.test.com/deps", handler=lambda _: response_data)
 
-    scraper = Scraper()
+    entrypoint = Entrypoint()
 
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        mock_aioscraper.add_dependencies(dep="injected")
-        await mock_aioscraper.wait()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        mock_app.add_dependencies(dep="injected")
+        await mock_app.wait()
 
-    assert scraper.results["scraper_dep"] == "injected"
-    assert scraper.results["response_dep"] == "injected"
-    assert scraper.results["payload"] == response_data
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.results["entrypoint_dep"] == "injected"
+    assert entrypoint.results["response_dep"] == "injected"
+    assert entrypoint.results["payload"] == response_data
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.parametrize("name", sorted(RESERVED_DEPENDENCIES))
 def test_add_dependencies_rejects_a_reserved_name(name: str):
     with pytest.raises(ValueError, match=f"Dependency names reserved by the framework: {name}"):
-        AIOScraper().add_dependencies(**{name: "registered"})
+        Recado().add_dependencies(**{name: "registered"})
+
+
+def test_schedule_is_reserved_before_anything_is_passed_under_it():
+    with pytest.raises(ValueError, match=r"Dependency names reserved by the framework: schedule$"):
+        Recado().add_dependencies(schedule="registered")
 
 
 @pytest.mark.asyncio
-async def test_config_stays_overridable(mock_aioscraper: MockAIOScraper):
+async def test_config_stays_overridable(mock_app: MockRecado):
     captured = {}
 
-    async def scraper(config: object = None):
+    async def entrypoint(config: object = None):
         captured["config"] = config
 
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        mock_aioscraper.add_dependencies(config="registered")
-        await mock_aioscraper.wait()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        mock_app.add_dependencies(config="registered")
+        await mock_app.wait()
 
     assert captured["config"] == "registered"
 
 
 @pytest.mark.asyncio
-async def test_a_reserved_name_written_into_the_mapping_fails_the_start(mock_aioscraper: MockAIOScraper):
+async def test_a_reserved_name_written_into_the_mapping_fails_the_start(mock_app: MockRecado):
     """add_dependencies is not the only way in: dependencies is a public attribute."""
-    mock_aioscraper.dependencies["pipeline"] = "registered"
+    mock_app.dependencies["pipeline"] = "registered"
     seen = []
 
-    @mock_aioscraper.pipeline.global_middleware
+    @mock_app.pipeline.global_middleware
     def factory(pipeline: object):
         seen.append(pipeline)
         raise AssertionError("the factory must not run")
 
     with pytest.raises(ValueError, match="Dependency names reserved by the framework: pipeline"):
-        async with mock_aioscraper:
-            await mock_aioscraper.wait()
+        async with mock_app:
+            await mock_app.wait()
 
     # the factories are built before the executor, so the check cannot live there alone
     assert not seen
@@ -91,38 +96,38 @@ def test_cb_kwargs_rejects_a_callback_argument(name: str):
         Request("https://api.test.com/deps", cb_kwargs={name: "mine"})
 
 
-async def _run_request(scraper: MockAIOScraper, request: Request) -> RunResult:
-    @scraper
-    async def scrape(schedule_request: ScheduleRequest):
+async def _run_request(app: MockRecado, request: Request) -> RunResult:
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(request)
 
-    async with scraper:
-        return await scraper.wait()
+    async with app:
+        return await app.wait()
 
 
 @pytest.mark.parametrize("name", sorted(CALLBACK_ARGUMENTS))
-async def test_a_reserved_name_added_later_is_rejected_when_scheduled(mock_aioscraper: MockAIOScraper, name: str):
+async def test_a_reserved_name_added_later_is_rejected_when_scheduled(mock_app: MockRecado, name: str):
     """Through the dict the request was built from: it is the same object."""
     cb_kwargs: dict[str, Any] = {"page": 1}
     request = Request("https://api.test.com/deps", cb_kwargs=cb_kwargs)
     cb_kwargs[name] = "mine"
 
     with pytest.raises(ValueError, match=f"cb_kwargs names reserved by the framework: {name}"):
-        await _run_request(mock_aioscraper, request)
+        await _run_request(mock_app, request)
 
-    assert mock_aioscraper.result.requests_started == 0
+    assert mock_app.result.requests_started == 0
 
 
 @pytest.mark.parametrize("when", ["before", "after", "instead"])
-async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_aioscraper: MockAIOScraper, when: str):
+async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_app: MockRecado, when: str):
     """Before the request is sent, once it has come back, and with nothing sent at all."""
     if when != "instead":
-        mock_aioscraper.server.add("https://api.test.com/deps", handler=lambda _: {}, repeat=1)
+        mock_app.server.add("https://api.test.com/deps", handler=lambda _: {}, repeat=1)
 
     called: list[object] = []
     failures: list[tuple[Exception, object]] = []
 
-    @mock_aioscraper.middleware
+    @mock_app.middleware
     def factory():
         async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
             response = make_response(b"") if when == "instead" else None
@@ -141,7 +146,7 @@ async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_a
         failures.append((exc, result))
 
     request = Request("https://api.test.com/deps", callback=parse, errback=on_error, cb_kwargs={"page": 1})
-    result = await _run_request(mock_aioscraper, request)
+    result = await _run_request(mock_app, request)
 
     assert not called
     assert len(failures) == 1
@@ -152,8 +157,8 @@ async def test_a_reserved_name_from_a_middleware_reaches_the_errback_only(mock_a
     assert (result.requests_failed, result.requests_succeeded) == (1, 0)
 
 
-async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/deps", handler=lambda _: {})
+async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/deps", handler=lambda _: {})
     failures: list[Exception] = []
 
     async def parse(request: Request):
@@ -165,7 +170,7 @@ async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_aios
         failures.append(exc)
 
     result = await _run_request(
-        mock_aioscraper,
+        mock_app,
         Request("https://api.test.com/deps", callback=parse, errback=on_error),
     )
 
@@ -174,22 +179,22 @@ async def test_a_reserved_name_does_not_hide_the_failure_being_handled(mock_aios
 
 
 @pytest.mark.asyncio
-async def test_cb_kwargs_wins_over_a_dependency(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/deps", handler=lambda _: {})
+async def test_cb_kwargs_wins_over_a_dependency(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/deps", handler=lambda _: {})
     captured = {}
 
     async def parse(dep: str):
         captured["dep"] = dep
 
-    async def scraper(schedule_request: ScheduleRequest):
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(
             Request("https://api.test.com/deps", callback=parse, cb_kwargs={"dep": "per-request"}),
         )
 
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        mock_aioscraper.add_dependencies(dep="global")
-        await mock_aioscraper.wait()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        mock_app.add_dependencies(dep="global")
+        await mock_app.wait()
 
     assert captured["dep"] == "per-request"
 

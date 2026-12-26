@@ -1,5 +1,5 @@
 """
-AIOScraper inside a FastAPI service: one scraper for the life of the process.
+Recado inside a FastAPI service: one app for the life of the process.
 
 The host framework's lifespan starts and stops it, routes hand it work through a queue, and both
 the queue and the result store reach the callbacks through add_dependencies. Nothing here is
@@ -27,7 +27,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, HTTPException
 from fastapi import Request as WebRequest
 
-from recado import AIOScraper, Request, Response, ScheduleRequest
+from recado import Recado, Request, Response, ScheduleRequest
 
 logger = logging.getLogger("web_service")
 
@@ -64,17 +64,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     queue: asyncio.Queue[str] = asyncio.Queue()
     stars: Stars = {}
 
-    scraper = AIOScraper(track_repos)
-    scraper.add_dependencies(queue=queue, stars=stars)
-    # start() returns immediately; the scraper runs alongside the server
-    scraper.start()
+    recado_app = Recado(track_repos)
+    recado_app.add_dependencies(queue=queue, stars=stars)
+    # start() returns immediately; the app runs alongside the server
+    recado_app.start()
 
     app.state.queue = queue
     app.state.stars = stars
     try:
         yield
     finally:
-        await scraper.shutdown()
+        await recado_app.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -82,7 +82,7 @@ app = FastAPI(lifespan=lifespan)
 
 @app.post("/repos/{owner}/{repo}", status_code=202)
 async def queue_repo(request: WebRequest, owner: str, repo: str) -> dict[str, str]:
-    "Hand the scraper work and return; the fetch happens outside the request."
+    "Hand the app work and return; the fetch happens outside the request."
     await request.app.state.queue.put(f"{owner}/{repo}")
     return {"status": "queued"}
 

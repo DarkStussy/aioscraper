@@ -27,10 +27,10 @@ from recado.core.session._httpx import make_classifier
 from recado.core.session.aiohttp import classify as classify_aiohttp
 from recado.core.session.factory import get_sessionmaker
 from recado.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
-from recado.exceptions import InvalidURL as AioscraperInvalidURL
-from recado.exceptions import TooManyRedirects as AioscraperTooManyRedirects
+from recado.exceptions import InvalidURL as RecadoInvalidURL
+from recado.exceptions import TooManyRedirects as RecadoTooManyRedirects
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper
+from tests.mocks import MockRecado
 
 # what each backend raises for the same failure, and what it must become
 EXPECTED: dict[str, type[ClientException] | None] = {
@@ -41,8 +41,8 @@ EXPECTED: dict[str, type[ClientException] | None] = {
     "connection": ConnectionFailed,
     "truncated_body": ConnectionFailed,
     "raw_ssl": TLSError,
-    "too_many_redirects": AioscraperTooManyRedirects,
-    "invalid_url": AioscraperInvalidURL,
+    "too_many_redirects": RecadoTooManyRedirects,
+    "invalid_url": RecadoInvalidURL,
     "untranslated": None,
 }
 
@@ -160,7 +160,7 @@ async def test_a_refused_connection_is_a_connection_failure(backend: HttpBackend
     assert excinfo.value.url == dead_url
 
 
-class _StreamScraper:
+class _StreamEntrypoint:
     def __init__(self, url: str):
         self._url = url
         self.error: Exception | None = None
@@ -175,7 +175,7 @@ class _StreamScraper:
         self.error = exc
 
 
-async def test_a_body_that_stops_early_is_a_connection_failure(mock_aioscraper: MockAIOScraper):
+async def test_a_body_that_stops_early_is_a_connection_failure(mock_app: MockRecado):
     """The failure lands in the body iterator rather than in the send, and must translate too."""
 
     async def truncated(request: web.BaseRequest) -> web.StreamResponse:
@@ -186,13 +186,13 @@ async def test_a_body_that_stops_early_is_a_connection_failure(mock_aioscraper: 
         request.transport.close()  # type: ignore[reportOptionalMemberAccess]
         return response
 
-    mock_aioscraper.server.add("https://api.test.com/truncated", handler=truncated)
-    scraper = _StreamScraper("https://api.test.com/truncated")
-    mock_aioscraper(scraper)
+    mock_app.server.add("https://api.test.com/truncated", handler=truncated)
+    entrypoint = _StreamEntrypoint("https://api.test.com/truncated")
+    mock_app.entrypoint(entrypoint)
     # the default cap must not be what fails the read
-    mock_aioscraper.config = Config(session=SessionConfig(max_response_body_size=None))
+    mock_app.config = Config(session=SessionConfig(max_response_body_size=None))
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert isinstance(scraper.error, ConnectionFailed)
+    assert isinstance(entrypoint.error, ConnectionFailed)

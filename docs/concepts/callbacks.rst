@@ -17,14 +17,14 @@ A callback handles a successful response; an errback handles a terminal failure,
 
     import logging
 
-    from recado import AIOScraper, Request, Response, ScheduleRequest, Pipeline
+    from recado import Recado, Request, Response, ScheduleRequest, Pipeline
     from recado.exceptions import HTTPException
 
-    scraper = AIOScraper()
+    app = Recado()
 
 
-    @scraper
-    async def scrape(schedule_request: ScheduleRequest):
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(
             Request(
                 url="https://example.com/api/article",

@@ -1,18 +1,18 @@
 from dataclasses import replace
 
 from recado.config import Config, RequestRetryConfig
-from recado.core import AIOScraper
+from recado.core import Recado
 from recado.core.errors import RunResult
-from recado.types import Scraper
+from recado.types import Entrypoint
 
 from .server import MockServer
 
 _NO_RETRIES = RequestRetryConfig(enabled=False)
 
 
-class MockAIOScraper(AIOScraper):
-    def __init__(self, *scrapers: Scraper, server: MockServer, http_backend: str):
-        super().__init__(*scrapers, config=Config())
+class MockRecado(Recado):
+    def __init__(self, *entrypoints: Entrypoint, server: MockServer, http_backend: str):
+        super().__init__(*entrypoints, config=Config())
         self._server = server
         self._http_backend = http_backend
 

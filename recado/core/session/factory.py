@@ -2,7 +2,7 @@ import logging
 from typing import Any, Callable, Protocol
 
 from recado.config import HttpBackend, SessionConfig
-from recado.exceptions import AIOScraperException
+from recado.exceptions import RecadoError
 
 from .base import BaseSession
 
@@ -43,13 +43,11 @@ _IGNORED_FOR_PROVIDED_CLIENT = "timeout, ssl, proxy and trust_env settings are n
 
 def _reject_backend_mismatch(config: SessionConfig, backend: HttpBackend):
     if config.http_backend is not None and config.http_backend != backend:
-        raise AIOScraperException(
-            f"http_backend is set to {config.http_backend}, but the provided client is a {backend} one"
-        )
+        raise RecadoError(f"http_backend is set to {config.http_backend}, but the provided client is a {backend} one")
 
 
 def _sessionmaker_for_client(config: SessionConfig, client: HttpClient) -> SessionMaker:
-    "Wrap a client the caller owns, leaving it open when the scraper closes its session."
+    "Wrap a client the caller owns, leaving it open when the app closes its session."
     try:
         from aiohttp import ClientSession
     except ModuleNotFoundError:  # pragma: no cover
@@ -86,7 +84,7 @@ def _sessionmaker_for_client(config: SessionConfig, client: HttpClient) -> Sessi
             logger.info("Using the provided httpx2 client: %s", _IGNORED_FOR_PROVIDED_CLIENT)
             return lambda: Httpx2Session(client=client, max_body_size=config.max_response_body_size)
 
-    raise AIOScraperException(
+    raise RecadoError(
         f"Unsupported HTTP client {type(client).__name__}: expected aiohttp.ClientSession, "
         f"httpx.AsyncClient or httpx2.AsyncClient"
     )
@@ -122,7 +120,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             and stays open when the run ends.
 
     Raises:
-        AIOScraperException: No backend is installed, or ``client`` is of an unsupported type or
+        RecadoError: No backend is installed, or ``client`` is of an unsupported type or
             contradicts ``config.http_backend``.
     """
     if client is not None:
@@ -162,4 +160,4 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             logger.debug("httpx2 not available")
 
     logger.error("No HTTP backend available: aiohttp, httpx and httpx2 are not installed")
-    raise AIOScraperException("aiohttp, httpx or httpx2 is not installed")
+    raise RecadoError("aiohttp, httpx or httpx2 is not installed")

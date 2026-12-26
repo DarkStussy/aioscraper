@@ -22,7 +22,7 @@ def _parse_int_factory(arg_name: str, validator: RangeValidator[int]) -> Callabl
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     range_validator = RangeValidator(min_value=1)
 
-    parser = argparse.ArgumentParser(description="Run recado scrapers from the command line.")
+    parser = argparse.ArgumentParser(description="Run a recado app from the command line.")
     parser.add_argument("entrypoint", help="Path to the entrypoint module")
     parser.add_argument(
         "--concurrent-requests",
@@ -44,7 +44,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--uvloop",
         action="store_true",
-        help="Run scraper on the uvloop event loop (requires uvloop to be installed)",
+        help="Run the app on the uvloop event loop (requires uvloop to be installed)",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--log", dest="logging", action="store_true", help="Enable logging")

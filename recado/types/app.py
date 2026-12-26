@@ -3,7 +3,7 @@ from typing import Any, Awaitable, Callable, Hashable
 
 from .session import Request
 
-Scraper = Callable[..., Awaitable[Any]]
+Entrypoint = Callable[..., Awaitable[Any]]
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

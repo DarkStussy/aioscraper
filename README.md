@@ -40,14 +40,14 @@ With one installed it is picked up automatically. Install several
 
 ## Quick Start
 
-Create `scraper.py`:
+Create `app.py`:
 ```python
 import logging
-from recado import AIOScraper, Request, Response, ScheduleRequest, Pipeline
+from recado import Recado, Request, Response, ScheduleRequest, Pipeline
 from dataclasses import dataclass
 
 logger = logging.getLogger("github_repos")
-scraper = AIOScraper()
+app = Recado()
 
 
 @dataclass(slots=True)
@@ -58,7 +58,7 @@ class RepoStats:
 
 
 # registers the pipeline that handles RepoStats items
-@scraper.pipeline(RepoStats)
+@app.pipeline(RepoStats)
 class StatsPipeline:
     def __init__(self):
         self.total_stars = 0
@@ -70,12 +70,12 @@ class StatsPipeline:
         return item
 
     async def close(self):
-        # runs once when the scraper stops: flush buffers, close connections, report totals
+        # runs once when the app stops: flush buffers, close connections, report totals
         logger.info("Total stars collected: %s", self.total_stars)
 
 
-# registers an entry point; schedule_request is injected by parameter name
-@scraper
+# registers an entrypoint; schedule_request is injected by parameter name
+@app.entrypoint
 async def get_repos(schedule_request: ScheduleRequest):
     repos = (
         "django/django",
@@ -114,12 +114,12 @@ async def on_failure(exc: Exception, repo: str):
 
 Run it:
 ```bash
-recado scraper
+recado app
 ```
 
 What's happening?
 
-1. `@scraper` registers the entry point; `@scraper.pipeline` registers a pipeline for `RepoStats`
+1. `@app.entrypoint` registers the entrypoint; `@app.pipeline` registers a pipeline for `RepoStats`
 2. `schedule_request()` queues a request and returns; the framework dispatches it when a slot frees up
 3. Requests run concurrently up to the limit, so responses arrive in no particular order
 4. `parse_repo` handles each response, `on_failure` handles each failure that was not retried
@@ -131,26 +131,26 @@ The settings that matter most at that point:
 
 - `SCHEDULER_CONCURRENT_REQUESTS` - how many requests are in flight at once, 64 by default.
 - `SCHEDULER_READY_QUEUE_MAX_SIZE` - blocks the entrypoint once this many scheduled requests are
-  waiting, so a producer cannot queue work faster than the scraper gets through it. Defaults to `0`
+  waiting, so a producer cannot queue work faster than the app gets through it. Defaults to `0`
   (unlimited). Only blocks scheduling from the entrypoint.
 - `SESSION_RATE_LIMIT_INTERVAL` with `SESSION_RATE_LIMIT_PER_GROUP` - the delay between requests,
-  applied per group (by hostname, unless `AIOScraper(group_by=...)` says otherwise).
+  applied per group (by hostname, unless `Recado(group_by=...)` says otherwise).
 - `SESSION_RATE_LIMIT_ADAPTIVE_ENABLED` - enables adaptive rate limiting. Requires
   `SESSION_RATE_LIMIT_PER_GROUP=true`. Increases the delay after configured errors and reduces it
   after consecutive successes.
 
-The CLI is one way to run a scraper; `run_scraper()` and the async context manager are the others,
+The CLI is one way to run an app; `run()` and the async context manager are the others,
 so recado can also live inside a service you already have - see
 [examples/web_service.py](examples/web_service.py).
 
 ## Examples
 
-Runnable, commented scrapers live in [examples/](examples/):
+Runnable, commented apps live in [examples/](examples/):
 
 - [quotes.py](examples/quotes.py) - paginated HTML scraping with BeautifulSoup
 - [adaptive_rate_limiting.py](examples/adaptive_rate_limiting.py) - adjusting the interval per host from the responses
 - [queue_consumer.py](examples/queue_consumer.py) - a long-running worker fed by Redis Pub/Sub
-- [web_service.py](examples/web_service.py) - one scraper embedded in a FastAPI app
+- [web_service.py](examples/web_service.py) - one Recado app embedded in a FastAPI service
 - [third_party_config.py](examples/third_party_config.py) - building `Config` with an external loader
 
 ## How it compares

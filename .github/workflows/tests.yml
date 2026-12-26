@@ -174,7 +174,7 @@ jobs:
           import recado
           from recado.config import SessionConfig
           from recado.core.session.factory import get_sessionmaker
-          from recado.exceptions import AIOScraperException
+          from recado.exceptions import RecadoError
 
           extra = os.environ["EXTRA"]
 
@@ -196,7 +196,7 @@ jobs:
           else:
               try:
                   get_sessionmaker(SessionConfig())
-              except AIOScraperException as exc:
+              except RecadoError as exc:
                   print(f"no backend: {exc}")
               else:
                   raise SystemExit("an install without extras must not resolve a backend")

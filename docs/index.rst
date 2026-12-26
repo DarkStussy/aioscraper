@@ -18,7 +18,7 @@ What you get
 ------------
 
 - Plain asyncio on top of a pluggable HTTP client (``aiohttp``, ``httpx`` or ``httpx2``), so a
-  scraper can also run inside an async service you already have
+  app can also run inside an async service you already have
 - Callbacks handle responses and can pass extracted items to pipelines for processing or storage;
   middleware runs around each stage
 - A priority queue with a global concurrency limit, and a queue size that blocks the entrypoint once

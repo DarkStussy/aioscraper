@@ -1,5 +1,5 @@
-from .errors import RunResult, ScraperError
-from .runner import run_scraper
-from .scraper import AIOScraper, Lifespan
+from .app import Lifespan, Recado
+from .errors import RunError, RunResult
+from .runner import run
 
-__all__ = ("AIOScraper", "Lifespan", "RunResult", "ScraperError", "run_scraper")
+__all__ = ("Lifespan", "Recado", "RunError", "RunResult", "run")

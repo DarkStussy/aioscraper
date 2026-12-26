@@ -9,7 +9,7 @@ logger = getLogger(__name__)
 
 
 @dataclass(slots=True, frozen=True)
-class ScraperError:
+class RunError:
     """An error that was handled internally instead of reaching the caller.
 
     Attributes:
@@ -31,7 +31,7 @@ class RunResult:
     shutdown cut short.
 
     Attributes:
-        errors (tuple[ScraperError, ...]): The most recent unhandled errors, capped by the collector.
+        errors (tuple[RunError, ...]): The most recent unhandled errors, capped by the collector.
         error_counts (Mapping[str, int]): Exact number of unhandled errors per context.
         interrupted (bool): SIGINT/SIGTERM stopped the run.
         timed_out (bool): ``execution.timeout`` expired before the run finished.
@@ -47,7 +47,7 @@ class RunResult:
         items_processed (int): Items the pipeline dispatcher handled without raising.
     """
 
-    errors: tuple[ScraperError, ...] = ()
+    errors: tuple[RunError, ...] = ()
     error_counts: Mapping[str, int] = field(default_factory=dict)
     interrupted: bool = False
     timed_out: bool = False
@@ -87,7 +87,7 @@ class ErrorCollector:
 
     def __init__(self, max_retained: int = DEFAULT_MAX_RETAINED_ERRORS):
         self._counts: Counter[str] = Counter()
-        self._retained: deque[ScraperError] = deque(maxlen=max_retained)
+        self._retained: deque[RunError] = deque(maxlen=max_retained)
 
     def __len__(self) -> int:
         return self.total
@@ -106,7 +106,7 @@ class ErrorCollector:
         return dict(self._counts)
 
     @property
-    def errors(self) -> tuple[ScraperError, ...]:
+    def errors(self) -> tuple[RunError, ...]:
         "The most recent errors, capped at ``max_retained``."
         return tuple(self._retained)
 
@@ -118,7 +118,7 @@ class ErrorCollector:
             exception (BaseException): The original exception.
         """
         self._counts[context] += 1
-        self._retained.append(ScraperError(context=context, exception=exception))
+        self._retained.append(RunError(context=context, exception=exception))
 
     def clear(self):
         "Drop every recorded error."

@@ -2,10 +2,10 @@ import pytest
 
 from recado.exceptions import TooManyRedirects
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class Scraper:
+class Entrypoint:
     def __init__(self, allow_redirects: bool):
         self.allow_redirects = allow_redirects
         self.final_url: str | None = None
@@ -27,45 +27,45 @@ class Scraper:
 
 
 @pytest.mark.asyncio
-async def test_redirect_followed(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_redirect_followed(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/redirect",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/final"}),
     )
-    mock_aioscraper.server.add("https://api.test.com/final", handler=lambda _: MockResponse(text="done"))
+    mock_app.server.add("https://api.test.com/final", handler=lambda _: MockResponse(text="done"))
 
-    scraper = Scraper(allow_redirects=True)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(allow_redirects=True)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    assert scraper.status == 200
-    assert scraper.final_url == "https://api.test.com/final"
+    assert entrypoint.status == 200
+    assert entrypoint.final_url == "https://api.test.com/final"
 
 
 @pytest.mark.asyncio
-async def test_redirect_not_followed(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_redirect_not_followed(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/redirect",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/final"}),
     )
 
-    scraper = Scraper(allow_redirects=False)
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint(allow_redirects=False)
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_no_unused_routes(ignore_infinite_repeats=True)
+    mock_app.server.assert_no_unused_routes(ignore_infinite_repeats=True)
 
-    assert scraper.status == 302
-    assert scraper.final_url == "https://api.test.com/redirect"
+    assert entrypoint.status == 302
+    assert entrypoint.final_url == "https://api.test.com/redirect"
 
 
-class _LoopScraper:
+class _LoopEntrypoint:
     def __init__(self, url: str):
         self._url = url
         self.error: Exception | None = None
@@ -78,17 +78,17 @@ class _LoopScraper:
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_loop_is_the_same_error_on_every_backend(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_a_redirect_loop_is_the_same_error_on_every_backend(mock_app: MockRecado):
+    mock_app.server.add(
         "https://api.test.com/loop",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/loop"}),
         repeat=64,
     )
 
-    scraper = _LoopScraper("https://api.test.com/loop")
-    mock_aioscraper(scraper)
+    entrypoint = _LoopEntrypoint("https://api.test.com/loop")
+    mock_app.entrypoint(entrypoint)
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert isinstance(scraper.error, TooManyRedirects)
+    assert isinstance(entrypoint.error, TooManyRedirects)

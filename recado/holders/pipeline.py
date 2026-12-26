@@ -2,7 +2,7 @@ import logging
 from typing import Any, Callable
 
 from recado._helpers.log import get_log_name
-from recado.exceptions import AIOScraperException
+from recado.exceptions import RecadoError
 from recado.types.pipeline import (
     BasePipeline,
     GlobalPipelineMiddlewareFactory,
@@ -34,7 +34,7 @@ class PipelineHolder:
             try:
                 pipeline = pipeline_class(*args, **kwargs)
             except Exception as e:
-                raise AIOScraperException(
+                raise RecadoError(
                     f"Failed to instantiate pipeline {pipeline_class.__name__} with provided arguments",
                 ) from e
 
@@ -49,14 +49,14 @@ class PipelineHolder:
             try:
                 ok = isinstance(pipeline, BasePipeline)
             except TypeError as exc:
-                raise AIOScraperException(
+                raise RecadoError(
                     f"Invalid pipeline type {type(pipeline)!r}; "
                     "expected an instance implementing BasePipeline protocol",
                 ) from exc
 
             pipeline_type = type(pipeline).__name__
             if not ok:
-                raise AIOScraperException(f"Pipeline {pipeline_type} does not implement required BasePipeline methods")
+                raise RecadoError(f"Pipeline {pipeline_type} does not implement required BasePipeline methods")
 
             logger.debug("Installing pipeline %s: type=%s", pipeline_type, item_type.__name__)
 

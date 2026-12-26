@@ -21,7 +21,7 @@ from recado.holders import MiddlewareHolder
 from recado.types import Request, RequestHandler, Response, ScheduleRequest
 from recado.types.session import Attempt
 from tests.helpers import wait_and_settle, wait_for
-from tests.mocks import MockAIOScraper, MockResponse, make_response
+from tests.mocks import MockRecado, MockResponse, make_response
 
 # never over within a test: whatever is sent under it was let through
 FOREVER = "60"
@@ -534,29 +534,29 @@ async def test_a_later_retry_after_extends_the_pause():
     await manager.close()
 
 
-def _configure(scraper: MockAIOScraper, *, retry: RequestRetryConfig):
+def _configure(app: MockRecado, *, retry: RequestRetryConfig):
     # the interval has the worker asleep when the 429 lands, so that the pause comes before the sentinel
     rate_limit = RateLimitConfig(per_group=True, default_interval=0.05, adaptive=AdaptiveRateLimitConfig())
-    scraper.config = Config(
+    app.config = Config(
         session=SessionConfig(retry=retry, rate_limit=rate_limit),
         scheduler=SchedulerConfig(concurrent_requests=1),
     )
 
 
-async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add(
+async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_app: MockRecado):
+    mock_app.server.add(
         f"{API}/only",
         handler=lambda _: MockResponse(status=429, headers={"Retry-After": FOREVER}),
     )
 
-    @mock_aioscraper
-    async def scrape(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(f"{API}/only"))
 
-    _configure(mock_aioscraper, retry=RequestRetryConfig(enabled=False))
+    _configure(mock_app, retry=RequestRetryConfig(enabled=False))
     # not wait_for: on Python 3.11 it starts wait() a tick late, and that is what picks the mocked backend
-    async with mock_aioscraper, asyncio.timeout(3.0):
-        result = await mock_aioscraper.wait()
+    async with mock_app, asyncio.timeout(3.0):
+        result = await mock_app.wait()
 
     assert result.canceled is False
     # the pause was asked for, rather than the request failing some other way
@@ -565,37 +565,37 @@ async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_aios
     assert error.exception.status_code == 429
 
 
-async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_aioscraper: MockAIOScraper):
+async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_app: MockRecado):
     responses = iter((MockResponse(status=429, headers={"Retry-After": "0.4"}), MockResponse(text="ok")))
-    mock_aioscraper.server.add(f"{API}/only", handler=lambda _: next(responses), repeat=2)
+    mock_app.server.add(f"{API}/only", handler=lambda _: next(responses), repeat=2)
 
-    @mock_aioscraper
-    async def scrape(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(f"{API}/only"))
 
-    _configure(mock_aioscraper, retry=RequestRetryConfig(attempts=1))
-    async with mock_aioscraper, asyncio.timeout(5.0):
-        result = await mock_aioscraper.wait()
+    _configure(mock_app, retry=RequestRetryConfig(attempts=1))
+    async with mock_app, asyncio.timeout(5.0):
+        result = await mock_app.wait()
 
     assert (result.requests_retried, result.requests_succeeded) == (1, 1)
 
 
-async def test_a_timeout_cuts_a_pause_short(mock_aioscraper: MockAIOScraper):
+async def test_a_timeout_cuts_a_pause_short(mock_app: MockRecado):
     """Work is left here, so the run has to wait for it, up to its own deadline."""
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         f"{API}/item",
         handler=lambda _: MockResponse(status=429, headers={"Retry-After": FOREVER}),
         repeat=1,
     )
 
-    @mock_aioscraper
-    async def scrape(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         for _ in range(3):
             await schedule_request(Request(f"{API}/item"))
 
-    _configure(mock_aioscraper, retry=RequestRetryConfig(enabled=False))
-    async with mock_aioscraper, asyncio.timeout(5.0):
-        result = await mock_aioscraper.wait(timeout=0.5)
+    _configure(mock_app, retry=RequestRetryConfig(enabled=False))
+    async with mock_app, asyncio.timeout(5.0):
+        result = await mock_app.wait(timeout=0.5)
 
     assert result.timed_out is True
     assert result.canceled is True

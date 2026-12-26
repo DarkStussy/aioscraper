@@ -4,9 +4,9 @@ from typing import Any, Callable
 import pytest
 
 from recado.config import PipelineConfig
-from recado.core import AIOScraper
+from recado.core import Recado
 from recado.core.pipeline import PipelineDispatcher
-from recado.exceptions import AIOScraperException, PipelineException, StopItemProcessing, StopMiddlewareProcessing
+from recado.exceptions import PipelineException, RecadoError, StopItemProcessing, StopMiddlewareProcessing
 from recado.types.middleware import RequestMiddleware
 from recado.types.pipeline import (
     GlobalPipelineMiddleware,
@@ -17,7 +17,7 @@ from recado.types.pipeline import (
     PipelineMiddlewareStage,
 )
 from recado.types.session import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
 @dataclass
@@ -57,7 +57,7 @@ async def post_processing_middleware(item: RealItem) -> RealItem:
     return item
 
 
-class Scraper:
+class Entrypoint:
     async def __call__(self, schedule_request: ScheduleRequest):
         await schedule_request(Request(url="https://api.test.com/v1", callback=self.parse))
 
@@ -66,23 +66,23 @@ class Scraper:
 
 
 def _add_via_decorator(
-    scraper: MockAIOScraper,
+    app: MockRecado,
     stage: PipelineMiddlewareStage,
     middleware: PipelineMiddleware[RealItem],
 ):
-    scraper.pipeline.middleware(stage, RealItem)(middleware)
+    app.pipeline.middleware(stage, RealItem)(middleware)
 
 
-def _add(scraper: MockAIOScraper, stage: PipelineMiddlewareStage, middleware: PipelineMiddleware[RealItem]):
-    scraper.pipeline.add_middlewares(stage, RealItem, middleware)
+def _add(app: MockRecado, stage: PipelineMiddlewareStage, middleware: PipelineMiddleware[RealItem]):
+    app.pipeline.add_middlewares(stage, RealItem, middleware)
 
 
-def _add_pipeline(scraper: MockAIOScraper):
-    scraper.pipeline.add(RealItem, RealPipeline("add"))
+def _add_pipeline(app: MockRecado):
+    app.pipeline.add(RealItem, RealPipeline("add"))
 
 
-def _add_pipeline_via_decorator(scraper: MockAIOScraper):
-    @scraper.pipeline(RealItem, "decorator")
+def _add_pipeline_via_decorator(app: MockRecado):
+    @app.pipeline(RealItem, "decorator")
     class _TestPipeline(RealPipeline): ...
 
 
@@ -97,17 +97,17 @@ def global_middleware_factory(global_label: str) -> GlobalPipelineMiddleware[Rea
 
 
 def _add_global_middleware(
-    scraper: MockAIOScraper,
+    app: MockRecado,
     middleware: Callable[[str], GlobalPipelineMiddleware[RealItem]],
 ):
-    scraper.pipeline.add_global_middlewares(middleware)
+    app.pipeline.add_global_middlewares(middleware)
 
 
 def _add_global_middleware_via_decorator(
-    scraper: MockAIOScraper,
+    app: MockRecado,
     middleware: Callable[[str], GlobalPipelineMiddleware[RealItem]],
 ):
-    @scraper.pipeline.global_middleware
+    @app.pipeline.global_middleware
     def _(global_label: str) -> GlobalPipelineMiddleware[RealItem]:
         return middleware(global_label)
 
@@ -135,27 +135,27 @@ def _add_global_middleware_via_decorator(
     ],
 )
 async def test_pipeline(
-    mock_aioscraper: MockAIOScraper,
-    add_middleware: Callable[[MockAIOScraper, PipelineMiddlewareStage, PipelineMiddleware[RealItem]], None],
-    add_pipeline: Callable[[MockAIOScraper], None],
-    add_global_middleware: Callable[[MockAIOScraper, Callable[[str], GlobalPipelineMiddleware[RealItem]]], None],
+    mock_app: MockRecado,
+    add_middleware: Callable[[MockRecado, PipelineMiddlewareStage, PipelineMiddleware[RealItem]], None],
+    add_pipeline: Callable[[MockRecado], None],
+    add_global_middleware: Callable[[MockRecado, Callable[[str], GlobalPipelineMiddleware[RealItem]]], None],
 ):
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="test"))
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="test"))
 
-    scraper = Scraper()
-    mock_aioscraper(scraper)
+    entrypoint = Entrypoint()
+    mock_app.entrypoint(entrypoint)
     global_label = "global"
-    mock_aioscraper.add_dependencies(global_label=global_label)
-    async with mock_aioscraper:
-        add_pipeline(mock_aioscraper)
-        add_middleware(mock_aioscraper, "pre", pre_processing_middleware)
-        add_middleware(mock_aioscraper, "post", post_processing_middleware)
-        add_global_middleware(mock_aioscraper, global_middleware_factory)
-        await mock_aioscraper.wait()
+    mock_app.add_dependencies(global_label=global_label)
+    async with mock_app:
+        add_pipeline(mock_app)
+        add_middleware(mock_app, "pre", pre_processing_middleware)
+        add_middleware(mock_app, "post", post_processing_middleware)
+        add_global_middleware(mock_app, global_middleware_factory)
+        await mock_app.wait()
 
-    mock_aioscraper.server.assert_all_routes_handled()
+    mock_app.server.assert_all_routes_handled()
 
-    container = mock_aioscraper.pipeline.pipelines[RealItem]
+    container = mock_app.pipeline.pipelines[RealItem]
     pipeline = container.pipelines[0]
 
     assert isinstance(pipeline, RealPipeline)
@@ -421,44 +421,44 @@ class OtherItem:
     value: str
 
 
-def _broken_request_middleware(scraper: AIOScraper):
+def _broken_request_middleware(app: Recado):
     def factory() -> RequestMiddleware:
         raise ValueError("broken middleware")
 
-    scraper.middleware.add(factory)
+    app.middleware.add(factory)
 
 
-def _broken_global_pipeline_middleware(scraper: AIOScraper):
+def _broken_global_pipeline_middleware(app: Recado):
     def factory() -> GlobalPipelineMiddleware[Any]:
         raise ValueError("broken middleware")
 
-    scraper.pipeline.add_global_middlewares(factory)
+    app.pipeline.add_global_middlewares(factory)
 
 
-def _reserved_dependency(scraper: AIOScraper):
-    scraper.dependencies["pipeline"] = object()
+def _reserved_dependency(app: Recado):
+    app.dependencies["pipeline"] = object()
 
 
 @pytest.mark.parametrize(
     ("break_startup", "error"),
     [
-        pytest.param(_broken_request_middleware, AIOScraperException, id="request-middleware"),
+        pytest.param(_broken_request_middleware, RecadoError, id="request-middleware"),
         pytest.param(_broken_global_pipeline_middleware, PipelineException, id="global-pipeline-middleware"),
         pytest.param(_reserved_dependency, ValueError, id="reserved-dependency"),
     ],
 )
 async def test_a_failed_startup_closes_the_pipelines(
-    break_startup: Callable[[AIOScraper], None],
+    break_startup: Callable[[Recado], None],
     error: type[Exception],
 ):
-    scraper = AIOScraper()
+    app = Recado()
     pipeline = RealPipeline("startup")
-    scraper.pipeline.add(RealItem, pipeline)
-    break_startup(scraper)
+    app.pipeline.add(RealItem, pipeline)
+    break_startup(app)
 
     with pytest.raises(error):
-        async with scraper:
-            await scraper.wait()
+        async with app:
+            await app.wait()
 
     assert pipeline.closed is True
 

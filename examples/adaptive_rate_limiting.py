@@ -10,11 +10,11 @@ Run it:
     $ recado adaptive_rate_limiting
 """
 
-from recado import AIOScraper
+from recado import Recado
 from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
 from recado.types import Request, Response, ScheduleRequest
 
-scraper = AIOScraper(
+app = Recado(
     config=Config(
         session=SessionConfig(
             rate_limit=RateLimitConfig(
@@ -36,8 +36,8 @@ scraper = AIOScraper(
 )
 
 
-@scraper
-async def scrape(schedule_request: ScheduleRequest):
+@app.entrypoint
+async def entrypoint(schedule_request: ScheduleRequest):
     "Enough requests to one host that the interval has room to move."
     for i in range(20):
         await schedule_request(

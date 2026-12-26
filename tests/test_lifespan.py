@@ -2,22 +2,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from recado.core import AIOScraper
+from recado.core import Recado
 
 
 async def test_lifespan_startup_shutdown():
     startup_mock = AsyncMock()
     shutdown_mock = AsyncMock()
 
-    async def lifespan(scraper: AIOScraper):
+    async def lifespan(app: Recado):
         await startup_mock()
         yield
         await shutdown_mock()
 
-    scraper = AIOScraper(lifespan=lifespan)
-    scraper._run = AsyncMock()
+    app = Recado(lifespan=lifespan)
+    app._run = AsyncMock()
 
-    async with scraper:
+    async with app:
         startup_mock.assert_called_once()
         shutdown_mock.assert_not_called()
 
@@ -27,45 +27,45 @@ async def test_lifespan_startup_shutdown():
 async def test_lifespan_decorator():
     events = []
 
-    scraper = AIOScraper()
-    scraper._run = AsyncMock()
+    app = Recado()
+    app._run = AsyncMock()
 
-    @scraper.lifespan
-    async def lifespan(instance: AIOScraper):
-        assert instance is scraper
+    @app.lifespan
+    async def lifespan(instance: Recado):
+        assert instance is app
         events.append("startup")
         yield
         events.append("shutdown")
 
-    async with scraper:
+    async with app:
         assert events == ["startup"]
 
     assert events == ["startup", "shutdown"]
 
 
 async def test_lifespan_error_in_startup():
-    async def simple_lifespan(scraper: AIOScraper):
+    async def simple_lifespan(app: Recado):
         raise ValueError("Startup error")
         yield
 
-    scraper = AIOScraper(lifespan=simple_lifespan)
-    scraper._run = AsyncMock()
+    app = Recado(lifespan=simple_lifespan)
+    app._run = AsyncMock()
 
     with pytest.raises(ValueError, match="Startup error"):
-        async with scraper:
+        async with app:
             pass
 
 
 async def test_lifespan_error_in_shutdown():
-    async def simple_lifespan(scraper: AIOScraper):
+    async def simple_lifespan(app: Recado):
         yield
         raise ValueError("Shutdown error")
 
-    scraper = AIOScraper(lifespan=simple_lifespan)
-    scraper._run = AsyncMock()
+    app = Recado(lifespan=simple_lifespan)
+    app._run = AsyncMock()
 
     with pytest.raises(ValueError, match="Shutdown error"):
-        async with scraper:
+        async with app:
             pass
 
 
@@ -73,22 +73,22 @@ async def test_multiple_lifespans_override():
     # Only the last registered lifespan should be active
     events = []
 
-    async def lifespan1(scraper: AIOScraper):
+    async def lifespan1(app: Recado):
         events.append("1_start")
         yield
         events.append("1_stop")
 
-    async def lifespan2(scraper: AIOScraper):
+    async def lifespan2(app: Recado):
         events.append("2_start")
         yield
         events.append("2_stop")
 
-    scraper = AIOScraper(lifespan=lifespan1)
+    app = Recado(lifespan=lifespan1)
     # This manually overwrites the internal handler via the decorator method
-    scraper.lifespan(lifespan2)
-    scraper._run = AsyncMock()
+    app.lifespan(lifespan2)
+    app._run = AsyncMock()
 
-    async with scraper:
+    async with app:
         assert events == ["2_start"]
 
     assert events == ["2_start", "2_stop"]
@@ -97,19 +97,19 @@ async def test_multiple_lifespans_override():
 async def test_lifespan_execution_order():
     events = []
 
-    async def lifespan(scraper: AIOScraper):
+    async def lifespan(app: Recado):
         events.append("startup")
         yield
         events.append("shutdown")
 
-    scraper = AIOScraper(lifespan=lifespan)
+    app = Recado(lifespan=lifespan)
 
     # Mock the start method to verify it runs after startup
-    original_start = scraper._start
-    scraper._start = lambda: events.append("start") or original_start()
-    scraper._run = AsyncMock()
+    original_start = app._start
+    app._start = lambda: events.append("start") or original_start()
+    app._run = AsyncMock()
 
-    async with scraper:
+    async with app:
         assert events == ["startup", "start"]
 
     assert events == ["startup", "start", "shutdown"]

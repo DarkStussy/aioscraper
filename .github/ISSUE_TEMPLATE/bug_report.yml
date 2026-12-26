@@ -22,12 +22,12 @@ body:
       label: Steps to Reproduce
       description: Provide a minimal code example to reproduce the issue.
       placeholder: |
-        from recado import AIOScraper, Request, Response, ScheduleRequest
+        from recado import Recado, Request, Response, ScheduleRequest
 
-        scraper = AIOScraper()
+        app = Recado()
 
-        @scraper
-        async def scrape(schedule_request: ScheduleRequest):
+        @app.entrypoint
+        async def entrypoint(schedule_request: ScheduleRequest):
             # Your code here
             pass
       render: python
@@ -39,7 +39,7 @@ body:
     attributes:
       label: Expected Behavior
       description: What you expected to happen.
-      placeholder: "I expected the scraper to..."
+      placeholder: "I expected the app to..."
     validations:
       required: true
 
@@ -48,7 +48,7 @@ body:
     attributes:
       label: Actual Behavior
       description: What actually happened.
-      placeholder: "Instead, the scraper..."
+      placeholder: "Instead, the app..."
     validations:
       required: true
 

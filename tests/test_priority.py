@@ -4,10 +4,10 @@ import pytest
 
 from recado.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
 from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 
 
-class PriorityScraper:
+class PriorityEntrypoint:
     def __init__(self):
         self.order: list[int] = []
 
@@ -20,34 +20,34 @@ class PriorityScraper:
 
 
 @pytest.mark.asyncio
-async def test_request_priority_order(mock_aioscraper: MockAIOScraper):
+async def test_request_priority_order(mock_app: MockRecado):
     async def handle_request(_) -> MockResponse:
         await asyncio.sleep(0.1)
         return MockResponse(text="OK")
 
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=handle_request, repeat=3)
+    mock_app.server.add("https://api.test.com/v1", handler=handle_request, repeat=3)
 
-    mock_aioscraper.config = Config(scheduler=SchedulerConfig(concurrent_requests=1, pending_requests=3))
+    mock_app.config = Config(scheduler=SchedulerConfig(concurrent_requests=1, pending_requests=3))
 
-    scraper = PriorityScraper()
-    mock_aioscraper(scraper)
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    entrypoint = PriorityEntrypoint()
+    mock_app.entrypoint(entrypoint)
+    async with mock_app:
+        await mock_app.wait()
 
-    assert scraper.order == [1, 2, 3]
-    mock_aioscraper.server.assert_all_routes_handled()
+    assert entrypoint.order == [1, 2, 3]
+    mock_app.server.assert_all_routes_handled()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("per_group", [False, True])
-async def test_equal_priorities_are_first_in_first_out(mock_aioscraper: MockAIOScraper, per_group: bool):
+async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecado, per_group: bool):
     order: list[int] = []
 
     async def parse(index: int):
         order.append(index)
 
-    @mock_aioscraper
-    async def run(schedule_request: ScheduleRequest):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
         for index in range(12):
             await schedule_request(
                 Request(
@@ -58,13 +58,13 @@ async def test_equal_priorities_are_first_in_first_out(mock_aioscraper: MockAIOS
                 ),
             )
 
-    mock_aioscraper.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="OK"), repeat=12)
-    mock_aioscraper.config = Config(
+    mock_app.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="OK"), repeat=12)
+    mock_app.config = Config(
         scheduler=SchedulerConfig(concurrent_requests=1),
         session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group)),
     )
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
     assert order == [11, *range(11)]

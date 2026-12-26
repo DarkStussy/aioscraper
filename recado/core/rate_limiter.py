@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Hashable, Self
 from yarl import URL
 
 from recado.config import RateLimitConfig, RequestRetryConfig
-from recado.exceptions import AIOScraperException, ConnectionFailed, TransportTimeout
+from recado.exceptions import ConnectionFailed, RecadoError, TransportTimeout
 from recado.types import GroupBy, GroupPolicy
 from recado.types.session import Attempt, Request
 
@@ -684,15 +684,15 @@ class RateLimitManager:
         try:
             policy = self._group_by(request)
         except Exception as exc:
-            raise AIOScraperException(f"group_by failed for {request.method} {request.url}") from exc
+            raise RecadoError(f"group_by failed for {request.method} {request.url}") from exc
 
         if not isinstance(policy, GroupPolicy):
-            raise AIOScraperException(f"group_by must return a GroupPolicy, got {policy!r}")
+            raise RecadoError(f"group_by must return a GroupPolicy, got {policy!r}")
 
         try:
             hash(policy.key)
         except TypeError as exc:
-            raise AIOScraperException(f"group_by returned an unhashable key {policy.key!r}") from exc
+            raise RecadoError(f"group_by returned an unhashable key {policy.key!r}") from exc
 
         # bool is an int subclass
         interval = policy.interval
@@ -702,13 +702,13 @@ class RateLimitManager:
             or not isfinite(interval)
             or interval < 0
         ):
-            raise AIOScraperException(f"group_by returned an invalid interval {interval!r} for group {policy.key!r}")
+            raise RecadoError(f"group_by returned an invalid interval {interval!r} for group {policy.key!r}")
 
         concurrency = policy.concurrency
         if concurrency is not None and (
             isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 0
         ):
-            raise AIOScraperException(
+            raise RecadoError(
                 f"group_by returned an invalid concurrency {concurrency!r} for group {policy.key!r}",
             )
 

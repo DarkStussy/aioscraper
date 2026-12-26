@@ -61,5 +61,5 @@ If you plan to use ``--uvloop`` in the CLI, install this extra on supported plat
 
 Next steps
 ----------
-- Follow :doc:`quickstart` for your first scraper.
+- Follow :doc:`quickstart` for your first app.
 - See :doc:`cli` for running via the command line (including ``--uvloop``).

@@ -15,7 +15,7 @@ from recado._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved_cb_kwargs
 from recado._helpers.func import get_func_kwargs
 from recado._helpers.http import parse_retry_after, parse_url
 from recado.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
-from recado.exceptions import AIOScraperException, HTTPException, InvalidRequestData, InvalidURL
+from recado.exceptions import HTTPException, InvalidRequestData, InvalidURL, RecadoError
 from recado.holders import MiddlewareHolder
 from recado.types import GroupBy, RequestHandler, RequestMiddleware, Response, ShouldRetry
 from recado.types.session import DEFAULT_MAX_ERROR_BODY_SIZE, Attempt, Request, ScheduleRequest
@@ -381,7 +381,7 @@ class RequestManager:
             try:
                 middlewares.append(factory(**get_func_kwargs(factory, **self._dependencies)))
             except Exception as exc:
-                raise AIOScraperException(
+                raise RecadoError(
                     f"Failed to instantiate request middleware factory {factory!r}",
                 ) from exc
 
@@ -693,7 +693,7 @@ class RequestManager:
         return max(0.0, min(timeout, self._shutdown_check_interval))
 
     def stop_accepting(self):
-        """Drop what the scrapers schedule from here on.
+        """Drop what the entrypoints schedule from here on.
 
         What was accepted before is still sent, along with its retries and what its callbacks schedule.
         """

@@ -16,13 +16,13 @@ from recado.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.core import AIOScraper
+from recado.core import Recado
 from recado.core.errors import ErrorCollector, RunResult
 from recado.core.request_manager import RequestManager
-from recado.core.runner import _run_scraper
+from recado.core.runner import _run_app
 from recado.holders import MiddlewareHolder
 from recado.types import Request, Response
-from tests.mocks import MockAIOScraper, MockResponse
+from tests.mocks import MockRecado, MockResponse
 from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
 NO_RETRIES = RequestRetryConfig(enabled=False)
@@ -121,50 +121,50 @@ async def test_successful_request_records_nothing():
     await manager.close()
 
 
-async def test_scraper_exposes_unhandled_errors(mock_aioscraper: MockAIOScraper):
-    """End to end: a failing request with no errback surfaces on AIOScraper.errors."""
-    mock_aioscraper.server.add(
+async def test_app_exposes_unhandled_errors(mock_app: MockRecado):
+    """End to end: a failing request with no errback surfaces on Recado.errors."""
+    mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
     )
 
-    @mock_aioscraper
-    async def scraper(schedule_request):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request):
         await schedule_request(Request(url="https://api.test.com/broken"))
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert len(mock_aioscraper.errors) == 1
-    assert mock_aioscraper.errors[0].context == "request"
+    assert len(mock_app.errors) == 1
+    assert mock_app.errors[0].context == "request"
 
 
-async def test_scraper_without_errors_is_clean(mock_aioscraper: MockAIOScraper):
-    mock_aioscraper.server.add("https://api.test.com/ok", handler=lambda _: {"status": "ok"})
+async def test_app_without_errors_is_clean(mock_app: MockRecado):
+    mock_app.server.add("https://api.test.com/ok", handler=lambda _: {"status": "ok"})
 
-    @mock_aioscraper
-    async def scraper(schedule_request):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request):
         await schedule_request(Request(url="https://api.test.com/ok"))
 
-    async with mock_aioscraper:
-        await mock_aioscraper.wait()
+    async with mock_app:
+        await mock_app.wait()
 
-    assert mock_aioscraper.errors == ()
+    assert mock_app.errors == ()
 
 
 def _entrypoint(tmp_path: Path, policy: ErrorPolicy | None = None) -> Path:
     session = "session=SessionConfig(retry=RequestRetryConfig(enabled=False))"
     execution = "" if policy is None else f", execution=ExecutionConfig(on_error=ErrorPolicy.{policy.name})"
-    path = tmp_path / "failing_scraper.py"
+    path = tmp_path / "failing_app.py"
     path.write_text(
         dedent(f"""
-        from recado import AIOScraper, Request
+        from recado import Recado, Request
         from recado.config import Config, ErrorPolicy, ExecutionConfig, RequestRetryConfig, SessionConfig
 
-        scraper = AIOScraper(config=Config({session}{execution}))
+        app = Recado(config=Config({session}{execution}))
 
-        @scraper
-        async def run(schedule_request):
+        @app.entrypoint
+        async def entrypoint(schedule_request):
             await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
         """),
     )
@@ -194,18 +194,18 @@ def test_allow_partial_success_flag_exits_zero(tmp_path: Path):
 
 
 def _slow_entrypoint(tmp_path: Path) -> Path:
-    path = tmp_path / "slow_scraper.py"
+    path = tmp_path / "slow_app.py"
     path.write_text(
         dedent("""
         import asyncio
 
-        from recado import AIOScraper
+        from recado import Recado
         from recado.config import Config, ExecutionConfig
 
-        scraper = AIOScraper(config=Config(execution=ExecutionConfig(timeout=0.05)))
+        app = Recado(config=Config(execution=ExecutionConfig(timeout=0.05)))
 
-        @scraper
-        async def run(schedule_request):
+        @app.entrypoint
+        async def entrypoint(schedule_request):
             await asyncio.sleep(30)
         """),
     )
@@ -223,12 +223,12 @@ def test_allow_partial_success_does_not_waive_a_timeout(tmp_path: Path):
 
 
 def test_cli_exits_zero_without_errors(tmp_path: Path):
-    path = tmp_path / "clean_scraper.py"
+    path = tmp_path / "clean_app.py"
     path.write_text(
         dedent("""
-        from recado import AIOScraper
+        from recado import Recado
 
-        scraper = AIOScraper()
+        app = Recado()
         """),
     )
 
@@ -263,22 +263,22 @@ def test_collector_counts_are_per_context():
     assert collector.total == 3
 
 
-async def test_run_scraper_reports_signal_shutdown():
+async def test_run_reports_signal_shutdown():
     """The runner turns SIGINT into an event, so it must report the stop itself."""
-    scraper = AIOScraper()
+    app = Recado()
     shutdown = asyncio.Event()
     shutdown.set()
 
-    result = await _run_scraper(scraper, shutdown_event=shutdown, install_signal_handlers=False)
+    result = await _run_app(app, shutdown_event=shutdown, install_signal_handlers=False)
 
     assert result.interrupted is True
     assert result.ok is False
 
 
-async def test_run_scraper_reports_normal_completion():
-    scraper = AIOScraper()
+async def test_run_reports_normal_completion():
+    app = Recado()
 
-    result = await _run_scraper(scraper, install_signal_handlers=False)
+    result = await _run_app(app, install_signal_handlers=False)
 
     assert result.interrupted is False
     assert result.error_counts == {}
@@ -286,29 +286,29 @@ async def test_run_scraper_reports_normal_completion():
     assert result.ok is True
 
 
-async def test_run_scraper_reports_timeout():
-    scraper = AIOScraper(config=Config(execution=ExecutionConfig(timeout=0.05)))
+async def test_run_reports_timeout():
+    app = Recado(config=Config(execution=ExecutionConfig(timeout=0.05)))
 
-    @scraper
-    async def run(schedule_request):
+    @app.entrypoint
+    async def entrypoint(schedule_request):
         await asyncio.sleep(30)
 
-    result = await _run_scraper(scraper, install_signal_handlers=False)
+    result = await _run_app(app, install_signal_handlers=False)
 
     assert result.timed_out is True
     assert result.error_counts == {}
     assert result.ok is False
 
 
-async def test_run_scraper_returns_recorded_errors():
-    """The outcome must be readable from the return value, not only from the scraper."""
-    scraper = AIOScraper(config=_no_retries())
+async def test_run_returns_recorded_errors():
+    """The outcome must be readable from the return value, not only from the app."""
+    app = Recado(config=_no_retries())
 
-    @scraper
-    async def run(schedule_request):
+    @app.entrypoint
+    async def entrypoint(schedule_request):
         await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
 
-    result = await _run_scraper(scraper, install_signal_handlers=False)
+    result = await _run_app(app, install_signal_handlers=False)
 
     assert result.error_counts == {"request": 1}
     assert result.total_errors == 1
@@ -317,14 +317,14 @@ async def test_run_scraper_returns_recorded_errors():
 
 
 async def test_wait_returns_the_outcome():
-    scraper = AIOScraper(config=_no_retries())
+    app = Recado(config=_no_retries())
 
-    @scraper
-    async def run(schedule_request):
+    @app.entrypoint
+    async def entrypoint(schedule_request):
         await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
 
-    async with scraper:
-        result = await scraper.wait()
+    async with app:
+        result = await app.wait()
 
     assert result.error_counts == {"request": 1}
     assert result.timed_out is False
@@ -334,39 +334,39 @@ async def test_wait_returns_the_outcome():
 def test_cli_exits_130_when_stopped_by_signal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """KeyboardInterrupt never reaches the CLI, so 130 has to come from the runner flag."""
 
-    async def fake_run_scraper(scraper) -> RunResult:
+    async def fake_run(app) -> RunResult:
         return RunResult(interrupted=True)
 
-    monkeypatch.setattr("recado.cli.__main__.run_scraper", fake_run_scraper)
+    monkeypatch.setattr("recado.cli.__main__.run", fake_run)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.FAIL))]) == 130
 
 
 def test_cli_does_not_waive_a_canceled_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    async def fake_run_scraper(scraper) -> RunResult:
+    async def fake_run(app) -> RunResult:
         return RunResult(canceled=True)
 
-    monkeypatch.setattr("recado.cli.__main__.run_scraper", fake_run_scraper)
+    monkeypatch.setattr("recado.cli.__main__.run", fake_run)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.LOG)), "--allow-partial-success"]) == 1
 
 
-async def test_the_retained_error_cap_is_configurable(mock_aioscraper: MockAIOScraper):
+async def test_the_retained_error_cap_is_configurable(mock_app: MockRecado):
     """Counts stay exact; only the exceptions kept alive with their tracebacks are dropped."""
-    mock_aioscraper.server.add(
+    mock_app.server.add(
         re.compile(r"api\.test\.com/broken/\d"),
         handler=lambda _: MockResponse(status=500, text="boom"),
         repeat=3,
     )
-    mock_aioscraper.config = Config(execution=ExecutionConfig(max_retained_errors=1))
+    mock_app.config = Config(execution=ExecutionConfig(max_retained_errors=1))
 
-    @mock_aioscraper
-    async def scraper(schedule_request):
+    @mock_app.entrypoint
+    async def entrypoint(schedule_request):
         for index in range(3):
             await schedule_request(Request(url=f"https://api.test.com/broken/{index}"))
 
-    async with mock_aioscraper:
-        result = await mock_aioscraper.wait()
+    async with mock_app:
+        result = await mock_app.wait()
 
     assert result.total_errors == 3
     assert len(result.errors) == 1

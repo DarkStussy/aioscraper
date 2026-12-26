@@ -1,5 +1,5 @@
 """
-Scrape quotes.toscrape.com with BeautifulSoup: collect quotes, authors, and tags across pages.
+Collect quotes from quotes.toscrape.com with BeautifulSoup: texts, authors, and tags across pages.
 
 Requires beautifulsoup4:
 
@@ -15,13 +15,13 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from recado import AIOScraper
+from recado import Recado
 from recado.types import Pipeline, Request, Response, ScheduleRequest
 
 START_URL = "https://quotes.toscrape.com/"
 MAX_PAGE = 3
 
-scraper = AIOScraper()
+app = Recado()
 
 
 @dataclass(slots=True)
@@ -31,7 +31,7 @@ class Quote:
     tags: list[str] = field(default_factory=list)
 
 
-@scraper.pipeline(Quote)
+@app.pipeline(Quote)
 class CollectQuotes:
     def __init__(self):
         self.counter = 0
@@ -46,8 +46,8 @@ class CollectQuotes:
         print(f"Collected {self.counter} quotes")
 
 
-@scraper
-async def scrape(schedule_request: ScheduleRequest):
+@app.entrypoint
+async def entrypoint(schedule_request: ScheduleRequest):
     await schedule_request(Request(START_URL, callback=parse))
 
 

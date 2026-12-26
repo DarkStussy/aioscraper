@@ -9,7 +9,7 @@ import pytest
 
 from recado.cli.__main__ import _run, main
 from recado.cli._entrypoint import resolve_entrypoint_factory
-from recado.core import AIOScraper, run_scraper
+from recado.core import Recado, run
 from recado.exceptions import CLIError, ConfigValidationError
 
 
@@ -23,56 +23,56 @@ def test_resolve_instance(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
 
-    scraper = resolve_entrypoint_factory(str(path))()
-    assert isinstance(scraper, AIOScraper)
+    app = resolve_entrypoint_factory(str(path))()
+    assert isinstance(app, Recado)
 
 
 def test_resolve_factory_with_attr(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
+        from recado import Recado
         def make():
-            return AIOScraper()
+            return Recado()
         """,
     )
 
-    scraper = resolve_entrypoint_factory(f"{path}:make")()
-    assert isinstance(scraper, AIOScraper)
+    app = resolve_entrypoint_factory(f"{path}:make")()
+    assert isinstance(app, Recado)
 
 
 def test_resolve_factory_default_attr(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        def scraper():
-            return AIOScraper()
+        from recado import Recado
+        def app():
+            return Recado()
         """,
     )
 
-    scraper = resolve_entrypoint_factory(str(path))()
-    assert isinstance(scraper, AIOScraper)
+    app = resolve_entrypoint_factory(str(path))()
+    assert isinstance(app, Recado)
 
 
 async def test_resolve_async_factory(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
+        from recado import Recado
         async def build():
-            return AIOScraper()
+            return Recado()
         """,
     )
 
     init = resolve_entrypoint_factory(f"{path}:build")
-    scraper = await init()
-    assert isinstance(scraper, AIOScraper)
+    app = await init()
+    assert isinstance(app, Recado)
 
 
 def test_factory_returns_wrong_type(tmp_path: Path):
@@ -80,7 +80,7 @@ def test_factory_returns_wrong_type(tmp_path: Path):
         tmp_path,
         """
         def build():
-            return "not-a-scraper"
+            return "not-an-app"
         """,
     )
 
@@ -99,16 +99,16 @@ def test_relative_module_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
     # simulate running from parent dir
     monkeypatch.chdir(tmp_path.parent)
     rel_path = Path(tmp_path.name) / path.name
 
-    scraper = resolve_entrypoint_factory(str(rel_path))()
-    assert isinstance(scraper, AIOScraper)
+    app = resolve_entrypoint_factory(str(rel_path))()
+    assert isinstance(app, Recado)
 
 
 def test_resolve_entrypoint_missing_module_raises():
@@ -123,8 +123,8 @@ async def test_scheduler_override_is_validated(tmp_path: Path, concurrent_reques
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
 
@@ -137,19 +137,19 @@ async def test_scheduler_override_applies(tmp_path: Path):
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
 
     captured: dict[str, int] = {}
 
-    async def capture(scraper: AIOScraper):
-        captured["concurrent_requests"] = scraper.config.scheduler.concurrent_requests
-        captured["pending_requests"] = scraper.config.scheduler.pending_requests
-        return await run_scraper(scraper)
+    async def capture(app: Recado):
+        captured["concurrent_requests"] = app.config.scheduler.concurrent_requests
+        captured["pending_requests"] = app.config.scheduler.pending_requests
+        return await run(app)
 
-    with patch("recado.cli.__main__.run_scraper", capture):
+    with patch("recado.cli.__main__.run", capture):
         await _run(str(path), concurrent_requests=7)
 
     assert captured == {"concurrent_requests": 7, "pending_requests": 1}
@@ -174,18 +174,18 @@ def test_uvloop_flag_picks_the_event_loop(
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
     monkeypatch.setitem(sys.modules, "uvloop", _FakeUvloop("uvloop"))
     loops: list[asyncio.AbstractEventLoop] = []
 
-    async def capture(scraper: AIOScraper):
+    async def capture(app: Recado):
         loops.append(asyncio.get_running_loop())
-        return await run_scraper(scraper)
+        return await run(app)
 
-    with patch("recado.cli.__main__.run_scraper", capture):
+    with patch("recado.cli.__main__.run", capture):
         assert main([str(path), *flags]) == 0
 
     assert [isinstance(loop, _FakeUvloop.Loop) for loop in loops] == [on_uvloop]
@@ -196,8 +196,8 @@ def test_uvloop_flag_leaves_other_threads_on_asyncio(tmp_path: Path, monkeypatch
     path = _write_module(
         tmp_path,
         """
-        from recado import AIOScraper
-        scraper = AIOScraper()
+        from recado import Recado
+        app = Recado()
         """,
     )
     monkeypatch.setitem(sys.modules, "uvloop", _FakeUvloop("uvloop"))
@@ -206,12 +206,12 @@ def test_uvloop_flag_leaves_other_threads_on_asyncio(tmp_path: Path, monkeypatch
     async def running_loop() -> asyncio.AbstractEventLoop:
         return asyncio.get_running_loop()
 
-    async def capture(scraper: AIOScraper):
+    async def capture(app: Recado):
         loops["run"] = await running_loop()
         loops["thread"] = await asyncio.to_thread(lambda: asyncio.run(running_loop()))
-        return await run_scraper(scraper)
+        return await run(app)
 
-    with patch("recado.cli.__main__.run_scraper", capture):
+    with patch("recado.cli.__main__.run", capture):
         assert main([str(path), "--uvloop"]) == 0
 
     assert isinstance(loops["run"], _FakeUvloop.Loop)
@@ -222,4 +222,4 @@ def test_uvloop_flag_without_uvloop_raises(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(sys.modules, "uvloop", None)
 
     with pytest.raises(CLIError, match="uvloop is not installed"):
-        main(["scraper", "--uvloop"])
+        main(["app", "--uvloop"])

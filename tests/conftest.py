@@ -4,7 +4,7 @@ from typing import AsyncIterator, Iterator
 
 import pytest
 
-from tests.mocks import MockAIOScraper, MockServer, client
+from tests.mocks import MockRecado, MockServer, client
 
 HTTP_BACKENDS = ("aiohttp", "httpx", "httpx2")
 
@@ -40,11 +40,11 @@ def _keep_current_event_loop() -> Iterator[None]:
 
 
 @pytest.fixture(params=HTTP_BACKENDS, ids=HTTP_BACKENDS)
-async def mock_aioscraper(request: pytest.FixtureRequest) -> AsyncIterator[MockAIOScraper]:
+async def mock_app(request: pytest.FixtureRequest) -> AsyncIterator[MockRecado]:
     patch_client = {
         "aiohttp": client.patch_aiohttp,
         "httpx": client.patch_httpx,
         "httpx2": client.patch_httpx2,
     }[request.param]
     async with MockServer(patch_client) as server:
-        yield MockAIOScraper(server=server, http_backend=request.param)
+        yield MockRecado(server=server, http_backend=request.param)
