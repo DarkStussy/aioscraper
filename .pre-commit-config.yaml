@@ -7,11 +7,11 @@ repos:
       - id: check-yaml
       - id: trailing-whitespace
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.13
+    rev: v0.17.8
     hooks:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/DetachHead/basedpyright-pre-commit-mirror
-    rev: 1.39.4
+    rev: 1.40.2
     hooks:
       - id: basedpyright

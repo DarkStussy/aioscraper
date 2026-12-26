@@ -60,7 +60,7 @@ def parse_json(key: str, default: Any = NOTSET, *, load: Callable[[str], Any] | 
     return parse(key, default, cast=load or json.loads)
 
 
-def parse_log_level(key: str, default: int | None | NotSetType = NOTSET) -> int:
+def parse_log_level(key: str, default: int | NotSetType | None = NOTSET) -> int:
     return parse(key, default, cast=to_log_level)
 
 
