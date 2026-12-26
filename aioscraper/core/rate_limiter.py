@@ -80,7 +80,9 @@ class AdaptiveMetrics:
 
     def is_outdated(self, started_at: float) -> bool:
         "Whether a request was sent before the interval was last increased."
-        return self.backed_off_at is not None and started_at < self.backed_off_at
+        # a tie counts as before: the clock ticks every ~15.6ms on Windows with Python < 3.13, so
+        # requests in flight can share a reading with the failure
+        return self.backed_off_at is not None and started_at <= self.backed_off_at
 
 
 @dataclass(slots=True)

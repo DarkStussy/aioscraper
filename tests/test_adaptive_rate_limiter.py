@@ -175,6 +175,16 @@ class TestAdaptiveStrategy:
         outcome = RequestOutcome(group_key="test", started_at=2.5, latency=2.0, status_code=429)
         assert strategy.calculate_interval("test", interval, outcome) == 0.4
 
+    def test_a_burst_within_one_clock_tick_counts_once(self):
+        """Test that requests sharing a clock reading with the first failure do not raise the interval again."""
+        strategy = AdaptiveStrategy(increase_factor=2.0)
+        interval = 0.1
+        for _ in range(5):
+            outcome = RequestOutcome(group_key="test", started_at=1.0, latency=0.0, status_code=429)
+            interval = strategy.calculate_interval("test", interval, outcome)
+
+        assert interval == 0.2
+
     def test_successes_from_before_the_increase_do_not_undo_it(self):
         """Test that only requests sent at the new pace count towards stepping down."""
         strategy = AdaptiveStrategy(success_threshold=2, decrease_step=0.01)
