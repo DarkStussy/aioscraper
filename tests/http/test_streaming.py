@@ -3,8 +3,8 @@ import asyncio
 import pytest
 from aiohttp import web
 
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -34,7 +34,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_streamed_and_chunked_bodies_are_fully_read(mock_app: MockRecado):
+async def test_streamed_and_chunked_bodies_are_fully_read(mock_app: MockRecadero):
     chunks = [b"A" * 65536, b"B" * 32768, b"end"]
 
     async def chunked_handler(req):

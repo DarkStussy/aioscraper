@@ -1,7 +1,7 @@
 import pytest
 
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 
 class Entrypoint:
@@ -58,7 +58,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_http_methods(mock_app: MockRecado):
+async def test_http_methods(mock_app: MockRecadero):
     async def handle_post(req):
         body = await req.json()
         return {"method": req.method, "body": body}

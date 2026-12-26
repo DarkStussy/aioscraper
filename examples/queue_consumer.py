@@ -1,5 +1,5 @@
 """
-Recado as a queue consumer: Redis Pub/Sub -> recado -> fetched pages.
+Recadero as a queue consumer: Redis Pub/Sub -> recadero -> fetched pages.
 
 The entrypoint runs for the life of the process, taking URLs off a channel, and
 SCHEDULER_READY_QUEUE_MAX_SIZE keeps the consumer from reading faster than the app drains.
@@ -12,13 +12,13 @@ rather than at the same point.
 
 Requires faststream and a Redis:
 
-    $ pip install "recado[aiohttp]" "faststream[redis]"
+    $ pip install "recadero[aiohttp]" "faststream[redis]"
     $ docker run -d -p 6379:6379 --name redis redis:latest
 
 Run it:
 
     $ export SCHEDULER_READY_QUEUE_MAX_SIZE=100
-    $ recado queue_consumer
+    $ recadero queue_consumer
 
 Send it work from anywhere:
 
@@ -33,9 +33,9 @@ from typing import Self
 from faststream.redis import RedisBroker, RedisChannelMessage
 from faststream.redis.subscriber.usecases import ChannelSubscriber
 
-from recado import Recado, Request, Response, ScheduleRequest
+from recadero import Recadero, Request, Response, ScheduleRequest
 
-app = Recado()
+app = Recadero()
 
 
 @dataclass(slots=True)
@@ -77,7 +77,7 @@ async def errback(exc: Exception, task: Task):
 
 
 @app.lifespan
-async def lifespan(app: Recado):
+async def lifespan(app: Recadero):
     "The subscriber outlives the run and is injected by name, so the entrypoint can ask for it."
     async with RedisBroker("redis://localhost:6379") as broker:
         subscriber = broker.subscriber("test-channel", persistent=False)

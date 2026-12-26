@@ -1,8 +1,8 @@
 import pytest
 
-from recado.exceptions import TooManyRedirects
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.exceptions import TooManyRedirects
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -27,7 +27,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_redirect_followed(mock_app: MockRecado):
+async def test_redirect_followed(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/redirect",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/final"}),
@@ -47,7 +47,7 @@ async def test_redirect_followed(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_redirect_not_followed(mock_app: MockRecado):
+async def test_redirect_not_followed(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/redirect",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/final"}),
@@ -78,7 +78,7 @@ class _LoopEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_loop_is_the_same_error_on_every_backend(mock_app: MockRecado):
+async def test_a_redirect_loop_is_the_same_error_on_every_backend(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/loop",
         handler=lambda _: MockResponse(status=302, headers={"Location": "https://api.test.com/loop"}),

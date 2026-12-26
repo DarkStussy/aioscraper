@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from recado.config.field_validators import (
+from recadero.config.field_validators import (
     ChainValidator,
     ChoicesValidator,
     CustomValidator,

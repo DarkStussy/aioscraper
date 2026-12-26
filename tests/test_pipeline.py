@@ -3,12 +3,12 @@ from typing import Any, Callable
 
 import pytest
 
-from recado.config import PipelineConfig
-from recado.core import Recado
-from recado.core.pipeline import PipelineDispatcher
-from recado.exceptions import PipelineException, RecadoError, StopItemProcessing, StopMiddlewareProcessing
-from recado.types.middleware import RequestMiddleware
-from recado.types.pipeline import (
+from recadero.config import PipelineConfig
+from recadero.core import Recadero
+from recadero.core.pipeline import PipelineDispatcher
+from recadero.exceptions import PipelineException, RecaderoError, StopItemProcessing, StopMiddlewareProcessing
+from recadero.types.middleware import RequestMiddleware
+from recadero.types.pipeline import (
     GlobalPipelineMiddleware,
     ItemHandler,
     Pipeline,
@@ -16,8 +16,8 @@ from recado.types.pipeline import (
     PipelineMiddleware,
     PipelineMiddlewareStage,
 )
-from recado.types.session import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.types.session import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 @dataclass
@@ -66,22 +66,22 @@ class Entrypoint:
 
 
 def _add_via_decorator(
-    app: MockRecado,
+    app: MockRecadero,
     stage: PipelineMiddlewareStage,
     middleware: PipelineMiddleware[RealItem],
 ):
     app.pipeline.middleware(stage, RealItem)(middleware)
 
 
-def _add(app: MockRecado, stage: PipelineMiddlewareStage, middleware: PipelineMiddleware[RealItem]):
+def _add(app: MockRecadero, stage: PipelineMiddlewareStage, middleware: PipelineMiddleware[RealItem]):
     app.pipeline.add_middlewares(stage, RealItem, middleware)
 
 
-def _add_pipeline(app: MockRecado):
+def _add_pipeline(app: MockRecadero):
     app.pipeline.add(RealItem, RealPipeline("add"))
 
 
-def _add_pipeline_via_decorator(app: MockRecado):
+def _add_pipeline_via_decorator(app: MockRecadero):
     @app.pipeline(RealItem, "decorator")
     class _TestPipeline(RealPipeline): ...
 
@@ -97,14 +97,14 @@ def global_middleware_factory(global_label: str) -> GlobalPipelineMiddleware[Rea
 
 
 def _add_global_middleware(
-    app: MockRecado,
+    app: MockRecadero,
     middleware: Callable[[str], GlobalPipelineMiddleware[RealItem]],
 ):
     app.pipeline.add_global_middlewares(middleware)
 
 
 def _add_global_middleware_via_decorator(
-    app: MockRecado,
+    app: MockRecadero,
     middleware: Callable[[str], GlobalPipelineMiddleware[RealItem]],
 ):
     @app.pipeline.global_middleware
@@ -135,10 +135,10 @@ def _add_global_middleware_via_decorator(
     ],
 )
 async def test_pipeline(
-    mock_app: MockRecado,
-    add_middleware: Callable[[MockRecado, PipelineMiddlewareStage, PipelineMiddleware[RealItem]], None],
-    add_pipeline: Callable[[MockRecado], None],
-    add_global_middleware: Callable[[MockRecado, Callable[[str], GlobalPipelineMiddleware[RealItem]]], None],
+    mock_app: MockRecadero,
+    add_middleware: Callable[[MockRecadero, PipelineMiddlewareStage, PipelineMiddleware[RealItem]], None],
+    add_pipeline: Callable[[MockRecadero], None],
+    add_global_middleware: Callable[[MockRecadero, Callable[[str], GlobalPipelineMiddleware[RealItem]]], None],
 ):
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="test"))
 
@@ -421,37 +421,37 @@ class OtherItem:
     value: str
 
 
-def _broken_request_middleware(app: Recado):
+def _broken_request_middleware(app: Recadero):
     def factory() -> RequestMiddleware:
         raise ValueError("broken middleware")
 
     app.middleware.add(factory)
 
 
-def _broken_global_pipeline_middleware(app: Recado):
+def _broken_global_pipeline_middleware(app: Recadero):
     def factory() -> GlobalPipelineMiddleware[Any]:
         raise ValueError("broken middleware")
 
     app.pipeline.add_global_middlewares(factory)
 
 
-def _reserved_dependency(app: Recado):
+def _reserved_dependency(app: Recadero):
     app.dependencies["pipeline"] = object()
 
 
 @pytest.mark.parametrize(
     ("break_startup", "error"),
     [
-        pytest.param(_broken_request_middleware, RecadoError, id="request-middleware"),
+        pytest.param(_broken_request_middleware, RecaderoError, id="request-middleware"),
         pytest.param(_broken_global_pipeline_middleware, PipelineException, id="global-pipeline-middleware"),
         pytest.param(_reserved_dependency, ValueError, id="reserved-dependency"),
     ],
 )
 async def test_a_failed_startup_closes_the_pipelines(
-    break_startup: Callable[[Recado], None],
+    break_startup: Callable[[Recadero], None],
     error: type[Exception],
 ):
-    app = Recado()
+    app = Recadero()
     pipeline = RealPipeline("startup")
     app.pipeline.add(RealItem, pipeline)
     break_startup(app)

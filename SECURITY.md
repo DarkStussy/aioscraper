@@ -15,12 +15,12 @@ latest release, if practical.
 ## Reporting a vulnerability
 
 Please report suspected security vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/darkstussy/recado/security/advisories/new).
+[GitHub Security Advisories](https://github.com/darkstussy/recadero/security/advisories/new).
 Do not include vulnerability details in a public issue.
 
 A useful report includes:
 
-- the affected recado version;
+- the affected recadero version;
 - the HTTP backend and its version;
 - the Python version;
 - the expected security impact;
@@ -34,7 +34,7 @@ in the changelog. A GitHub advisory will be published when appropriate.
 
 ## Scope
 
-recado makes outbound HTTP requests to servers it does not control. Relevant
+recadero makes outbound HTTP requests to servers it does not control. Relevant
 security issues include, for example:
 
 - credentials or sensitive headers being sent to an unintended host;
@@ -49,5 +49,5 @@ to `0` to skip reading it. This is a documented trade-off, not a vulnerability.
 Bugs without a security impact should be reported through the public issue tracker.
 
 Vulnerabilities entirely within `aiohttp`, `httpx` or `httpx2` should normally be reported
-upstream. If an upstream behavior makes recado unsafe or requires mitigation in
-recado itself, please report it to us as well.
+upstream. If an upstream behavior makes recadero unsafe or requires mitigation in
+recadero itself, please report it to us as well.

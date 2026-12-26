@@ -1,5 +1,5 @@
 name: Feature Request
-description: Suggest a new feature or enhancement for recado
+description: Suggest a new feature or enhancement for recadero
 title: "[FEATURE] "
 labels: ["enhancement"]
 body:
@@ -13,7 +13,7 @@ body:
     attributes:
       label: Feature Description
       description: A clear and concise description of the feature you'd like to see.
-      placeholder: "I would like recado to support..."
+      placeholder: "I would like recadero to support..."
     validations:
       required: true
 
@@ -23,7 +23,7 @@ body:
       label: Problem / Use Case
       description: What problem does this feature solve? What use case does it enable?
       placeholder: |
-        I'm trying to [describe your use case], but currently recado doesn't support [missing functionality].
+        I'm trying to [describe your use case], but currently recadero doesn't support [missing functionality].
     validations:
       required: true
 
@@ -33,9 +33,9 @@ body:
       label: Proposed Solution
       description: How would you like this feature to work?
       placeholder: |
-        from recado import Recado
+        from recadero import Recadero
 
-        app = Recado(
+        app = Recadero(
             # Your proposed configuration/API
         )
     validations:
@@ -82,7 +82,7 @@ body:
       options:
         - label: I have searched existing issues/PRs to avoid duplicates
           required: true
-        - label: This feature aligns with recado's async-first, lightweight design philosophy
+        - label: This feature aligns with recadero's async-first, lightweight design philosophy
           required: true
         - label: I am willing to contribute a PR (optional, but appreciated!)
           required: false

@@ -1,6 +1,6 @@
 import pytest
 
-from recado.exceptions import ResponseTooLarge, StreamConsumed
+from recadero.exceptions import ResponseTooLarge, StreamConsumed
 from tests.mocks import make_response
 
 

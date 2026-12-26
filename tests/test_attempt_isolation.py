@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from recado.config import (
+from recadero.config import (
     BackoffStrategy,
     Config,
     RateLimitConfig,
@@ -10,12 +10,12 @@ from recado.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.core.request_manager import RequestManager
-from recado.core.session import BaseSession
-from recado.holders import MiddlewareHolder
-from recado.types import Request, Response, ScheduleRequest
-from recado.types.session import Attempt
-from tests.mocks import MockRecado, MockResponse
+from recadero.core.request_manager import RequestManager
+from recadero.core.session import BaseSession
+from recadero.holders import MiddlewareHolder
+from recadero.types import Request, Response, ScheduleRequest
+from recadero.types.session import Attempt
+from tests.mocks import MockRecadero, MockResponse
 from tests.test_request_manager import FixedStatusSession
 
 # Long enough that a re-admitted request stays parked in the delayed heap for the assertions.
@@ -170,7 +170,7 @@ def _retry_config(**overrides) -> Config:
 
 
 @pytest.mark.asyncio
-async def test_retry_succeeds_after_transient_failures(mock_app: MockRecado):
+async def test_retry_succeeds_after_transient_failures(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/flaky",
         handler=lambda _: MockResponse(status=502),
@@ -191,7 +191,7 @@ async def test_retry_succeeds_after_transient_failures(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_errback_runs_once_attempts_are_exhausted(mock_app: MockRecado):
+async def test_errback_runs_once_attempts_are_exhausted(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/always-bad",
         handler=lambda _: MockResponse(status=502),
@@ -211,7 +211,7 @@ async def test_errback_runs_once_attempts_are_exhausted(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_each_send_of_one_object_is_retried_end_to_end(mock_app: MockRecado):
+async def test_each_send_of_one_object_is_retried_end_to_end(mock_app: MockRecadero):
     """Two sends of one object must produce two independent budgets: 2 x (1 + 1 retry)."""
     mock_app.server.add(
         "https://api.test.com/always-bad",
@@ -232,7 +232,7 @@ async def test_each_send_of_one_object_is_retried_end_to_end(mock_app: MockRecad
 
 
 @pytest.mark.asyncio
-async def test_should_retry_hook_runs_end_to_end(mock_app: MockRecado):
+async def test_should_retry_hook_runs_end_to_end(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/teapot",
         handler=lambda _: MockResponse(status=418),

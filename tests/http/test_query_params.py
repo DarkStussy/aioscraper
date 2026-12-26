@@ -1,7 +1,7 @@
 import pytest
 
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 
 class Entrypoint:
@@ -23,7 +23,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_query_params_passed(mock_app: MockRecado):
+async def test_query_params_passed(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/params", handler=lambda r: dict(r.query))
 
     entrypoint = Entrypoint()
@@ -38,7 +38,7 @@ async def test_query_params_passed(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_params_extend_a_query_the_url_already_has(mock_app: MockRecado):
+async def test_params_extend_a_query_the_url_already_has(mock_app: MockRecadero):
     """Both backends append, so a key present in the URL is not replaced."""
     seen: list[list[tuple[str, str]]] = []
     mock_app.server.add(

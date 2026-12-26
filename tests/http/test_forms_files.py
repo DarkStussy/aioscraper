@@ -1,7 +1,7 @@
 import pytest
 
-from recado.types import File, Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.types import File, Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 
 class Entrypoint:
@@ -24,7 +24,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_form_and_file_upload(mock_app: MockRecado):
+async def test_form_and_file_upload(mock_app: MockRecadero):
     async def handler(req):
         data: dict[str, str] = {}
         if req.content_type.startswith("multipart/"):

@@ -5,9 +5,9 @@ from enum import Enum
 
 import pytest
 
-from recado.config.field_validators import ChainValidator, CustomValidator, LengthValidator, RangeValidator
-from recado.config.model_validator import field, validate
-from recado.exceptions import ConfigValidationError
+from recadero.config.field_validators import ChainValidator, CustomValidator, LengthValidator, RangeValidator
+from recadero.config.model_validator import field, validate
+from recadero.exceptions import ConfigValidationError
 
 
 class Color(Enum):

@@ -1,12 +1,12 @@
-recado
-======
+recadero
+========
 
 **An async Python framework for collecting data from APIs.**
 
 .. warning::
    Beta status: APIs and behavior still change between releases, so pin the version.
 
-You write requests and response handlers. recado queues the requests, limits concurrency, and
+You write requests and response handlers. recadero queues the requests, limits concurrency, and
 retries failed attempts. It has no selectors and no crawling engine - parse the response however you
 like, with BeautifulSoup or anything else.
 
@@ -64,5 +64,5 @@ What you get
    :maxdepth: 2
    :caption: Project Links:
 
-   GitHub <https://github.com/darkstussy/recado>
-   PyPI <https://pypi.org/project/recado>
+   GitHub <https://github.com/darkstussy/recadero>
+   PyPI <https://pypi.org/project/recadero>

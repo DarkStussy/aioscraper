@@ -4,120 +4,120 @@ API
 Core
 ----
 
-.. autoclass:: recado.core.app.Recado
+.. autoclass:: recadero.core.app.Recadero
    :members:
 
-.. autofunction:: recado.core.runner.run
+.. autofunction:: recadero.core.runner.run
 
-.. autoclass:: recado.core.errors.RunResult
+.. autoclass:: recadero.core.errors.RunResult
    :members:
 
-.. autoclass:: recado.core.errors.RunError
+.. autoclass:: recadero.core.errors.RunError
 
-.. autodata:: recado.core.app.Lifespan
-.. autodata:: recado.types.app.Entrypoint
+.. autodata:: recadero.core.app.Lifespan
+.. autodata:: recadero.types.app.Entrypoint
 
 
 Configuration
 -------------
 
-.. autoclass:: recado.config.models.Config
-.. autoclass:: recado.config.models.SessionConfig
-.. autoclass:: recado.config.models.RequestRetryConfig
-.. autoclass:: recado.config.models.SchedulerConfig
-.. autoclass:: recado.config.models.ExecutionConfig
-.. autoclass:: recado.config.models.PipelineConfig
-.. autoclass:: recado.config.models.HttpBackend
-.. autoclass:: recado.config.models.BackoffStrategy
-.. autoclass:: recado.config.models.RateLimitConfig
-.. autoclass:: recado.config.models.AdaptiveRateLimitConfig
-.. autoclass:: recado.config.models.ErrorPolicy
-.. autofunction:: recado.config.loader.load_config
+.. autoclass:: recadero.config.models.Config
+.. autoclass:: recadero.config.models.SessionConfig
+.. autoclass:: recadero.config.models.RequestRetryConfig
+.. autoclass:: recadero.config.models.SchedulerConfig
+.. autoclass:: recadero.config.models.ExecutionConfig
+.. autoclass:: recadero.config.models.PipelineConfig
+.. autoclass:: recadero.config.models.HttpBackend
+.. autoclass:: recadero.config.models.BackoffStrategy
+.. autoclass:: recadero.config.models.RateLimitConfig
+.. autoclass:: recadero.config.models.AdaptiveRateLimitConfig
+.. autoclass:: recadero.config.models.ErrorPolicy
+.. autofunction:: recadero.config.loader.load_config
 
 
 Session
 -------
 
-.. autoclass:: recado.core.session.base.BaseRequestContextManager
+.. autoclass:: recadero.core.session.base.BaseRequestContextManager
    :special-members: __aenter__, __aexit__
-.. autoclass:: recado.core.session.base.BaseSession
-.. autoclass:: recado.core.session.aiohttp.AiohttpSession
-.. autoclass:: recado.core.session.httpx.HttpxSession
-.. autoclass:: recado.core.session.httpx2.Httpx2Session
-.. autofunction:: recado.core.session.factory.get_sessionmaker
-.. autodata:: recado.core.session.factory.SessionMaker
-.. autodata:: recado.core.session.factory.SessionMakerFactory
-.. autodata:: recado.core.session.factory.HttpClient
-.. autoclass:: recado.types.session.Request
-.. autoclass:: recado.types.session.Response
-.. autoclass:: recado.types.session.BasicAuth
-.. autoclass:: recado.types.session.File
-.. autoclass:: recado.types.app.GroupPolicy
-.. autodata:: recado.types.app.GroupBy
-.. autodata:: recado.types.app.ShouldRetry
-.. autofunction:: recado.config.converters.parse_exception
-.. autofunction:: recado.config.converters.parse_ssl
-.. autodata:: recado.types.session.ScheduleRequest
-.. autodata:: recado.types.session.QueryParams
-.. autodata:: recado.types.session.RequestCookies
-.. autodata:: recado.types.session.RequestHeaders
-.. autodata:: recado.types.session.RequestFiles
-.. autodata:: recado.types.session.ResponseHeaders
+.. autoclass:: recadero.core.session.base.BaseSession
+.. autoclass:: recadero.core.session.aiohttp.AiohttpSession
+.. autoclass:: recadero.core.session.httpx.HttpxSession
+.. autoclass:: recadero.core.session.httpx2.Httpx2Session
+.. autofunction:: recadero.core.session.factory.get_sessionmaker
+.. autodata:: recadero.core.session.factory.SessionMaker
+.. autodata:: recadero.core.session.factory.SessionMakerFactory
+.. autodata:: recadero.core.session.factory.HttpClient
+.. autoclass:: recadero.types.session.Request
+.. autoclass:: recadero.types.session.Response
+.. autoclass:: recadero.types.session.BasicAuth
+.. autoclass:: recadero.types.session.File
+.. autoclass:: recadero.types.app.GroupPolicy
+.. autodata:: recadero.types.app.GroupBy
+.. autodata:: recadero.types.app.ShouldRetry
+.. autofunction:: recadero.config.converters.parse_exception
+.. autofunction:: recadero.config.converters.parse_ssl
+.. autodata:: recadero.types.session.ScheduleRequest
+.. autodata:: recadero.types.session.QueryParams
+.. autodata:: recadero.types.session.RequestCookies
+.. autodata:: recadero.types.session.RequestHeaders
+.. autodata:: recadero.types.session.RequestFiles
+.. autodata:: recadero.types.session.ResponseHeaders
 
 Pipeline
 --------
 
-.. autoclass:: recado.types.pipeline.Pipeline
+.. autoclass:: recadero.types.pipeline.Pipeline
    :special-members: __call__
-.. autoclass:: recado.types.pipeline.BasePipeline
-.. autoclass:: recado.types.pipeline.PipelineMiddleware
+.. autoclass:: recadero.types.pipeline.BasePipeline
+.. autoclass:: recadero.types.pipeline.PipelineMiddleware
    :special-members: __call__
-.. autoclass:: recado.types.pipeline.GlobalPipelineMiddleware
+.. autoclass:: recadero.types.pipeline.GlobalPipelineMiddleware
    :special-members: __call__
-.. autodata:: recado.types.pipeline.ItemHandler
-.. autodata:: recado.types.pipeline.PipelineMiddlewareStage
-.. autodata:: recado.types.pipeline.GlobalPipelineMiddlewareFactory
+.. autodata:: recadero.types.pipeline.ItemHandler
+.. autodata:: recadero.types.pipeline.PipelineMiddlewareStage
+.. autodata:: recadero.types.pipeline.GlobalPipelineMiddlewareFactory
 
 Middleware
 ----------
 
-.. autoclass:: recado.types.middleware.RequestHandler
+.. autoclass:: recadero.types.middleware.RequestHandler
    :special-members: __call__
-.. autoclass:: recado.types.middleware.RequestMiddleware
+.. autoclass:: recadero.types.middleware.RequestMiddleware
    :special-members: __call__
-.. autodata:: recado.types.middleware.RequestMiddlewareFactory
+.. autodata:: recadero.types.middleware.RequestMiddlewareFactory
 
 Holders
 -------
 
-.. autoclass:: recado.holders.middleware.MiddlewareHolder
+.. autoclass:: recadero.holders.middleware.MiddlewareHolder
    :members:
    :special-members: __call__
 
-.. autoclass:: recado.holders.pipeline.PipelineHolder
+.. autoclass:: recadero.holders.pipeline.PipelineHolder
    :members:
    :special-members: __call__
 
 Exceptions
 ----------
 
-.. autoclass:: recado.exceptions.RecadoError
-.. autoclass:: recado.exceptions.ClientException
-.. autoclass:: recado.exceptions.HTTPException
-.. autoclass:: recado.exceptions.TransportError
-.. autoclass:: recado.exceptions.TransportTimeout
-.. autoclass:: recado.exceptions.ConnectionFailed
-.. autoclass:: recado.exceptions.DNSError
-.. autoclass:: recado.exceptions.ProxyError
-.. autoclass:: recado.exceptions.TLSError
-.. autoclass:: recado.exceptions.TooManyRedirects
-.. autoclass:: recado.exceptions.InvalidURL
-.. autoclass:: recado.exceptions.ResponseTooLarge
-.. autoclass:: recado.exceptions.StreamConsumed
-.. autoclass:: recado.exceptions.UnsupportedRequestOption
-.. autoclass:: recado.exceptions.PipelineException
-.. autoclass:: recado.exceptions.StopItemProcessing
-.. autoclass:: recado.exceptions.StopMiddlewareProcessing
-.. autoclass:: recado.exceptions.InvalidRequestData
-.. autoclass:: recado.exceptions.CLIError
-.. autoclass:: recado.exceptions.ConfigValidationError
+.. autoclass:: recadero.exceptions.RecaderoError
+.. autoclass:: recadero.exceptions.ClientException
+.. autoclass:: recadero.exceptions.HTTPException
+.. autoclass:: recadero.exceptions.TransportError
+.. autoclass:: recadero.exceptions.TransportTimeout
+.. autoclass:: recadero.exceptions.ConnectionFailed
+.. autoclass:: recadero.exceptions.DNSError
+.. autoclass:: recadero.exceptions.ProxyError
+.. autoclass:: recadero.exceptions.TLSError
+.. autoclass:: recadero.exceptions.TooManyRedirects
+.. autoclass:: recadero.exceptions.InvalidURL
+.. autoclass:: recadero.exceptions.ResponseTooLarge
+.. autoclass:: recadero.exceptions.StreamConsumed
+.. autoclass:: recadero.exceptions.UnsupportedRequestOption
+.. autoclass:: recadero.exceptions.PipelineException
+.. autoclass:: recadero.exceptions.StopItemProcessing
+.. autoclass:: recadero.exceptions.StopMiddlewareProcessing
+.. autoclass:: recadero.exceptions.InvalidRequestData
+.. autoclass:: recadero.exceptions.CLIError
+.. autoclass:: recadero.exceptions.ConfigValidationError

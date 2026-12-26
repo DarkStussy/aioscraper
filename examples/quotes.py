@@ -3,11 +3,11 @@ Collect quotes from quotes.toscrape.com with BeautifulSoup: texts, authors, and 
 
 Requires beautifulsoup4:
 
-    $ pip install "recado[aiohttp]" beautifulsoup4
+    $ pip install "recadero[aiohttp]" beautifulsoup4
 
 Run with the CLI:
 
-    $ recado quotes
+    $ recadero quotes
 """
 
 from dataclasses import dataclass, field
@@ -15,13 +15,13 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from recado import Recado
-from recado.types import Pipeline, Request, Response, ScheduleRequest
+from recadero import Recadero
+from recadero.types import Pipeline, Request, Response, ScheduleRequest
 
 START_URL = "https://quotes.toscrape.com/"
 MAX_PAGE = 3
 
-app = Recado()
+app = Recadero()
 
 
 @dataclass(slots=True)

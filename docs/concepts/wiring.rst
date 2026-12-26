@@ -8,17 +8,17 @@ How it works
 
 1. Register with ``add_dependencies(**kwargs)``, usually from a lifespan.
 2. Name the ones you want as parameters of your function.
-3. `recado` inspects the signature and passes the ones whose names match.
+3. `recadero` inspects the signature and passes the ones whose names match.
 
 Matching is **by parameter name only** - the type hint is documentation, not part of the lookup. A parameter whose name matches nothing registered is simply not passed, so a parameter without a default makes the call fail with ``TypeError``.
 
 Entrypoints
 -----------
-:meth:`entrypoint <recado.core.app.Recado.entrypoint>`: Register one async callable as an entrypoint and return it, so it works as a decorator. Call it again for each further entrypoint; they all run concurrently.
+:meth:`entrypoint <recadero.core.app.Recadero.entrypoint>`: Register one async callable as an entrypoint and return it, so it works as a decorator. Call it again for each further entrypoint; they all run concurrently.
 
 Dependencies
 ------------
-:meth:`add_dependencies <recado.core.app.Recado.add_dependencies>`: Register objects under the names they will be injected by. Calling it again adds to what is registered, and reuses a name to replace it.
+:meth:`add_dependencies <recadero.core.app.Recadero.add_dependencies>`: Register objects under the names they will be injected by. Calling it again adds to what is registered, and reuses a name to replace it.
 
 Example
 -------
@@ -26,10 +26,10 @@ Example
 .. code-block:: python
 
     from dataclasses import dataclass
-    from recado import Recado, Request, ScheduleRequest
+    from recadero import Recadero, Request, ScheduleRequest
 
 
-    app = Recado()
+    app = Recadero()
 
 
     @dataclass
@@ -78,7 +78,7 @@ Example
 
 
     @app.lifespan
-    async def lifespan(app: Recado):
+    async def lifespan(app: Recadero):
         config = Config(github_token="ghp_xxxx", api_base_url="https://api.github.com")
         metrics = MetricsClient()
 

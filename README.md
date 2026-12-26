@@ -1,22 +1,22 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/darkstussy/recado/main/docs/static/recado_dark.png">
-    <img src="https://raw.githubusercontent.com/darkstussy/recado/main/docs/static/recado.png" alt="recado logo" width="340">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/darkstussy/recadero/main/docs/static/recadero_dark.png">
+    <img src="https://raw.githubusercontent.com/darkstussy/recadero/main/docs/static/recadero.png" alt="recadero logo" width="340">
   </picture>
 </p>
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![GitHub License](https://img.shields.io/github/license/darkstussy/recado?color=brightgreen)
-[![PyPI - Version](https://img.shields.io/pypi/v/recado?color=brightgreen)](https://pypi.org/project/recado/)
-[![PyPI - Downloads](https://img.shields.io/pepy/dt/recado?style=flat&label=downloads&color=brightgreen)](https://pepy.tech/project/recado)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkstussy/recado/tests.yml?style=flat&label=Tests)
-[![codecov](https://codecov.io/gh/darkstussy/recado/branch/main/graph/badge.svg)](https://codecov.io/gh/darkstussy/recado)
-[![Read the Docs](https://img.shields.io/readthedocs/recado?color=brightgreen)](https://recado.readthedocs.io/)
-![GitHub last commit](https://img.shields.io/github/last-commit/darkstussy/recado?color=brightgreen)
+![GitHub License](https://img.shields.io/github/license/darkstussy/recadero?color=brightgreen)
+[![PyPI - Version](https://img.shields.io/pypi/v/recadero?color=brightgreen)](https://pypi.org/project/recadero/)
+[![PyPI - Downloads](https://img.shields.io/pepy/dt/recadero?style=flat&label=downloads&color=brightgreen)](https://pepy.tech/project/recadero)
+![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkstussy/recadero/tests.yml?style=flat&label=Tests)
+[![codecov](https://codecov.io/gh/darkstussy/recadero/branch/main/graph/badge.svg)](https://codecov.io/gh/darkstussy/recadero)
+[![Read the Docs](https://img.shields.io/readthedocs/recadero?color=brightgreen)](https://recadero.readthedocs.io/)
+![GitHub last commit](https://img.shields.io/github/last-commit/darkstussy/recadero?color=brightgreen)
 
 ### An async Python framework for collecting data from APIs.
 
-You write requests and response handlers. recado queues the requests, limits concurrency, and
+You write requests and response handlers. recadero queues the requests, limits concurrency, and
 retries failed attempts. It has no selectors and no crawling engine - parse the response however you
 like, with BeautifulSoup or anything else (see [examples/quotes.py](examples/quotes.py)).
 
@@ -31,11 +31,11 @@ and you would otherwise be writing that machinery yourself. For a handful of req
 The core ships without an HTTP client, so pick one:
 
 ```bash
-pip install "recado[aiohttp]"  # or [httpx], or [httpx2] - the Pydantic fork of httpx
+pip install "recadero[aiohttp]"  # or [httpx], or [httpx2] - the Pydantic fork of httpx
 ```
 
 With one installed it is picked up automatically. Install several
-(`"recado[aiohttp,httpx]"`) and `SESSION_HTTP_BACKEND` chooses between them - otherwise
+(`"recadero[aiohttp,httpx]"`) and `SESSION_HTTP_BACKEND` chooses between them - otherwise
 `aiohttp` wins. `[aiohttp-speedups]` is the same backend plus aiohttp's own speedups extra:
 `aiodns`, `Brotli` and `backports.zstd`.
 
@@ -44,11 +44,11 @@ With one installed it is picked up automatically. Install several
 Create `app.py`:
 ```python
 import logging
-from recado import Recado, Request, Response, ScheduleRequest, Pipeline
+from recadero import Recadero, Request, Response, ScheduleRequest, Pipeline
 from dataclasses import dataclass
 
 logger = logging.getLogger("github_repos")
-app = Recado()
+app = Recadero()
 
 
 @dataclass(slots=True)
@@ -115,7 +115,7 @@ async def on_failure(exc: Exception, repo: str):
 
 Run it:
 ```bash
-recado app
+recadero app
 ```
 
 What's happening?
@@ -127,7 +127,7 @@ What's happening?
 5. `StatsPipeline.close()` runs once at the end, after every request has finished
 
 Retries are on by default. Rate limiting is not - turn it on, along with concurrency and timeouts, through
-[environment variables](https://recado.readthedocs.io/en/latest/cli.html#configuration) before running this against a real API.
+[environment variables](https://recadero.readthedocs.io/en/latest/cli.html#configuration) before running this against a real API.
 The settings that matter most at that point:
 
 - `SCHEDULER_CONCURRENT_REQUESTS` - how many requests are in flight at once, 64 by default.
@@ -135,13 +135,13 @@ The settings that matter most at that point:
   waiting, so a producer cannot queue work faster than the app gets through it. Defaults to `0`
   (unlimited). Only blocks scheduling from the entrypoint.
 - `SESSION_RATE_LIMIT_INTERVAL` with `SESSION_RATE_LIMIT_PER_GROUP` - the delay between requests,
-  applied per group (by hostname, unless `Recado(group_by=...)` says otherwise).
+  applied per group (by hostname, unless `Recadero(group_by=...)` says otherwise).
 - `SESSION_RATE_LIMIT_ADAPTIVE_ENABLED` - enables adaptive rate limiting. Requires
   `SESSION_RATE_LIMIT_PER_GROUP=true`. Increases the delay after configured errors and reduces it
   after consecutive successes.
 
 The CLI is one way to run an app; `run()` and the async context manager are the others,
-so recado can also live inside a service you already have - see
+so recadero can also live inside a service you already have - see
 [examples/web_service.py](examples/web_service.py).
 
 ## Examples
@@ -151,29 +151,29 @@ Runnable, commented apps live in [examples/](examples/):
 - [quotes.py](examples/quotes.py) - paginated HTML scraping with BeautifulSoup
 - [adaptive_rate_limiting.py](examples/adaptive_rate_limiting.py) - adjusting the interval per host from the responses
 - [queue_consumer.py](examples/queue_consumer.py) - a long-running worker fed by Redis Pub/Sub
-- [web_service.py](examples/web_service.py) - one Recado app embedded in a FastAPI service
+- [web_service.py](examples/web_service.py) - one Recadero app embedded in a FastAPI service
 - [third_party_config.py](examples/third_party_config.py) - building `Config` with an external loader
 
 ## How it compares
 
 **Scrapy** is a crawler: selectors, link following, and a large ecosystem of built-in middleware. Use
-it to walk a website. recado targets collecting data from APIs - it parses nothing for you, and
+it to walk a website. recadero targets collecting data from APIs - it parses nothing for you, and
 a callback can schedule further requests from what it read, as [quotes.py](examples/quotes.py) does
 to follow pagination. It is plain asyncio, so it drops into an existing async app instead of owning
 the process.
 
 **`aiohttp` or `httpx` with your own semaphore and retry loop** works fine until you need per-group
 pacing, backpressure between the producer and the fetchers, backoff that respects `Retry-After`, and
-somewhere to put the results. That is roughly the code recado already contains.
+somewhere to put the results. That is roughly the code recadero already contains.
 
 ## Performance
 
 Throughput is stable across CPython 3.11-3.14; the numbers and the harness are in the
-[benchmarks](https://recado.readthedocs.io/en/latest/benchmarks.html).
+[benchmarks](https://recadero.readthedocs.io/en/latest/benchmarks.html).
 
 ## Documentation
 
-Full documentation at [recado.readthedocs.io](https://recado.readthedocs.io)
+Full documentation at [recadero.readthedocs.io](https://recadero.readthedocs.io)
 
 ## Changelog
 
@@ -181,7 +181,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
 ## Contributing
 
-Please see the [Contributing guide](https://recado.readthedocs.io/en/latest/contributing.html) for workflow, tooling, and review expectations.
+Please see the [Contributing guide](https://recadero.readthedocs.io/en/latest/contributing.html) for workflow, tooling, and review expectations.
 
 ## License
 

@@ -4,7 +4,7 @@ import sys
 sys.path.insert(0, os.path.abspath("."))
 
 # Project information
-project = "recado"
+project = "recadero"
 copyright = "2025, darkstussy"
 author = "darkstussy"
 master_doc = "index"
@@ -30,10 +30,10 @@ exclude_patterns = []
 
 # HTML conf
 html_theme = "furo"
-html_favicon = "static/recado_favicon.png"
+html_favicon = "static/recadero_favicon.png"
 html_theme_options = {
-    "light_logo": "recado.png",
-    "dark_logo": "recado_dark.png",
+    "light_logo": "recadero.png",
+    "dark_logo": "recadero_dark.png",
     "sidebar_hide_name": True,
 }
 

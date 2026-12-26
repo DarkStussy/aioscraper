@@ -2,11 +2,11 @@ from dataclasses import dataclass
 
 import pytest
 
-from recado.config import Config, RequestRetryConfig, SessionConfig
-from recado.core import Recado
-from recado.core.errors import RunResult
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.config import Config, RequestRetryConfig, SessionConfig
+from recadero.core import Recadero
+from recadero.core.errors import RunResult
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 @dataclass
@@ -25,7 +25,7 @@ class CollectPipeline:
     async def close(self): ...
 
 
-async def test_a_successful_run_counts_its_requests_and_items(mock_app: MockRecado):
+async def test_a_successful_run_counts_its_requests_and_items(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/one", handler=lambda _: {"value": "one"})
     mock_app.server.add("https://api.test.com/two", handler=lambda _: {"value": "two"})
     mock_app.pipeline.add(Item, CollectPipeline())
@@ -50,7 +50,7 @@ async def test_a_successful_run_counts_its_requests_and_items(mock_app: MockReca
     assert result.all_requests_succeeded is True
 
 
-async def test_a_failing_request_counts_as_failed(mock_app: MockRecado):
+async def test_a_failing_request_counts_as_failed(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
@@ -69,7 +69,7 @@ async def test_a_failing_request_counts_as_failed(mock_app: MockRecado):
     assert result.error_counts == {"request": 1}
 
 
-async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_app: MockRecado):
+async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
@@ -94,7 +94,7 @@ async def test_a_handled_failure_counts_as_failed_but_is_not_an_error(mock_app: 
     assert result.all_requests_succeeded is False
 
 
-async def test_a_retried_request_starts_once_per_attempt(mock_app: MockRecado):
+async def test_a_retried_request_starts_once_per_attempt(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/flaky",
         handler=lambda _: MockResponse(status=503, text="unavailable"),
@@ -132,4 +132,4 @@ def test_the_result_is_built_by_keyword():
     ["requests_started", "requests_succeeded", "requests_failed", "requests_retried", "items_processed"],
 )
 def test_an_app_that_never_ran_counts_nothing(attribute: str):
-    assert getattr(Recado().result, attribute) == 0
+    assert getattr(Recadero().result, attribute) == 0

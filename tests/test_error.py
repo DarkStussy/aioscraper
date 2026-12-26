@@ -1,8 +1,8 @@
 import pytest
 
-from recado.exceptions import ClientException, HTTPException
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.exceptions import ClientException, HTTPException
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -20,7 +20,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_error(mock_app: MockRecado):
+async def test_error(mock_app: MockRecadero):
     response_data = "Internal Server Error"
     mock_app.server.add(
         "https://api.test.com/v1",
@@ -54,7 +54,7 @@ class CallbackErrorEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_callback_error_triggers_errback(mock_app: MockRecado):
+async def test_callback_error_triggers_errback(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/v2")
 
     entrypoint = CallbackErrorEntrypoint()
@@ -84,7 +84,7 @@ class ErrbackKwargsEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_errback_receives_cb_kwargs(mock_app: MockRecado):
+async def test_errback_receives_cb_kwargs(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/v3",
         handler=lambda _: MockResponse(status=503, text="Service Unavailable"),

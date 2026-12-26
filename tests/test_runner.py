@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from recado.config import Config, ExecutionConfig
-from recado.core import Recado
-from recado.core.errors import RunResult
-from recado.core.runner import _run_app, _run_without_force_exit, run
+from recadero.config import Config, ExecutionConfig
+from recadero.core import Recadero
+from recadero.core.errors import RunResult
+from recadero.core.runner import _run_app, _run_without_force_exit, run
 
 
 def make_app_mock() -> AsyncMock:
@@ -149,7 +149,7 @@ def app_sigterm_handler():
 
 @pytest.mark.asyncio
 async def test_run_puts_the_previous_handler_back(app_sigterm_handler):
-    await run(Recado(config=Config()))
+    await run(Recadero(config=Config()))
 
     assert signal.getsignal(signal.SIGTERM) is app_sigterm_handler
 
@@ -157,7 +157,7 @@ async def test_run_puts_the_previous_handler_back(app_sigterm_handler):
 @pytest.mark.asyncio
 async def test_run_can_leave_signals_alone(app_sigterm_handler):
     seen: list[object] = []
-    app = Recado(config=Config())
+    app = Recadero(config=Config())
 
     @app.entrypoint
     async def entrypoint():
@@ -171,7 +171,7 @@ async def test_run_can_leave_signals_alone(app_sigterm_handler):
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
 async def test_run_turns_sigterm_into_a_graceful_shutdown(app_sigterm_handler):
-    app = Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
+    app = Recadero(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
 
     @app.entrypoint
     async def entrypoint():
@@ -187,8 +187,8 @@ async def test_run_turns_sigterm_into_a_graceful_shutdown(app_sigterm_handler):
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
 async def test_a_run_ending_early_keeps_the_handlers_of_one_still_going(app_sigterm_handler):
-    first = Recado(config=Config())
-    second = Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
+    first = Recadero(config=Config())
+    second = Recadero(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05)))
     second_started = asyncio.Event()
 
     @first.entrypoint
@@ -213,7 +213,7 @@ async def test_a_run_ending_early_keeps_the_handlers_of_one_still_going(app_sigt
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill cannot deliver SIGTERM to a handler on Windows")
 async def test_a_signal_reaches_every_overlapping_run(app_sigterm_handler):
-    apps = [Recado(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05))) for _ in range(2)]
+    apps = [Recadero(config=Config(execution=ExecutionConfig(shutdown_timeout=0.05))) for _ in range(2)]
     started = [asyncio.Event() for _ in apps]
 
     for app, event in zip(apps, started, strict=True):

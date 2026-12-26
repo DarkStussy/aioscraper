@@ -1,9 +1,9 @@
 import pytest
 from aiohttp import web
 
-from recado.types import Request, Response, ScheduleRequest
-from recado.types.session import ResponseHeaders
-from tests.mocks import MockRecado, MockResponse
+from recadero.types import Request, Response, ScheduleRequest
+from recadero.types.session import ResponseHeaders
+from tests.mocks import MockRecadero, MockResponse
 
 
 class Entrypoint:
@@ -27,7 +27,7 @@ class Entrypoint:
 
 
 @pytest.mark.asyncio
-async def test_headers_passed_to_server(mock_app: MockRecado):
+async def test_headers_passed_to_server(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/headers", handler=lambda r: {"X-Test": r.headers.get("X-Test")})
 
     entrypoint = Entrypoint()
@@ -43,7 +43,7 @@ async def test_headers_passed_to_server(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_response_headers_received(mock_app: MockRecado):
+async def test_response_headers_received(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/headers",
         handler=lambda _: MockResponse(json={"ok": True}, headers={"X-From-Server": "ok"}),
@@ -64,7 +64,7 @@ async def test_response_headers_received(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_header_keeps_every_value(mock_app: MockRecado):
+async def test_a_repeated_header_keeps_every_value(mock_app: MockRecadero):
     """httpx joins repeated headers on lookup and aiohttp returns the first; both must not."""
 
     def two_cookies(request: web.BaseRequest) -> web.StreamResponse:

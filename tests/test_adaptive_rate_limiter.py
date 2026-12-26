@@ -4,20 +4,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from recado._helpers.http import parse_retry_after
-from recado.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
-from recado.core.rate_limiter import (
+from recadero._helpers.http import parse_retry_after
+from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
+from recadero.core.rate_limiter import (
     AdaptiveMetrics,
     AdaptiveStrategy,
     RateLimitManager,
     RequestGroup,
     RequestOutcome,
 )
-from recado.exceptions import HTTPException
-from recado.types import Response, ScheduleRequest
-from recado.types.session import Attempt, Request
+from recadero.exceptions import HTTPException
+from recadero.types import Response, ScheduleRequest
+from recadero.types.session import Attempt, Request
 from tests.helpers import wait_for
-from tests.mocks import MockRecado, MockResponse
+from tests.mocks import MockRecadero, MockResponse
 
 
 class TestAdaptiveMetrics:
@@ -477,7 +477,7 @@ class AdaptiveRateLimitEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_adaptive_rate_limiting_full_flow(mock_app: MockRecado):
+async def test_adaptive_rate_limiting_full_flow(mock_app: MockRecadero):
     """
     Full end-to-end test: adaptive rate limiting increases interval on server overload,
     then decreases on sustained success.
@@ -543,7 +543,7 @@ async def test_adaptive_rate_limiting_full_flow(mock_app: MockRecado):
 
 @pytest.mark.asyncio
 async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
-    mock_app: MockRecado,
+    mock_app: MockRecadero,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Ten requests are in flight when the first 429 lands; the group stops, then goes on at twice the interval."""

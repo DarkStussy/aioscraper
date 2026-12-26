@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
-from recado.config import BackoffStrategy, RequestRetryConfig
-from recado.core.retry import RetryPolicy
-from recado.exceptions import (
+from recadero.config import BackoffStrategy, RequestRetryConfig
+from recadero.core.retry import RetryPolicy
+from recadero.exceptions import (
     ConnectionFailed,
     DNSError,
     HTTPException,
@@ -16,7 +16,7 @@ from recado.exceptions import (
     TransportError,
     TransportTimeout,
 )
-from recado.types import Request
+from recadero.types import Request
 
 URL = "https://example.com"
 

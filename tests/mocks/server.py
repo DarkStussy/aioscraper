@@ -13,7 +13,7 @@ from aiohttp.web_runner import ServerRunner
 from aiohttp.web_server import Server
 from yarl import URL
 
-from recado.types.stub import NotSetType
+from recadero.types.stub import NotSetType
 
 NOTSET = NotSetType()
 

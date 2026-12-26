@@ -7,13 +7,13 @@ from aiohttp.web import BaseRequest
 from httpx import AsyncClient
 from httpx2 import AsyncClient as AsyncClient2
 
-from recado import Recado, Request, Response, ScheduleRequest
-from recado.config import Config, HttpBackend, SessionConfig
-from recado.core.session import BaseSession, get_sessionmaker
-from recado.core.session.aiohttp import AiohttpSession
-from recado.core.session.httpx import HttpxSession
-from recado.core.session.httpx2 import Httpx2Session
-from recado.exceptions import RecadoError
+from recadero import Recadero, Request, Response, ScheduleRequest
+from recadero.config import Config, HttpBackend, SessionConfig
+from recadero.core.session import BaseSession, get_sessionmaker
+from recadero.core.session.aiohttp import AiohttpSession
+from recadero.core.session.httpx import HttpxSession
+from recadero.core.session.httpx2 import Httpx2Session
+from recadero.exceptions import RecaderoError
 from tests.mocks import MockResponse, MockServer
 from tests.mocks.client import patch_aiohttp, patch_httpx, patch_httpx2
 
@@ -46,7 +46,7 @@ def _route(server: MockServer, seen: list[str | None]):
     server.add(URL, handler=handler)
 
 
-async def _run_app(app: Recado, bodies: list[dict]):
+async def _run_app(app: Recadero, bodies: list[dict]):
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
         await schedule_request(Request(url=URL, callback=callback))
@@ -66,10 +66,10 @@ async def test_injected_aiohttp_client_sends_and_stays_open(aiohttp_server: Mock
     _route(aiohttp_server, seen)
 
     async with ClientSession(headers={"X-Token": "abc"}) as client:
-        await _run_app(Recado(config=Config(), http_client=client), bodies)
+        await _run_app(Recadero(config=Config(), http_client=client), bodies)
         assert client.closed is False
 
-    # the client's own defaults reach the server: recado does not rebuild it
+    # the client's own defaults reach the server: recadero does not rebuild it
     assert seen == ["abc"]
     assert bodies == [{"ok": True}]
 
@@ -80,7 +80,7 @@ async def test_injected_httpx_client_sends_and_stays_open(httpx_server: MockServ
     _route(httpx_server, seen)
 
     async with AsyncClient(headers={"X-Token": "abc"}) as client:
-        await _run_app(Recado(config=Config(), http_client=client), bodies)
+        await _run_app(Recadero(config=Config(), http_client=client), bodies)
         assert client.is_closed is False
 
     assert seen == ["abc"]
@@ -93,7 +93,7 @@ async def test_injected_httpx2_client_sends_and_stays_open(httpx2_server: MockSe
     _route(httpx2_server, seen)
 
     async with AsyncClient2(headers={"X-Token": "abc"}) as client:
-        await _run_app(Recado(config=Config(), http_client=client), bodies)
+        await _run_app(Recadero(config=Config(), http_client=client), bodies)
         assert client.is_closed is False
 
     assert seen == ["abc"]
@@ -111,7 +111,7 @@ async def test_injected_aiohttp_client_can_disable_the_budget(aiohttp_server: Mo
     aiohttp_server.add(URL, handler=handler)
 
     async with ClientSession(timeout=ClientTimeout(total=0)) as client:
-        await _run_app(Recado(config=Config(), http_client=client), bodies)
+        await _run_app(Recadero(config=Config(), http_client=client), bodies)
 
     assert bodies == [{"ok": True}]
 
@@ -188,24 +188,24 @@ async def test_the_client_selects_the_backend():
 
 async def test_a_client_contradicting_http_backend_is_rejected():
     async with ClientSession() as client:
-        with pytest.raises(RecadoError, match="http_backend"):
+        with pytest.raises(RecaderoError, match="http_backend"):
             get_sessionmaker(SessionConfig(http_backend=HttpBackend.HTTPX), client=client)
 
     # the two httpx packages are separate backends, and one does not answer for the other
     async with AsyncClient() as client:
-        with pytest.raises(RecadoError, match="http_backend"):
+        with pytest.raises(RecaderoError, match="http_backend"):
             get_sessionmaker(SessionConfig(http_backend=HttpBackend.HTTPX2), client=client)
 
     async with AsyncClient2() as client:
-        with pytest.raises(RecadoError, match="http_backend"):
+        with pytest.raises(RecaderoError, match="http_backend"):
             get_sessionmaker(SessionConfig(http_backend=HttpBackend.HTTPX), client=client)
 
 
 def test_an_unsupported_client_is_rejected():
-    with pytest.raises(RecadoError, match="Unsupported HTTP client"):
+    with pytest.raises(RecaderoError, match="Unsupported HTTP client"):
         get_sessionmaker(SessionConfig(), client=object())  # type: ignore[reportArgumentType]
 
 
 def test_http_client_and_sessionmaker_factory_are_mutually_exclusive():
     with pytest.raises(ValueError, match="mutually exclusive"):
-        Recado(http_client=object(), sessionmaker_factory=get_sessionmaker)  # type: ignore[reportArgumentType]
+        Recadero(http_client=object(), sessionmaker_factory=get_sessionmaker)  # type: ignore[reportArgumentType]

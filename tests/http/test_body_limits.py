@@ -1,10 +1,10 @@
 import pytest
 from aiohttp import web
 
-from recado.config import Config, SessionConfig
-from recado.exceptions import HTTPException, ResponseTooLarge
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.config import Config, SessionConfig
+from recadero.exceptions import HTTPException, ResponseTooLarge
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 BODY_SIZE = 256 * 1024
 
@@ -58,12 +58,12 @@ class StreamingEntrypoint:
         self.errors.append(exc)
 
 
-def _configure(app: MockRecado, **session_kwargs):
+def _configure(app: MockRecadero, **session_kwargs):
     app.config = Config(session=SessionConfig(**session_kwargs))
 
 
 @pytest.mark.asyncio
-async def test_body_over_the_limit_is_rejected(mock_app: MockRecado):
+async def test_body_over_the_limit_is_rejected(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/large", handler=lambda _: MockResponse(text="x" * BODY_SIZE))
 
     entrypoint = BodyEntrypoint("https://api.test.com/large")
@@ -80,7 +80,7 @@ async def test_body_over_the_limit_is_rejected(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_body_under_the_limit_is_read(mock_app: MockRecado):
+async def test_body_under_the_limit_is_read(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/small", handler=lambda _: MockResponse(text="x" * 512))
 
     entrypoint = BodyEntrypoint("https://api.test.com/small")
@@ -95,7 +95,7 @@ async def test_body_under_the_limit_is_read(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_a_body_under_the_default_is_read(mock_app: MockRecado):
+async def test_a_body_under_the_default_is_read(mock_app: MockRecadero):
     """The default cap is 32 MiB, so an ordinary payload never meets it."""
     mock_app.server.add("https://api.test.com/large", handler=lambda _: MockResponse(text="x" * BODY_SIZE))
 
@@ -110,7 +110,7 @@ async def test_a_body_under_the_default_is_read(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_none_disables_the_cap(mock_app: MockRecado):
+async def test_none_disables_the_cap(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/large", handler=lambda _: MockResponse(text="x" * BODY_SIZE))
 
     entrypoint = BodyEntrypoint("https://api.test.com/large")
@@ -125,7 +125,7 @@ async def test_none_disables_the_cap(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_error_body_is_truncated(mock_app: MockRecado):
+async def test_error_body_is_truncated(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/boom",
         handler=lambda _: MockResponse(status=500, text="x" * BODY_SIZE),
@@ -145,7 +145,7 @@ async def test_error_body_is_truncated(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_short_error_body_is_kept_whole(mock_app: MockRecado):
+async def test_short_error_body_is_kept_whole(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/boom",
         handler=lambda _: MockResponse(status=500, text="boom"),
@@ -165,7 +165,7 @@ async def test_short_error_body_is_kept_whole(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_error_body_can_be_disabled(mock_app: MockRecado):
+async def test_error_body_can_be_disabled(mock_app: MockRecadero):
     mock_app.server.add(
         "https://api.test.com/boom",
         handler=lambda _: MockResponse(status=500, text="boom"),
@@ -185,7 +185,7 @@ async def test_error_body_can_be_disabled(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_error_body_ignores_the_response_limit(mock_app: MockRecado):
+async def test_error_body_ignores_the_response_limit(mock_app: MockRecadero):
     """A body too large to hand to a callback must still produce an HTTPException."""
     mock_app.server.add(
         "https://api.test.com/boom",
@@ -207,7 +207,7 @@ async def test_error_body_ignores_the_response_limit(mock_app: MockRecado):
 
 
 @pytest.mark.asyncio
-async def test_early_break_releases_the_connection(mock_app: MockRecado):
+async def test_early_break_releases_the_connection(mock_app: MockRecadero):
     """Abandoning a stream must not wedge the connection pool for later requests."""
 
     async def slow_stream(request: web.BaseRequest) -> web.StreamResponse:

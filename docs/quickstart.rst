@@ -3,7 +3,7 @@ Quickstart
 
 A first collector: fetch repository stats from GitHub's REST API, aggregate them in a pipeline, run it from the CLI.
 
-Install ``recado`` with an HTTP backend first - see :doc:`installation`.
+Install ``recadero`` with an HTTP backend first - see :doc:`installation`.
 
 Create your first app
 ---------------------
@@ -13,11 +13,11 @@ Save this as ``app.py``:
 .. code-block:: python
 
    import logging
-   from recado import Recado, Request, Response, ScheduleRequest, Pipeline
+   from recadero import Recadero, Request, Response, ScheduleRequest, Pipeline
    from dataclasses import dataclass
 
    logger = logging.getLogger("github_repos")
-   app = Recado()
+   app = Recadero()
 
 
    @dataclass(slots=True)
@@ -88,14 +88,14 @@ Execute your app from the command line:
 
 .. code-block:: bash
 
-   recado app --concurrent-requests=4
+   recadero app --concurrent-requests=4
 
 ``--concurrent-requests`` caps how many requests are in flight at once; the default is 64.
 
 What happens when it runs
 -------------------------
 
-1. The ``recado`` command imports ``app.py`` and takes the ``app`` attribute from it.
+1. The ``recadero`` command imports ``app.py`` and takes the ``app`` attribute from it.
 2. ``get_repos()`` runs and queues 5 requests. ``schedule_request()`` returns as soon as a request is accepted - it does not wait for the response.
 3. The framework dispatches them, up to ``--concurrent-requests`` at a time, so responses arrive in no particular order.
 4. ``parse_repo()`` runs for each response, ``on_failure()`` for each failure that retries did not recover from.
@@ -176,7 +176,7 @@ For production use, configure retries, rate limiting, and concurrency via enviro
    # Set concurrency
    export SCHEDULER_CONCURRENT_REQUESTS=10
 
-   recado app
+   recadero app
 
 See :doc:`cli` for all available configuration options.
 

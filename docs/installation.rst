@@ -9,27 +9,27 @@ Requirements
 
 Install with an HTTP backend
 ----------------------------
-``recado`` ships without an HTTP client, so install one of the extras - without it, no request can be sent:
+``recadero`` ships without an HTTP client, so install one of the extras - without it, no request can be sent:
 
 .. code-block:: bash
 
    # aiohttp with its own speedups extra: aiodns for DNS resolution,
    # Brotli and backports.zstd for decoding those response encodings
-   pip install "recado[aiohttp-speedups]"
+   pip install "recadero[aiohttp-speedups]"
 
    # aiohttp with none of those
-   pip install "recado[aiohttp]"
+   pip install "recadero[aiohttp]"
 
    # httpx
-   pip install "recado[httpx]"
+   pip install "recadero[httpx]"
 
    # httpx2, the Pydantic-maintained fork of httpx
-   pip install "recado[httpx2]"
+   pip install "recadero[httpx2]"
 
    # several at once, to choose between them per run
-   pip install "recado[aiohttp-speedups,httpx]"
+   pip install "recadero[aiohttp-speedups,httpx]"
 
-At runtime ``recado`` will use ``aiohttp`` when available, then ``httpx``, then ``httpx2``.
+At runtime ``recadero`` will use ``aiohttp`` when available, then ``httpx``, then ``httpx2``.
 
 You can explicitly set the backend by setting the ``SESSION_HTTP_BACKEND`` environment variable to ``aiohttp``, ``httpx`` or ``httpx2``.
 
@@ -37,9 +37,9 @@ Backend differences
 -------------------
 
 httpx resolves proxies per transport and redirect limits per client, so these
-:class:`~recado.types.Request` fields cannot vary per request on that backend - or on
+:class:`~recadero.types.Request` fields cannot vary per request on that backend - or on
 ``httpx2``, which keeps its API - and raise
-:class:`~recado.exceptions.UnsupportedRequestOption`:
+:class:`~recadero.exceptions.UnsupportedRequestOption`:
 
 - ``proxy`` - set ``SessionConfig.proxy`` instead
 - ``proxy_auth`` - embed the credentials in the ``SessionConfig.proxy`` URL
@@ -55,7 +55,7 @@ Optional: install with ``uvloop`` (POSIX)
 
 .. code-block:: bash
 
-   pip install "recado[uvloop]"
+   pip install "recadero[uvloop]"
 
 If you plan to use ``--uvloop`` in the CLI, install this extra on supported platforms.
 

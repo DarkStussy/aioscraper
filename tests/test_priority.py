@@ -2,9 +2,9 @@ import asyncio
 
 import pytest
 
-from recado.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado, MockResponse
+from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero, MockResponse
 
 
 class PriorityEntrypoint:
@@ -20,7 +20,7 @@ class PriorityEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_request_priority_order(mock_app: MockRecado):
+async def test_request_priority_order(mock_app: MockRecadero):
     async def handle_request(_) -> MockResponse:
         await asyncio.sleep(0.1)
         return MockResponse(text="OK")
@@ -40,7 +40,7 @@ async def test_request_priority_order(mock_app: MockRecado):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("per_group", [False, True])
-async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecado, per_group: bool):
+async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecadero, per_group: bool):
     order: list[int] = []
 
     async def parse(index: int):

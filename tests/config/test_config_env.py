@@ -2,8 +2,8 @@ import logging
 
 import pytest
 
-from recado.config import load_config
-from recado.exceptions import ConfigValidationError
+from recadero.config import load_config
+from recadero.exceptions import ConfigValidationError
 
 
 def test_load_config_reads_env_overrides(monkeypatch):

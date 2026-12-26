@@ -6,28 +6,28 @@ from typing import Any
 import pytest
 from yarl import URL
 
-from recado.config import (
+from recadero.config import (
     AdaptiveRateLimitConfig,
     BackoffStrategy,
     RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
 )
-from recado.core.rate_limiter import RequestOutcome
-from recado.core.request_manager import RequestManager
-from recado.core.retry import RetryPolicy
-from recado.core.session import BaseRequestContextManager, BaseSession
-from recado.core.session.httpx import HttpxSession
-from recado.exceptions import (
+from recadero.core.rate_limiter import RequestOutcome
+from recadero.core.request_manager import RequestManager
+from recadero.core.retry import RetryPolicy
+from recadero.core.session import BaseRequestContextManager, BaseSession
+from recadero.core.session.httpx import HttpxSession
+from recadero.exceptions import (
     HTTPException,
     InvalidRequestData,
-    RecadoError,
+    RecaderoError,
     TransportTimeout,
     UnsupportedRequestOption,
 )
-from recado.holders import MiddlewareHolder
-from recado.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
-from recado.types.session import Attempt
+from recadero.holders import MiddlewareHolder
+from recadero.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
+from recadero.types.session import Attempt
 from tests.mocks import make_response
 
 NO_RETRIES = RequestRetryConfig(enabled=False)
@@ -808,7 +808,7 @@ async def test_a_retry_that_never_reached_the_queue_is_not_counted(base_manager_
     async def failing_admit(*args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr("recado.core.request_manager._admit", failing_admit)
+    monkeypatch.setattr("recadero.core.request_manager._admit", failing_admit)
 
     with pytest.raises(asyncio.CancelledError):
         await manager._retry(attempt(Request(url="https://api.test.com/flaky")), _http_error())
@@ -983,7 +983,7 @@ async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any
 
     try:
         await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(RecadoError, match=message):
+        with pytest.raises(RecaderoError, match=message):
             await asyncio.wait_for(manager.wait(), timeout=5.0)
     finally:
         await manager.close()
@@ -1005,7 +1005,7 @@ async def test_a_failing_group_by_keeps_its_cause():
 
     try:
         await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(RecadoError) as exc_info:
+        with pytest.raises(RecaderoError) as exc_info:
             await asyncio.wait_for(manager.wait(), timeout=5.0)
     finally:
         await manager.close()
@@ -1026,7 +1026,7 @@ def test_a_failing_middleware_factory_leaves_no_session():
     holder = MiddlewareHolder()
     holder.add(broken_factory)
 
-    with pytest.raises(RecadoError, match="Failed to instantiate"):
+    with pytest.raises(RecaderoError, match="Failed to instantiate"):
         RequestManager(
             scheduler_config=SchedulerConfig(),
             rate_limit_config=RateLimitConfig(),

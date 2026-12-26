@@ -21,16 +21,16 @@ from aiohttp.client_reqrep import ConnectionKey, RequestInfo
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from recado.config import Config, HttpBackend, SessionConfig
-from recado.core.session._errors import Classifier, client_errors
-from recado.core.session._httpx import make_classifier
-from recado.core.session.aiohttp import classify as classify_aiohttp
-from recado.core.session.factory import get_sessionmaker
-from recado.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
-from recado.exceptions import InvalidURL as RecadoInvalidURL
-from recado.exceptions import TooManyRedirects as RecadoTooManyRedirects
-from recado.types import Request, Response, ScheduleRequest
-from tests.mocks import MockRecado
+from recadero.config import Config, HttpBackend, SessionConfig
+from recadero.core.session._errors import Classifier, client_errors
+from recadero.core.session._httpx import make_classifier
+from recadero.core.session.aiohttp import classify as classify_aiohttp
+from recadero.core.session.factory import get_sessionmaker
+from recadero.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
+from recadero.exceptions import InvalidURL as RecaderoInvalidURL
+from recadero.exceptions import TooManyRedirects as RecaderoTooManyRedirects
+from recadero.types import Request, Response, ScheduleRequest
+from tests.mocks import MockRecadero
 
 # what each backend raises for the same failure, and what it must become
 EXPECTED: dict[str, type[ClientException] | None] = {
@@ -41,8 +41,8 @@ EXPECTED: dict[str, type[ClientException] | None] = {
     "connection": ConnectionFailed,
     "truncated_body": ConnectionFailed,
     "raw_ssl": TLSError,
-    "too_many_redirects": RecadoTooManyRedirects,
-    "invalid_url": RecadoInvalidURL,
+    "too_many_redirects": RecaderoTooManyRedirects,
+    "invalid_url": RecaderoInvalidURL,
     "untranslated": None,
 }
 
@@ -175,7 +175,7 @@ class _StreamEntrypoint:
         self.error = exc
 
 
-async def test_a_body_that_stops_early_is_a_connection_failure(mock_app: MockRecado):
+async def test_a_body_that_stops_early_is_a_connection_failure(mock_app: MockRecadero):
     """The failure lands in the body iterator rather than in the send, and must translate too."""
 
     async def truncated(request: web.BaseRequest) -> web.StreamResponse:

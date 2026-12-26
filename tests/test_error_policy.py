@@ -6,8 +6,8 @@ from textwrap import dedent
 
 import pytest
 
-from recado.cli.__main__ import main
-from recado.config import (
+from recadero.cli.__main__ import main
+from recadero.config import (
     Config,
     ErrorPolicy,
     ExecutionConfig,
@@ -16,13 +16,13 @@ from recado.config import (
     SchedulerConfig,
     SessionConfig,
 )
-from recado.core import Recado
-from recado.core.errors import ErrorCollector, RunResult
-from recado.core.request_manager import RequestManager
-from recado.core.runner import _run_app
-from recado.holders import MiddlewareHolder
-from recado.types import Request, Response
-from tests.mocks import MockRecado, MockResponse
+from recadero.core import Recadero
+from recadero.core.errors import ErrorCollector, RunResult
+from recadero.core.request_manager import RequestManager
+from recadero.core.runner import _run_app
+from recadero.holders import MiddlewareHolder
+from recadero.types import Request, Response
+from tests.mocks import MockRecadero, MockResponse
 from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
 NO_RETRIES = RequestRetryConfig(enabled=False)
@@ -121,8 +121,8 @@ async def test_successful_request_records_nothing():
     await manager.close()
 
 
-async def test_app_exposes_unhandled_errors(mock_app: MockRecado):
-    """End to end: a failing request with no errback surfaces on Recado.errors."""
+async def test_app_exposes_unhandled_errors(mock_app: MockRecadero):
+    """End to end: a failing request with no errback surfaces on Recadero.errors."""
     mock_app.server.add(
         "https://api.test.com/broken",
         handler=lambda _: MockResponse(status=500, text="boom"),
@@ -139,7 +139,7 @@ async def test_app_exposes_unhandled_errors(mock_app: MockRecado):
     assert mock_app.errors[0].context == "request"
 
 
-async def test_app_without_errors_is_clean(mock_app: MockRecado):
+async def test_app_without_errors_is_clean(mock_app: MockRecadero):
     mock_app.server.add("https://api.test.com/ok", handler=lambda _: {"status": "ok"})
 
     @mock_app.entrypoint
@@ -158,10 +158,10 @@ def _entrypoint(tmp_path: Path, policy: ErrorPolicy | None = None) -> Path:
     path = tmp_path / "failing_app.py"
     path.write_text(
         dedent(f"""
-        from recado import Recado, Request
-        from recado.config import Config, ErrorPolicy, ExecutionConfig, RequestRetryConfig, SessionConfig
+        from recadero import Recadero, Request
+        from recadero.config import Config, ErrorPolicy, ExecutionConfig, RequestRetryConfig, SessionConfig
 
-        app = Recado(config=Config({session}{execution}))
+        app = Recadero(config=Config({session}{execution}))
 
         @app.entrypoint
         async def entrypoint(schedule_request):
@@ -199,10 +199,10 @@ def _slow_entrypoint(tmp_path: Path) -> Path:
         dedent("""
         import asyncio
 
-        from recado import Recado
-        from recado.config import Config, ExecutionConfig
+        from recadero import Recadero
+        from recadero.config import Config, ExecutionConfig
 
-        app = Recado(config=Config(execution=ExecutionConfig(timeout=0.05)))
+        app = Recadero(config=Config(execution=ExecutionConfig(timeout=0.05)))
 
         @app.entrypoint
         async def entrypoint(schedule_request):
@@ -226,9 +226,9 @@ def test_cli_exits_zero_without_errors(tmp_path: Path):
     path = tmp_path / "clean_app.py"
     path.write_text(
         dedent("""
-        from recado import Recado
+        from recadero import Recadero
 
-        app = Recado()
+        app = Recadero()
         """),
     )
 
@@ -265,7 +265,7 @@ def test_collector_counts_are_per_context():
 
 async def test_run_reports_signal_shutdown():
     """The runner turns SIGINT into an event, so it must report the stop itself."""
-    app = Recado()
+    app = Recadero()
     shutdown = asyncio.Event()
     shutdown.set()
 
@@ -276,7 +276,7 @@ async def test_run_reports_signal_shutdown():
 
 
 async def test_run_reports_normal_completion():
-    app = Recado()
+    app = Recadero()
 
     result = await _run_app(app, install_signal_handlers=False)
 
@@ -287,7 +287,7 @@ async def test_run_reports_normal_completion():
 
 
 async def test_run_reports_timeout():
-    app = Recado(config=Config(execution=ExecutionConfig(timeout=0.05)))
+    app = Recadero(config=Config(execution=ExecutionConfig(timeout=0.05)))
 
     @app.entrypoint
     async def entrypoint(schedule_request):
@@ -302,7 +302,7 @@ async def test_run_reports_timeout():
 
 async def test_run_returns_recorded_errors():
     """The outcome must be readable from the return value, not only from the app."""
-    app = Recado(config=_no_retries())
+    app = Recadero(config=_no_retries())
 
     @app.entrypoint
     async def entrypoint(schedule_request):
@@ -317,7 +317,7 @@ async def test_run_returns_recorded_errors():
 
 
 async def test_wait_returns_the_outcome():
-    app = Recado(config=_no_retries())
+    app = Recadero(config=_no_retries())
 
     @app.entrypoint
     async def entrypoint(schedule_request):
@@ -337,7 +337,7 @@ def test_cli_exits_130_when_stopped_by_signal(tmp_path: Path, monkeypatch: pytes
     async def fake_run(app) -> RunResult:
         return RunResult(interrupted=True)
 
-    monkeypatch.setattr("recado.cli.__main__.run", fake_run)
+    monkeypatch.setattr("recadero.cli.__main__.run", fake_run)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.FAIL))]) == 130
 
@@ -346,12 +346,12 @@ def test_cli_does_not_waive_a_canceled_run(tmp_path: Path, monkeypatch: pytest.M
     async def fake_run(app) -> RunResult:
         return RunResult(canceled=True)
 
-    monkeypatch.setattr("recado.cli.__main__.run", fake_run)
+    monkeypatch.setattr("recadero.cli.__main__.run", fake_run)
 
     assert main([str(_entrypoint(tmp_path, ErrorPolicy.LOG)), "--allow-partial-success"]) == 1
 
 
-async def test_the_retained_error_cap_is_configurable(mock_app: MockRecado):
+async def test_the_retained_error_cap_is_configurable(mock_app: MockRecadero):
     """Counts stay exact; only the exceptions kept alive with their tracebacks are dropped."""
     mock_app.server.add(
         re.compile(r"api\.test\.com/broken/\d"),
