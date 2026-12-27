@@ -12,6 +12,11 @@ Adds typed endpoints next to `Request(callback=...)`, which works as before.
 - An error raised while parsing the response of a call goes through the retry policy and `should_retry`, so an error an API reports in the body of a `200` can be retried.
 - `examples/typed_api.py`.
 
+### Fixed
+- With `per_group`, a request whose URL a middleware broke no longer fails the whole run when `should_retry` accepts it. The retry stays in the same rate limit group, and the final failure reaches the errback.
+- The errback is no longer lost, nor can the run hang, when a request is retried after a middleware gave it `params` that cannot be put into a URL.
+- A URL whose host is malformed Punycode, such as `https://xn--a.test/`, is rejected with `InvalidURL` like any other invalid URL. With `per_group` it failed the whole run.
+
 ## 0.18.0 (2026-12-27)
 
 The project is renamed from aioscraper to recadero: it is a framework for sending requests to APIs in bulk, not a scraper. Apart from the names and what is listed below, nothing behaves differently. The old names have no aliases.

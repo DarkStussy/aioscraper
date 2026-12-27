@@ -770,6 +770,7 @@ class RateLimitManager:
             logger.debug("Queueing request to existing group %r (interval=%0.3fs)", group_key, group.interval)
 
         attempt.group_key = group_key
+        attempt.policy = policy
         await group.put(attempt)
 
     async def _handle_without_group(self, attempt: Attempt):

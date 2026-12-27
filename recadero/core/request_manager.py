@@ -18,7 +18,16 @@ from recadero.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
 from recadero.exceptions import HTTPException, InvalidRequestData, InvalidURL, RecaderoError
 from recadero.holders import HandlerHolder, MiddlewareHolder
 from recadero.holders.handler import get_endpoint_name
-from recadero.types import Call, GroupBy, RequestHandler, RequestMiddleware, Response, Schedule, ShouldRetry
+from recadero.types import (
+    Call,
+    GroupBy,
+    GroupPolicy,
+    RequestHandler,
+    RequestMiddleware,
+    Response,
+    Schedule,
+    ShouldRetry,
+)
 from recadero.types.session import DEFAULT_MAX_ERROR_BODY_SIZE, Attempt, Request, ScheduleRequest
 
 from .calls import CallScheduler, EnqueueCall, ScheduledCall
@@ -148,6 +157,7 @@ async def _admit(
     wait_for_slot: bool,
     retries: int = 0,
     call: ScheduledCall | None = None,
+    reroute: GroupPolicy | None = None,
 ) -> bool:
     "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
     # Taken before the slot is acquired: waiting for admission must not extend the delay.
@@ -160,15 +170,18 @@ async def _admit(
         await asyncio.sleep(0)
         return False
 
+    attempt = Attempt(
+        priority=now + delay if delay else request.priority,
+        request=request,
+        holds_slot=holds_slot,
+        retries=retries,
+        call=call,
+        reroute=reroute,
+    )
     if delay:
-        heapq.heappush(
-            heap,
-            Attempt(priority=now + delay, request=request, holds_slot=holds_slot, retries=retries, call=call),
-        )
+        heapq.heappush(heap, attempt)
     else:
-        queue.put_nowait(
-            Attempt(priority=request.priority, request=request, holds_slot=holds_slot, retries=retries, call=call),
-        )
+        queue.put_nowait(attempt)
 
     return True
 
@@ -177,7 +190,8 @@ def _log_url(request: Request) -> str:
     "The URL as it will be sent, or the raw one when it does not parse: logging must not fail."
     try:
         return str(parse_url(request.url, request.params))
-    except ValueError:
+    except Exception:
+        # params of an unsupported type or value fail with whatever converting them raises
         return request.url
 
 
@@ -186,7 +200,8 @@ def _validate(request: Request):
     reject_reserved_cb_kwargs(request.cb_kwargs)
 
     try:
-        parse_url(request.url, request.params)
+        # yarl decodes the host only when asked, and grouping by hostname would be the first to ask
+        _ = parse_url(request.url, request.params).host
     except ValueError as exc:
         # otherwise it surfaces from yarl deeper in, where no errback and no counter reach it
         raise InvalidURL(request.url, request.method, str(exc)) from exc
@@ -215,6 +230,16 @@ def _validate(request: Request):
             codecs.lookup(encoding)
         except LookupError:
             raise InvalidRequestData(f"Unknown {field} encoding: {encoding}") from None
+
+
+def _is_valid(request: Request) -> bool:
+    try:
+        _validate(request)
+    except Exception:
+        # a value of a wrong type fails the checks with whatever it raises
+        return False
+
+    return True
 
 
 def _get_request_sender(
@@ -561,6 +586,9 @@ class RequestManager:
             wait_for_slot=False,
             retries=retries,
             call=attempt.call,
+            # A middleware can have broken the request in place. group_by would fail on it, and the run
+            # along with it, so the retry stays in its group: it fails on its own, or is repaired there.
+            reroute=None if _is_valid(request) else attempt.policy,
         )
         if not admitted:
             return False
