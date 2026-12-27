@@ -77,10 +77,13 @@ current one here.
 
 With :ref:`per-group limits <rate-limit-config>`, the new request can belong to
 another group, for example after switching to a different host or account.
-Recadero then queues the attempt again, so it waits for its turn there. An
-endpoint that changes groups on every call fails with
-:class:`~recadero.exceptions.RecaderoError`. Pick the host or account before
-scheduling and pass it as an argument.
+Recadero then queues the attempt again, so it waits for its turn there. If
+the endpoint picks yet another group by then, Recadero sends the request it
+queued. To avoid the extra wait, pick the host or account before scheduling
+and pass it as an argument.
+
+Recadero keeps references to the arguments until the call finishes, retries included,
+so do not change a ``dict`` or ``list`` you passed to ``schedule``.
 
 Each attempt works on its own copy of the request and of mappings such as
 ``headers`` and ``state``. Changes made by middleware stay within that

@@ -7,7 +7,8 @@ from collections import Counter, UserDict, defaultdict
 from dataclasses import FrozenInstanceError, dataclass, replace
 from decimal import Decimal
 from http.cookies import Morsel, SimpleCookie
-from itertools import count
+from itertools import count, cycle
+from time import monotonic
 from typing import Any, Callable, Iterator, MutableMapping
 
 import httpx
@@ -35,6 +36,7 @@ from recadero.exceptions import HTTPException, InvalidRequestData, InvalidURL, R
 from recadero.types import GroupPolicy, RequestHandler, RequestMiddleware
 from tests.helpers import wait_for
 from tests.mocks import MockRecadero, MockResponse, make_response
+from tests.test_group_pause import PushbackSession
 
 API = "https://api.test.com"
 NO_RETRIES = RequestRetryConfig(enabled=False)
@@ -655,18 +657,119 @@ async def test_a_retry_can_move_to_another_group():
     assert (result.requests_started, result.requests_retried, result.requests_succeeded) == (2, 1, 1)
 
 
-async def test_an_endpoint_that_never_settles_on_a_group_fails():
+async def test_an_endpoint_that_never_settles_on_a_group_is_sent_from_the_second_one():
     """It would otherwise be passed between the groups for as long as the run lasts."""
     session = _BusySession()
     numbers = count()
-    asked: list[str] = []
-    failures: list[tuple[Exception, str]] = []
+    handled: list[str] = []
+    app = _app(session, rate_limit=ONE_PER_GROUP)
 
-    def should_retry(request: Request, exc: Exception, retries: int) -> bool | None:
-        asked.append(request.url)
-        return None
+    def endpoint() -> Call[Any]:
+        return Call(Request(f"https://{next(numbers)}.test.com/"), parse_json)
 
-    app = _app(session, retry=RETRIES, rate_limit=ONE_PER_GROUP, should_retry=should_retry)
+    @app.on(endpoint)
+    async def on_endpoint(result: Any, request: Request):
+        handled.append(request.url)
+
+    result = await _run(app, endpoint)
+
+    # 0 is built when scheduled, 1 moves the attempt to its group, and 2 belongs to neither
+    assert session.hosts == ["1.test.com"]
+    assert handled == ["https://1.test.com/"]
+    assert result.ok
+    assert (result.requests_started, result.requests_succeeded) == (1, 1)
+
+
+async def test_every_call_is_sent_once_when_the_endpoint_rotates_accounts():
+    session = MemorySession()
+    accounts = cycle("ABC")
+    calls = 30
+    handled: list[tuple[int, str]] = []
+    failures: list[Exception] = []
+
+    def get_account(request: Request) -> str:
+        return (request.headers or {})["Authorization"]
+
+    def group_by(request: Request) -> GroupPolicy:
+        return GroupPolicy(key=get_account(request), interval=0)
+
+    def endpoint(number: int) -> Call[Any]:
+        return Call(Request(f"{API}/{number}", headers={"Authorization": next(accounts)}), parse_json)
+
+    app = _app(session, rate_limit=ONE_PER_GROUP, group_by=group_by)
+
+    @app.on(endpoint)
+    async def on_result(result: Any, number: int, request: Request):
+        handled.append((number, get_account(request)))
+
+    @app.on_error(endpoint)
+    async def on_result_error(exc: Exception):
+        failures.append(exc)
+
+    @app.entrypoint
+    async def entrypoint(schedule: Schedule):
+        for number in range(calls):
+            await schedule(endpoint, number)
+            # calls already queued are built in between, so the accounts do not come in a fixed order
+            await asyncio.sleep(0)
+
+    result = await _run(app)
+
+    assert not failures
+    assert sorted(session.paths, key=int) == [str(number) for number in range(calls)]
+    # the handler gets the request that was sent, not the one built after it
+    assert sorted((str(number), account) for number, account in handled) == sorted(session.sent)
+    assert (result.requests_started, result.requests_succeeded, result.ok) == (calls, calls, True)
+
+
+@pytest.mark.parametrize("last", ["limited", "other"], ids=["settles", "moves on"])
+async def test_a_call_moving_to_a_paused_group_waits_the_pause_out(last: str):
+    session = PushbackSession(limited="0.3")
+    session.answer("limited")
+    paths = iter(("first", "limited", last))
+    built: list[tuple[str, float]] = []
+    app = _app(
+        session,
+        rate_limit=RateLimitConfig(
+            per_group=True,
+            group_concurrency=1,
+            adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)),
+        ),
+        group_by=lambda request: GroupPolicy(key=request.url, interval=0),
+    )
+
+    def limit() -> Call[Any]:
+        return Call(Request(f"{API}/limited"), parse_nothing)
+
+    def endpoint() -> Call[Any]:
+        path = next(paths)
+        built.append((path, monotonic()))
+        return Call(Request(f"{API}/{path}"), parse_nothing)
+
+    app.on(limit)(_ignore)
+    app.on(endpoint)(_ignore)
+
+    @app.on_error(limit)
+    async def on_limit_error(exc: Exception, schedule: Schedule):
+        # the group is paused by now
+        await schedule(endpoint)
+
+    result = await _run(app, limit)
+
+    assert session.paths == ["limited", "limited"]
+    assert session.sent[1][1] - session.pushed_back_at >= 0.28
+    # it moved while the group was paused, and was not built again before the pause was over
+    assert [path for path, _ in built] == ["first", "limited", last]
+    assert built[1][1] - session.pushed_back_at < 0.28 <= built[2][1] - session.pushed_back_at
+    assert (result.requests_started, result.requests_succeeded, result.requests_failed) == (2, 1, 1)
+    assert result.ok
+
+
+async def test_a_failure_of_the_call_kept_for_a_group_is_reported_with_its_request():
+    session = _BusySession(statuses={"https://1.test.com/": [503]})
+    numbers = count()
+    failed: list[str] = []
+    app = _app(session, rate_limit=ONE_PER_GROUP)
 
     def endpoint() -> Call[Any]:
         return Call(Request(f"https://{next(numbers)}.test.com/"), parse_json)
@@ -675,16 +778,88 @@ async def test_an_endpoint_that_never_settles_on_a_group_fails():
 
     @app.on_error(endpoint)
     async def on_endpoint_error(exc: Exception, request: Request):
-        failures.append((exc, request.url))
+        failed.append(request.url)
 
-    result = await _run(app, endpoint)
+    await _run(app, endpoint)
 
-    ((failure, url),) = failures
-    assert isinstance(failure, RecaderoError)
-    assert "pass what the group depends on as an argument" in str(failure)
-    assert asked == [url]
+    assert session.hosts == ["1.test.com"]
+    assert failed == ["https://1.test.com/"]
+
+
+async def test_a_group_by_failing_after_a_move_fails_the_run():
+    """The call kept for the group does not hide it."""
+    session = _BusySession()
+    numbers = count()
+    failure = ValueError("unknown host")
+
+    def group_by(request: Request) -> GroupPolicy:
+        if request.url == "https://2.test.com/":
+            raise failure
+
+        return GroupPolicy(key=request.url, interval=0)
+
+    def endpoint() -> Call[Any]:
+        return Call(Request(f"https://{next(numbers)}.test.com/"), parse_json)
+
+    app = _app(session, rate_limit=ONE_PER_GROUP, group_by=group_by)
+    app.on(endpoint)(_ignore)
+
+    with pytest.raises(RecaderoError, match="group_by failed") as raised:
+        await _run(app, endpoint)
+
+    assert raised.value.__cause__ is failure
     assert not session.hosts
-    assert (result.requests_started, result.requests_failed) == (1, 1)
+
+
+async def test_a_call_kept_for_a_group_is_used_once():
+    """Held back by a pause after it went through the middlewares, which can have changed it in place."""
+    session = PushbackSession(limited="0.1")
+    paths = iter(("first", "limited", "other", "last", "last"))
+    paused = asyncio.Event()
+    app = _app(
+        session,
+        rate_limit=RateLimitConfig(
+            per_group=True,
+            group_concurrency=2,
+            adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)),
+        ),
+        group_by=lambda request: GroupPolicy(key=request.url, interval=0),
+    )
+
+    def limit() -> Call[Any]:
+        return Call(Request(f"{API}/limited"), parse_nothing)
+
+    def endpoint() -> Call[Any]:
+        return Call(Request(f"{API}/{next(paths)}", headers={"Authorization": "endpoint"}), parse_nothing)
+
+    app.on(limit)(_ignore)
+    app.on(endpoint)(_ignore)
+
+    @app.on_error(limit)
+    async def on_limit_error(exc: Exception):
+        paused.set()
+
+    @app.middleware
+    def pause_inside():
+        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+            if request.headers:
+                session.answer("limited")
+                await paused.wait()
+
+            return await call_next(request)
+
+        return middleware
+
+    @app.entrypoint
+    async def entrypoint(schedule: Schedule):
+        await schedule(limit)
+        await schedule(endpoint)
+
+    result = await _run(app)
+
+    assert session.paths == ["limited", "last"]
+    assert next(paths, None) is None
+    assert (result.requests_started, result.requests_succeeded, result.requests_failed) == (2, 1, 1)
 
 
 async def test_a_group_does_not_matter_without_rate_limiting_per_group():
