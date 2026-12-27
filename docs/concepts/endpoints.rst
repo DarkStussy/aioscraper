@@ -79,15 +79,18 @@ With :ref:`per-group limits <rate-limit-config>`, the new request can belong to
 another group, for example after switching to a different host or account.
 Recadero then queues the attempt again, so it waits for its turn there. If
 the endpoint picks yet another group by then, Recadero sends the request it
-queued. To avoid the extra wait, pick the host or account before scheduling
-and pass it as an argument.
+queued. That request was built before the wait, so its token or signature can
+be out of date. To avoid both the extra wait and the older request, pick the
+host or account before scheduling and pass it as an argument.
 
 Recadero keeps references to the arguments until the call finishes, retries included,
 so do not change a ``dict`` or ``list`` you passed to ``schedule``.
 
-Each attempt works on its own copy of the request and of mappings such as
-``headers`` and ``state``. Changes made by middleware stay within that
-attempt.
+Each attempt works on its own copy of the request, of its whole ``json_data``
+and of mappings such as ``headers`` and ``state``. Changes made by middleware
+stay within that attempt. The copy of ``data``, ``files`` and ``state`` is
+shallow, and a body in ``data`` that is not a mapping is not copied: do not
+change objects inside them in place, replace them instead.
 
 The request inside a ``Call`` cannot have ``callback``, ``errback`` or
 ``cb_kwargs``. ``Call`` raises ``ValueError`` if it does.
@@ -271,7 +274,8 @@ body of a ``200``. Raise it from ``parse`` and accept it in ``should_retry``.
 
 - A failure in step 4 goes to ``on_error`` without a retry.
 - If the endpoint itself fails or builds an invalid request, ``should_retry``
-  and ``on_error`` get the last valid request it built.
+  and ``on_error`` get the last valid request it built, without the changes
+  middleware made to it.
 - Without an ``on_error`` handler, Recadero logs the failure and records it in
   :ref:`RunResult <unhandled-errors>`. If ``on_error`` raises, Recadero
   records an ``ExceptionGroup`` with both errors.

@@ -180,6 +180,8 @@ class Attempt:
             that request, or the policy of the failed attempt when a retry starts from a broken request.
         rerouted (Call[Any] | None): What was built when the attempt moved to its current group, sent when the
             endpoint builds something for yet another one.
+        built (Request | None): A copy of the last request handed to the middlewares, as the endpoint built it.
+            They change ``request`` in place, and an endpoint failing after that is reported with this one.
         call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
@@ -194,6 +196,7 @@ class Attempt:
     held: bool = field(default=False, compare=False)
     reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
     rerouted: "Call[Any] | None" = field(default=None, compare=False)
+    built: Request | None = field(default=None, compare=False)
     call: "ScheduledCall | None" = field(default=None, compare=False)
     seq: int = field(default_factory=count().__next__)
 

@@ -4,6 +4,7 @@ import asyncio
 import gc
 import logging
 from collections import Counter, UserDict, defaultdict
+from copy import deepcopy
 from dataclasses import FrozenInstanceError, dataclass, replace
 from decimal import Decimal
 from http.cookies import Morsel, SimpleCookie
@@ -564,6 +565,50 @@ async def test_an_attempt_shares_no_mapping_with_the_endpoint(field: str, factor
     assert (await _run(app, endpoint)).ok
     assert seen == ["ab", "ab", "ab"]
     assert read(shared) == "a"
+
+
+def _get_batch(body: Any) -> list[int]:
+    return body if isinstance(body, list) else body["items"][0]["ids"]
+
+
+@pytest.mark.parametrize(
+    "make_body",
+    [
+        lambda: [1],
+        lambda: {"items": [{"ids": [1]}]},
+        lambda: {"items": ({"ids": [1]},)},
+        lambda: UserDict(items=[{"ids": [1]}]),
+    ],
+    ids=["list", "nested", "in a tuple", "custom mapping"],
+)
+async def test_what_a_middleware_adds_to_a_json_body_does_not_pile_up(make_body: Callable[[], Any]):
+    """A batch would otherwise be sent with the same items twice."""
+    argument = make_body()
+    session = MemorySession(statuses={"batch": [503, 503]})
+    app = _app(session, retry=RETRIES)
+    seen: list[list[int]] = []
+    handled: list[list[int]] = []
+
+    @app.middleware
+    def factory() -> RequestMiddleware:
+        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+            _get_batch(request.json_data).append(2)
+            seen.append(list(_get_batch(request.json_data)))
+            return await call_next(request)
+
+        return middleware
+
+    def endpoint(body: Any) -> Call[None]:
+        return Call(Request(f"{API}/batch", method="POST", json_data=body, retryable=True), parse_nothing)
+
+    @app.on(endpoint)
+    async def on_batch(result: None, body: Any, request: Request):
+        handled.extend((_get_batch(body), _get_batch(request.json_data)))
+
+    assert (await _run(app, endpoint, argument)).ok
+    assert seen == [[1, 2]] * 3
+    assert handled == [[1], [1, 2]]
+    assert _get_batch(argument) == [1]
 
 
 async def test_group_by_is_called_for_every_admission():
@@ -1135,6 +1180,112 @@ async def test_an_endpoint_failing_on_a_later_attempt_goes_through_the_retry_pol
 
 
 # --- parse ---
+
+
+@pytest.mark.parametrize("per_group", [False, True])
+async def test_an_endpoint_failing_after_a_middleware_broke_the_request_reports_the_valid_one(per_group: bool):
+    session = MemorySession()
+    urls = iter((f"{API}/items/1", f"{API}/items/2"))
+    asked: list[tuple[type[Exception], Request]] = []
+    failures: list[tuple[type[Exception], Request]] = []
+
+    def should_retry(request: Request, exc: Exception, retries: int) -> bool:
+        asked.append((type(exc), deepcopy(request)))
+        return True
+
+    app = _app(session, retry=RETRIES, rate_limit=RateLimitConfig(per_group=per_group), should_retry=should_retry)
+
+    def break_request(request: Request):
+        request.url = "http://[broken"
+        request.state["attempt"] = 1
+        request.json_data["ids"].append(2)
+
+    _add_breaking_middleware(app, break_request)
+
+    def endpoint() -> Call[Any]:
+        if (url := next(urls, None)) is None:
+            raise RuntimeError("the token expired")
+
+        return Call(Request(url, json_data={"ids": [1]}), parse_json)
+
+    app.on(endpoint)(_ignore)
+
+    @app.on_error(endpoint)
+    async def on_endpoint_error(exc: Exception, request: Request):
+        failures.append((type(exc), request))
+
+    result = await _run(app, endpoint)
+
+    valid = Request(f"{API}/items/2", json_data={"ids": [1]})
+    broken = Request("http://[broken", json_data={"ids": [1, 2]}, state={"attempt": 1})
+    # the attempt that ran the middleware reports what the middleware made of the request, the others do not.
+    # The second failure in a row still has the valid one
+    assert asked == [(InvalidURL, broken), (RuntimeError, valid)]
+    assert failures == [(RuntimeError, valid)]
+    assert not session.sent
+    assert (result.requests_started, result.requests_retried, result.requests_failed) == (3, 2, 1)
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["same group", "moved on"])
+async def test_an_endpoint_failing_after_a_pause_reports_the_last_valid_request(moved: bool):
+    """The attempt went through the middlewares before it was held back."""
+    session = PushbackSession(limited="0.1")
+    paused = asyncio.Event()
+    # when scheduled, before the pause and, in another group, after it
+    urls = iter((f"{API}/held", f"{API}/held", *(["https://other.test.com/held"] if moved else [])))
+    failures: list[Request] = []
+    app = _app(
+        session,
+        rate_limit=RateLimitConfig(
+            per_group=True,
+            adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)),
+        ),
+    )
+
+    def limit() -> Call[Any]:
+        return Call(Request(f"{API}/limited"), parse_nothing)
+
+    def endpoint() -> Call[Any]:
+        if (url := next(urls, None)) is None:
+            raise RuntimeError("the token expired")
+
+        return Call(Request(url, state={"held": True}), parse_nothing)
+
+    app.on(limit)(_ignore)
+    app.on(endpoint)(_ignore)
+
+    @app.on_error(limit)
+    async def on_limit_error(exc: Exception):
+        paused.set()
+
+    @app.on_error(endpoint)
+    async def on_endpoint_error(exc: Exception, request: Request):
+        assert isinstance(exc, RuntimeError)
+        failures.append(request)
+
+    @app.middleware
+    def factory() -> RequestMiddleware:
+        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+            if request.state:
+                request.state["seen"] = True
+                request.url = f"{API}/changed"
+                session.answer("limited")
+                await paused.wait()
+
+            return await call_next(request)
+
+        return middleware
+
+    @app.entrypoint
+    async def entrypoint(schedule: Schedule):
+        await schedule(limit)
+        await schedule(endpoint)
+
+    result = await _run(app)
+
+    assert failures == [Request("https://other.test.com/held" if moved else f"{API}/held", state={"held": True})]
+    assert session.paths == ["limited"]
+    assert (result.requests_started, result.requests_failed) == (2, 2)
 
 
 async def test_an_error_in_a_200_is_retried_through_should_retry(mock_app: MockRecadero):
