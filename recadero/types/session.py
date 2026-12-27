@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from recadero.exceptions import RecaderoError
 
     from .app import GroupPolicy
+    from .call import Call
 
 QueryParams = MutableMapping[str, str | int | float]
 RequestCookies = MutableMapping[str, str | BaseCookie[str] | Morsel[Any]]
@@ -177,7 +178,8 @@ class Attempt:
         reroute (GroupPolicy | RecaderoError | None): What to route this attempt by instead of asking
             ``group_by``: the policy of another group its new request belongs to, the failure of the hook on
             that request, or the policy of the failed attempt when a retry starts from a broken request.
-        reroutes (int): How many times this attempt was passed on to another rate limit group.
+        rerouted (Call[Any] | None): What was built when the attempt moved to its current group, sent when the
+            endpoint builds something for yet another one.
         call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
@@ -191,7 +193,7 @@ class Attempt:
     policy: "GroupPolicy | None" = field(default=None, compare=False)
     held: bool = field(default=False, compare=False)
     reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
-    reroutes: int = field(default=0, compare=False)
+    rerouted: "Call[Any] | None" = field(default=None, compare=False)
     call: "ScheduledCall | None" = field(default=None, compare=False)
     seq: int = field(default_factory=count().__next__)
 

@@ -17,7 +17,6 @@ from recadero._helpers.http import parse_retry_after, parse_url
 from recadero.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
 from recadero.exceptions import HTTPException, InvalidRequestData, InvalidURL, RecaderoError
 from recadero.holders import HandlerHolder, MiddlewareHolder
-from recadero.holders.handler import get_endpoint_name
 from recadero.types import (
     Call,
     GroupBy,
@@ -42,10 +41,6 @@ logger = getLogger(__name__)
 
 _RequestQueue = asyncio.PriorityQueue[Attempt]
 _RequestHead = list[Attempt]
-
-# A token refreshed or a host replaced while an attempt waits changes its group once in a while. An endpoint
-# that rotates through groups does so every time it is built, and could be passed around forever.
-_MAX_REROUTES = 3
 
 
 class _HeldBack(BaseException):
@@ -455,11 +450,13 @@ class RequestManager:
         Raises:
             _HeldBack: The new request belongs to another rate limit group, so it waits for its turn there.
                 Or ``group_by`` failed on it, which is raised when the attempt is routed again.
-            RecaderoError: The group keeps changing, or the endpoint built a request that cannot be sent.
+            RecaderoError: The endpoint built a request that cannot be sent.
         """
         if attempt.call is None:
             return None
 
+        # good for one build: what is sent goes through the middlewares, which can change it in place
+        rerouted, attempt.rerouted = attempt.rerouted, None
         call = attempt.call.build()
         # Before group_by sees it, now or when a retry is routed: a request that cannot be sent fails on its
         # own, while a failing hook fails the run.
@@ -470,13 +467,13 @@ class RequestManager:
         if reroute is None:
             return call
 
-        if attempt.reroutes >= _MAX_REROUTES and not isinstance(reroute, RecaderoError):
-            raise RecaderoError(
-                f"Endpoint {get_endpoint_name(attempt.call.endpoint)} belongs to another rate limit group each time "
-                "it is called: pass what the group depends on as an argument",
-            )
+        # An endpoint rotating through groups would be passed around forever. The call that brought the
+        # attempt to this group is sent instead.
+        if rerouted is not None and not isinstance(reroute, RecaderoError):
+            attempt.request = rerouted.request
+            return rerouted
 
-        attempt.reroutes += 1
+        attempt.rerouted = call
         attempt.reroute = reroute
         attempt.held = True
         raise _HeldBack
