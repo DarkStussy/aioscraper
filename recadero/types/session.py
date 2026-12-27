@@ -170,10 +170,13 @@ class Attempt:
             limit group that admitted this attempt, when the group has a ceiling.
         group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
             a middleware can change the request it came from.
+        policy (GroupPolicy | None): What ``group_by`` returned when this attempt was routed; ``None`` without
+            grouping.
         held (bool): Whether the last run through the middleware chain met a paused group, and so sent
             nothing, or ended before it with a ``reroute``. Excludes having sent something in that run.
-        reroute (GroupPolicy | RecaderoError | None): What ``group_by`` made of the request built for this
-            attempt, when it has to be routed again: the policy of another group, or the failure of the hook.
+        reroute (GroupPolicy | RecaderoError | None): What to route this attempt by instead of asking
+            ``group_by``: the policy of another group its new request belongs to, the failure of the hook on
+            that request, or the policy of the failed attempt when a retry starts from a broken request.
         reroutes (int): How many times this attempt was passed on to another rate limit group.
         call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
@@ -185,6 +188,7 @@ class Attempt:
     retries: int = field(default=0, compare=False)
     permit_release: Callable[[], None] | None = field(default=None, compare=False)
     group_key: Hashable | None = field(default=None, compare=False)
+    policy: "GroupPolicy | None" = field(default=None, compare=False)
     held: bool = field(default=False, compare=False)
     reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
     reroutes: int = field(default=0, compare=False)

@@ -5,6 +5,7 @@ import gc
 import logging
 from collections import Counter, UserDict, defaultdict
 from dataclasses import FrozenInstanceError, dataclass, replace
+from decimal import Decimal
 from http.cookies import Morsel, SimpleCookie
 from itertools import count
 from typing import Any, Callable, Iterator, MutableMapping
@@ -803,6 +804,106 @@ async def test_an_invalid_request_built_for_a_retry_can_be_retried():
 
     assert session.paths == ["items/1", "items/1"]
     assert (result.requests_retried, result.requests_succeeded, result.ok) == (2, 1, True)
+
+
+def _break_url(request: Request):
+    request.url = "http://[broken"
+
+
+def _break_host(request: Request):
+    # parses, and fails only once the host is decoded
+    request.url = "https://xn--a.test/"
+
+
+def _break_params(request: Request):
+    request.params = {"page": None}  # type: ignore[reportAttributeAccessIssue]
+
+
+def _overflow_params(request: Request):
+    request.params = {"page": Decimal("Infinity")}  # type: ignore[reportAttributeAccessIssue]
+
+
+def _add_breaking_middleware(app: Recadero, break_request: Callable[[Request], None], times: int | None = None):
+    "Spoil the request in place, on the first ``times`` attempts or on all of them."
+    runs = count(1)
+
+    @app.middleware
+    def middleware_factory() -> RequestMiddleware:
+        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+            if times is None or next(runs) <= times:
+                break_request(request)
+
+            return await call_next(request)
+
+        return middleware
+
+
+@pytest.mark.parametrize("per_group", [False, True])
+@pytest.mark.parametrize(
+    ("break_request", "error"),
+    [
+        (_break_url, InvalidURL),
+        (_break_host, InvalidURL),
+        (_break_params, TypeError),
+        (_overflow_params, OverflowError),
+    ],
+    ids=["url", "host", "params", "overflow"],
+)
+@pytest.mark.parametrize("as_call", [False, True], ids=["request", "call"])
+async def test_a_request_broken_by_a_middleware_is_retried_and_reaches_the_errback(
+    as_call: bool,
+    break_request: Callable[[Request], None],
+    error: type[Exception],
+    per_group: bool,
+):
+    """The retry stays in the group of the failed attempt: group_by would fail on it, and the run along with it."""
+    session = MemorySession()
+    rate_limit = RateLimitConfig(per_group=per_group, group_concurrency=int(per_group))
+    app = _app(session, retry=RETRIES, rate_limit=rate_limit, should_retry=lambda *_: True)
+    _add_breaking_middleware(app, break_request)
+    failures: list[Exception] = []
+
+    async def on_failure(exc: Exception):
+        failures.append(exc)
+
+    def endpoint() -> Call[Any]:
+        return Call(Request(f"{API}/items/1"), parse_json)
+
+    app.on(endpoint)(_ignore)
+    app.on_error(endpoint)(on_failure)
+
+    @app.entrypoint
+    async def entrypoint(schedule: Schedule, schedule_request: ScheduleRequest):
+        if as_call:
+            await schedule(endpoint)
+        else:
+            await schedule_request(Request(f"{API}/items/1", errback=on_failure))
+
+    result = await _run(app)
+
+    assert [type(exc) for exc in failures] == [error]
+    assert not session.sent
+    assert (result.requests_started, result.requests_retried, result.requests_failed) == (3, 2, 1)
+    assert result.ok
+
+
+async def test_a_call_broken_by_a_middleware_once_is_built_again_for_the_retry():
+    session = MemorySession()
+    seen: list[str] = []
+
+    def group_by(request: Request) -> GroupPolicy:
+        seen.append(request.url)
+        return GroupPolicy(key=URL(request.url).host, interval=0)
+
+    app = _app(session, retry=RETRIES, rate_limit=ONE_PER_GROUP, group_by=group_by, should_retry=lambda *_: True)
+    _add_breaking_middleware(app, _break_url, times=1)
+    app.on(Api.get_item)(_ignore)
+    result = await _run(app, Api().get_item, 1)
+
+    assert session.paths == ["items/1"]
+    assert (result.requests_retried, result.requests_succeeded, result.ok) == (1, 1, True)
+    # when scheduled and when built for each attempt, never with the broken one
+    assert seen == [f"{API}/items/1"] * 3
 
 
 @pytest.mark.parametrize("retried", [False, True])

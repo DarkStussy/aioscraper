@@ -67,8 +67,9 @@ class _BadUrlEntrypoint:
 
 
 @pytest.mark.asyncio
-async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecadero):
-    entrypoint = _BadUrlEntrypoint("http://[::1", via_middleware=False)
+@pytest.mark.parametrize("url", ["http://[::1", "https://xn--a.test/"], ids=["brackets", "punycode"])
+async def test_an_unparsable_url_is_rejected_when_sent(mock_app: MockRecadero, url: str):
+    entrypoint = _BadUrlEntrypoint(url, via_middleware=False)
     mock_app.entrypoint(entrypoint)
 
     async with mock_app:
