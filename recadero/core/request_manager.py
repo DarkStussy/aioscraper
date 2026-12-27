@@ -29,7 +29,7 @@ from recadero.types import (
 )
 from recadero.types.session import DEFAULT_MAX_ERROR_BODY_SIZE, Attempt, Request, ScheduleRequest
 
-from .calls import CallScheduler, EnqueueCall, ScheduledCall
+from .calls import CallScheduler, EnqueueCall, ScheduledCall, copy_request
 from .errors import ErrorCollector
 from .rate_limiter import RateLimitManager, RequestOutcome
 from .retry import RetryPolicy
@@ -455,6 +455,10 @@ class RequestManager:
         if attempt.call is None:
             return None
 
+        # held back by a pause after the middlewares ran: what they changed belongs to that run
+        if attempt.built is not None:
+            attempt.request, attempt.built = attempt.built, None
+
         # good for one build: what is sent goes through the middlewares, which can change it in place
         rerouted, attempt.rerouted = attempt.rerouted, None
         call = attempt.call.build()
@@ -464,19 +468,20 @@ class RequestManager:
         attempt.request = call.request
 
         reroute = self._rate_limiter_manager.find_reroute(attempt)
-        if reroute is None:
-            return call
+        if reroute is not None:
+            if rerouted is None or isinstance(reroute, RecaderoError):
+                attempt.rerouted = call
+                attempt.reroute = reroute
+                attempt.held = True
+                raise _HeldBack
 
-        # An endpoint rotating through groups would be passed around forever. The call that brought the
-        # attempt to this group is sent instead.
-        if rerouted is not None and not isinstance(reroute, RecaderoError):
-            attempt.request = rerouted.request
-            return rerouted
+            # An endpoint rotating through groups would be passed around forever. The call that brought
+            # the attempt to this group is sent instead.
+            call = rerouted
+            attempt.request = call.request
 
-        attempt.rerouted = call
-        attempt.reroute = reroute
-        attempt.held = True
-        raise _HeldBack
+        attempt.built = copy_request(call.request)
+        return call
 
     @property
     def error_collector(self) -> ErrorCollector:
@@ -578,7 +583,8 @@ class RequestManager:
             self._ready_queue,
             self._delayed_heap,
             self._pending_slots,
-            request,
+            # a call starts over from what its endpoint built, a request keeps what the middlewares changed
+            request if attempt.built is None else attempt.built,
             delay=delay,
             wait_for_slot=False,
             retries=retries,

@@ -5,7 +5,7 @@
 Adds typed endpoints next to `Request(callback=...)`, which works as before.
 
 ### Added
-- `Call`: a request and how to read its response. An endpoint is a regular function or method that returns one. It runs again for every attempt, so a retry or a request held back by `Retry-After` is sent with a fresh token or signature.
+- `Call`: a request and how to read its response. An endpoint is a regular function or method that returns one. It runs again for every attempt, so a retry or a request held back by `Retry-After` is sent with a fresh token or signature. The exception is an endpoint that keeps picking another rate limit group with `per_group`: the request that waited for its turn in the group is sent, as it was built before the wait.
 - `Schedule`, injected as `schedule` wherever `schedule_request` is: queues a call to an endpoint and checks its arguments, both in the type checker and when it is called. `using` passes extra values to the handlers, `options` sets `priority`, `delay`, `retryable` and the handlers of one call.
 - `Recadero.on` and `Recadero.on_error` register the handlers of an endpoint's result and of its final failure.
 - `Router` collects these handlers outside the application, and `include` adds them to it.

@@ -11,6 +11,7 @@ from recadero.types.call import CallHandler
 P = ParamSpec("P")
 
 _REQUEST_FIELDS = tuple(f.name for f in fields(Request))
+_JSON_SCALARS = frozenset((str, int, float, bool, type(None)))
 
 
 def _copy_mapping(mapping: MutableMapping[Any, Any]) -> MutableMapping[Any, Any]:
@@ -26,16 +27,34 @@ def _copy_mapping(mapping: MutableMapping[Any, Any]) -> MutableMapping[Any, Any]
     return dict(mapping) if copy_itself is None else copy_itself()
 
 
-def _copy_request(request: Request) -> Request:
-    """Copy a request along with the mappings on it.
+def _copy_json(value: Any) -> Any:
+    """Copy a JSON body whole: a batch is a list, often inside other containers.
+
+    Does by hand what a body is made of, which takes a quarter of the time ``deepcopy`` does.
+    """
+    kind = type(value)
+    if kind is dict:
+        return {key: _copy_json(item) for key, item in value.items()}
+
+    if kind is list:
+        return [_copy_json(item) for item in value]
+
+    return value if kind in _JSON_SCALARS else deepcopy(value)
+
+
+def copy_request(request: Request) -> Request:
+    """Copy a request along with its JSON body and the mappings on it.
 
     An endpoint can hand out headers shared by the whole client, and what a middleware adds to them
-    must not reach the next attempt.
+    must not reach the next attempt. Values inside ``data``, ``files`` and ``state`` stay shared: they
+    can be open files or anything else that cannot be copied.
     """
     request = copy(request)
     for name in _REQUEST_FIELDS:
         value = getattr(request, name)
-        if isinstance(value, MutableMapping):
+        if name == "json_data":
+            request.json_data = _copy_json(value)
+        elif isinstance(value, MutableMapping):
             value = _copy_mapping(value)
             # setting a key of a SimpleCookie changes the Morsel already there
             if name == "cookies" and isinstance(value, dict):
@@ -106,7 +125,7 @@ class ScheduledCall:
                 f"Endpoint {get_endpoint_name(self.endpoint)} must return a Call, got {type(call).__name__}{hint}",
             )
 
-        request = _copy_request(call.request)
+        request = copy_request(call.request)
         for name, value in self.overrides.items():
             setattr(request, name, value)
 

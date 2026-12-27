@@ -15,7 +15,9 @@ class Call(Generic[T_co]):
     """What an endpoint returns: one request and how to read its response.
 
     An endpoint is a regular function or method. It runs when the call is scheduled and again for
-    every attempt, so a token or a signature it puts into the request is never stale.
+    every attempt, so a retry gets the current token or signature. One case can send an older
+    request: with ``per_group``, when the endpoint keeps picking another rate limit group, the request
+    that waited for its turn in the group is sent.
 
     Args:
         request (Request): The request to send. Handlers belong to the endpoint, so it cannot carry
