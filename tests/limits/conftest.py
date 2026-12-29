@@ -1,5 +1,5 @@
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -7,8 +7,27 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from recadero import Call, Request
+from recadero import Bound, Call, Request
+from recadero.core.limits import Lease
 from tests.test_calls import parse_text
+
+
+@pytest.fixture
+def charge_times(monkeypatch):
+    # A slow server handler can compress observed arrival intervals. Record the
+    # first send of each lease, ignoring duplicate hooks for the same redirect.
+    times: dict[Bound, list[float]] = defaultdict(list)
+    sent = Lease.sent
+
+    def capture(lease: Lease):
+        first = not lease.sent_at
+        sent(lease)
+        if first and lease.sent_at:
+            for key in lease.contract.keys:
+                times[key].append(lease.sent_at)
+
+    monkeypatch.setattr(Lease, "sent", capture)
+    return times
 
 
 @pytest.fixture

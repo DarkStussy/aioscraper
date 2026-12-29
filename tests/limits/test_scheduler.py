@@ -74,7 +74,7 @@ async def test_exact_build_count(net):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("width", [2, 3])
-async def test_shifted_flood(net, backend, width):
+async def test_shifted_flood(net, backend, width, charge_times):
     # Keep every single-key queue full. Singles and joint requests have equal priority.
     period = 0.1
     keys = [Limit.every(str(i), seconds=period).by("a") for i in range(width)]
@@ -100,7 +100,8 @@ async def test_shifted_flood(net, backend, width):
             assert len(net.times("joint")) == 3
             assert net.times("joint")[-1] - net.times("marker")[0] < bound
             for i in range(width):
-                check_spacing(net.times(str(i), "joint"), period)
+                assert len(charge_times[keys[i]]) >= net.counts[str(i)] + net.counts["joint"]
+                check_spacing(charge_times[keys[i]], period)
                 assert net.counts[str(i)] >= 3
         finally:
             for t in floods:
@@ -283,7 +284,7 @@ async def test_random_mix(net, backend, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["aiohttp", "httpx"])
-async def test_server_34_cancel_concurrent_priority(net, backend):
+async def test_server_34_cancel_concurrent_priority(net, backend, charge_times):
     p = Limit.every("pace", seconds=0.02).by(1)
     cap = Limit.concurrent("concurrent", max_in_flight=3).by(1)
     async with Client(config=cfg(backend)) as c:
@@ -297,7 +298,7 @@ async def test_server_34_cancel_concurrent_priority(net, backend):
         results = await asyncio.gather(*ts, return_exceptions=True)
         assert sum(isinstance(x, asyncio.CancelledError) for x in results) == 34
         assert net.counts["batch"] == 26
-        check_spacing(net.times("batch"), 0.02)
+        check_spacing(charge_times[p], 0.02)
         clear(g)
         # A reused connection can finish before the other TCP connections open.
         # Hold both groups until the free requests arrive alongside a full quota.
