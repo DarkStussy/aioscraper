@@ -209,3 +209,35 @@ def test_an_unsupported_client_is_rejected():
 def test_http_client_and_sessionmaker_factory_are_mutually_exclusive():
     with pytest.raises(ValueError, match="mutually exclusive"):
         Recadero(http_client=object(), sessionmaker_factory=get_sessionmaker)  # type: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("session_type", [AiohttpSession, HttpxSession, Httpx2Session])
+async def test_transport_checks_before_write_and_reports_feedback(session_type):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    events = []
+
+    async def limited(request):
+        events.append("server")
+        return web.Response(status=429, headers={"Retry-After": "42"})
+
+    app = web.Application()
+    app.router.add_get("/items", limited)
+    async with TestServer(app, host="127.0.0.1") as server:
+        session = session_type()
+        try:
+            ctx = session.make_request(Request(str(server.make_url("/items"))))
+            session.watch(
+                ctx,
+                lambda: events.append("check"),
+                lambda: events.append("sent"),
+                lambda status, headers: events.append((status, headers.get("retry-after"))),
+            )
+            async with ctx:
+                assert events[0] == "check"
+                assert "sent" in events
+                assert "server" in events
+                assert events[-1] == (429, "42")
+        finally:
+            await session.close()

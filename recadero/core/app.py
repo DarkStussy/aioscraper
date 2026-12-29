@@ -1,7 +1,6 @@
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from enum import Enum, auto
-from functools import partial
 from logging import getLogger
 from types import TracebackType
 from typing import Any, AsyncGenerator, Callable, Mapping, Self
@@ -10,13 +9,14 @@ from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero._helpers.log import get_log_name
 from recadero.config import Config, load_config
 from recadero.holders import MiddlewareHolder, PipelineHolder
-from recadero.types import Entrypoint, GroupBy, ShouldRetry
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
+from recadero.types import Entrypoint, ShouldRetry
 
 from .errors import ErrorCollector, RunError, RunResult
 from .executor import Executor
 from .pipeline import PipelineDispatcher, close_pipelines
 from .router import Router
-from .session import HttpClient, SessionMakerFactory, get_sessionmaker
+from .session.factory import HttpClient, SessionMakerFactory, resolve_sessionmaker_factory
 from .stats import RunStats
 
 logger = getLogger(__name__)
@@ -62,10 +62,8 @@ class Recadero(Router):
             function that builds HTTP sessions (defaults to
             :func:`recadero.core.session.factory.get_sessionmaker`).
             Mutually exclusive with ``http_client``.
-        group_by (GroupBy | None): Maps a request to its rate limit group key, that group's
-            interval in seconds and its concurrency ceiling, as a
-            :class:`GroupPolicy <recadero.types.app.GroupPolicy>`; ``None`` groups by hostname at
-            :attr:`RateLimitConfig.default_interval <recadero.config.models.RateLimitConfig>`.
+        rule (Rule | None): Bind additional limits to every request.
+        max_live_keys (int): Maximum simultaneous keys, including unexpired windows and pauses.
         should_retry (ShouldRetry | None): Decides a failure the retry config's
             ``statuses``/``exceptions`` cannot express, such as a marker in the error body;
             ``None`` defers to that match, and the method check applies first.
@@ -81,22 +79,21 @@ class Recadero(Router):
         lifespan: Lifespan | None = None,
         http_client: HttpClient | None = None,
         sessionmaker_factory: SessionMakerFactory | None = None,
-        group_by: GroupBy | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         should_retry: ShouldRetry | None = None,
     ):
-        if http_client is not None and sessionmaker_factory is not None:
-            raise ValueError("http_client and sessionmaker_factory are mutually exclusive")
+        self._sessionmaker_factory = resolve_sessionmaker_factory(http_client, sessionmaker_factory)
 
         super().__init__()
         self.entrypoints = [*entrypoints]
         self.config = config or load_config()
-        self.group_by = group_by
+        self.rule = rule
+        self.max_live_keys = max_live_keys
         self.should_retry = should_retry
         self.dependencies: dict[str, Any] = {}
         self._error_collector = ErrorCollector()
         self._stats = RunStats()
-
-        self._sessionmaker_factory = sessionmaker_factory or partial(get_sessionmaker, client=http_client)
 
         @asynccontextmanager
         async def default_lifespan(_: Self):
@@ -127,7 +124,7 @@ class Recadero(Router):
         middleware factories. A pipeline gets what its own constructor was given, nothing more.
 
         Raises:
-            ValueError: A name is one the framework injects. Only ``config`` may be replaced.
+            ValueError: A name is one the framework injects. Both ``config`` and ``fetch`` may be replaced.
         """
         reject_reserved(kwargs, RESERVED_DEPENDENCIES, "Dependency names")
         self.dependencies.update(kwargs)
@@ -251,7 +248,8 @@ class Recadero(Router):
                 sessionmaker=self._sessionmaker_factory(self.config.session),
                 error_collector=self._error_collector,
                 stats=self._stats,
-                group_by=self.group_by,
+                rule=self.rule,
+                max_live_keys=self.max_live_keys,
                 should_retry=self.should_retry,
                 handler_holder=self._handler_holder,
             )

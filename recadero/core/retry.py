@@ -1,8 +1,10 @@
 import logging
+from time import perf_counter
 
 from recadero._helpers.http import parse_retry_after
 from recadero.config import RequestRetryConfig
 from recadero.exceptions import HTTPException
+from recadero.limits import RetryAfterTooLong
 from recadero.types import Request, ShouldRetry
 
 logger = logging.getLogger(__name__)
@@ -54,18 +56,20 @@ class RetryPolicy:
         if not self._enabled or retries >= self._attempts:
             return None
 
-        if not self._is_retryable(request) or not self._triggers(request, exc, retries):
+        if not self.is_retryable(request) or not self._triggers(request, exc, retries):
             return None
 
         if retry_after := parse_retry_after(exc):
-            return min(self._max_retry_after, round(retry_after, 6))
+            if error := RetryAfterTooLong.if_excessive(retry_after, self._max_retry_after, perf_counter()):
+                raise error
+            return retry_after
 
         return round(self._delay_factory(retries + 1), 6)
 
-    def _is_retryable(self, request: Request) -> bool:
+    def is_retryable(self, request: Request) -> bool:
         # a replayed non-idempotent request can duplicate a server-side effect
         if request.retryable is not None:
-            return request.retryable
+            return request.retryable is True
 
         return request.method.upper() in self._methods
 

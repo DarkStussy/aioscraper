@@ -7,21 +7,26 @@ is defined.
 
 .. code-block:: python
 
-   from recadero import Call, File, Pipeline, Recadero, Request, Response, Router, RunResult
-   from recadero import Schedule, ScheduleRequest, run
-   from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-   from recadero.types import GroupPolicy, ItemHandler, RequestHandler
+   from recadero import Call, Client, Fetch, File, Pipeline, Recadero, Request, Response, Router, RunResult
+   from recadero import Limit, Schedule, ScheduleRequest, each, run
+   from recadero.config import Config, SchedulerConfig, SessionConfig
+   from recadero.types import ItemHandler, RequestHandler
 
 See :doc:`compatibility` for the versioning policy.
 
 Core
 ----
 
+.. autoclass:: recadero.core.client.Client
+   :members:
+
 .. autoclass:: recadero.core.app.Recadero
    :members:
 
 .. autoclass:: recadero.core.router.Router
    :members:
+
+.. autofunction:: recadero.core.each.each
 
 .. autofunction:: recadero.core.runner.run
 
@@ -45,11 +50,23 @@ Configuration
 .. autoclass:: recadero.config.models.PipelineConfig
 .. autoclass:: recadero.config.models.HttpBackend
 .. autoclass:: recadero.config.models.BackoffStrategy
-.. autoclass:: recadero.config.models.RateLimitConfig
-.. autoclass:: recadero.config.models.AdaptiveRateLimitConfig
 .. autoclass:: recadero.config.models.ErrorPolicy
 .. autofunction:: recadero.config.loader.load_config
 
+
+Request limits
+--------------
+
+.. autoclass:: recadero.limits.Limit
+   :members: every, window, concurrent, adaptive, by
+
+.. autoclass:: recadero.limits.Bound
+.. autodata:: recadero.limits.Rule
+.. autodata:: recadero.limits.Limits
+.. autoexception:: recadero.limits.LimitError
+.. autoexception:: recadero.limits.LimitConflict
+.. autoexception:: recadero.limits.LimitCapacity
+.. autoexception:: recadero.limits.RetryAfterTooLong
 
 Session
 -------
@@ -68,8 +85,6 @@ Session
 .. autodata:: recadero.core.session.factory.HttpClient
 .. autoclass:: recadero.types.session.BasicAuth
 .. autoclass:: recadero.types.session.File
-.. autoclass:: recadero.types.app.GroupPolicy
-.. autodata:: recadero.types.app.GroupBy
 .. autodata:: recadero.types.app.ShouldRetry
 .. autofunction:: recadero.config.converters.parse_exception
 .. autofunction:: recadero.config.converters.parse_ssl
@@ -84,6 +99,8 @@ Endpoints
 ---------
 
 .. autoclass:: recadero.types.call.Call
+.. autoclass:: recadero.types.call.Fetch
+   :special-members: __call__
 .. autoclass:: recadero.types.call.Schedule
    :members:
    :special-members: __call__
@@ -128,6 +145,7 @@ Exceptions
 
 .. autoclass:: recadero.exceptions.RecaderoError
 .. autoclass:: recadero.exceptions.ClientException
+.. autoclass:: recadero.exceptions.ClientClosed
 .. autoclass:: recadero.exceptions.HTTPException
 .. autoclass:: recadero.exceptions.TransportError
 .. autoclass:: recadero.exceptions.TransportTimeout

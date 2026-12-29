@@ -1,8 +1,17 @@
 import abc
 from contextlib import AsyncExitStack
 from types import TracebackType
+from typing import Callable, NamedTuple
 
 from recadero.types import Request, Response
+
+
+class TransportSignals(NamedTuple):
+    """Notifications belonging to a single limited HTTP attempt."""
+
+    before_write: Callable
+    sent: Callable
+    feedback: Callable
 
 
 def resolve_client_ownership(client: object | None, owns_client: bool | None) -> bool:

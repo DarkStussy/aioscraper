@@ -11,9 +11,13 @@ class ClientException(RecaderoError):
     "Base exception class for all client-related errors."
 
 
+class ClientClosed(ClientException):
+    "The client is outside its context or has stopped accepting calls."
+
+
 class HTTPException(ClientException):
     """
-    Raised when a response came back with a status of ``400`` or above.
+    Raised for HTTP status codes of ``400`` or above and blocked redirects on non-replayable writes.
 
     Args:
         url (str): The URL that was requested, query parameters included.

@@ -3,14 +3,17 @@ Typed endpoints
 
 An endpoint describes one API method. It is a regular function that returns a
 ``Call``, which holds a request and an async function that reads the response.
-``schedule`` queues the call and ``@app.on`` registers the handler for its
-result.
+Await the result through :doc:`Client.fetch <client>` or the
+:ref:`fetch dependency <entrypoint-fetch>` in an entrypoint. To hand results
+to a registered handler, queue the call with ``schedule`` and register the
+handler with ``@app.on``.
 
 .. code-block:: python
 
+   import asyncio
    from dataclasses import dataclass
 
-   from recadero import Call, Recadero, Request, Response, Schedule
+   from recadero import Call, Client, Request, Response
 
 
    @dataclass
@@ -31,6 +34,96 @@ result.
        def get_repo(self, name: str) -> Call[Repo]:
            return Call(Request(f"{self.base_url}/repos/{name}"), parse_repo)
 
+
+   async def main() -> None:
+       github = GitHub("https://api.github.com")
+       async with Client() as client:
+           repo = await client.fetch(github.get_repo, "python/cpython")
+           print(repo.name, repo.stars)
+
+
+   if __name__ == "__main__":
+       asyncio.run(main())
+
+A type checker validates the arguments against ``get_repo`` and infers
+``Repo`` from ``Call[Repo]``. You can use the result immediately, branch on it
+or pass it to the next call. Catch the final exception around ``await``.
+
+Writing an endpoint
+-------------------
+
+Both ``fetch`` and ``schedule`` call the endpoint to validate the initial
+request and again for each attempt. A retry or a request that waited
+out a :ref:`Retry-After pause <middleware-pause>` therefore gets a fresh
+token, timestamp or signature. An endpoint should be quick and free of side
+effects. It cannot be ``async``, so refresh tokens elsewhere and read the
+current one here.
+
+Both ``fetch`` and ``schedule`` require the same :ref:`limits <rate-limit-config>`
+on every build and middleware dispatch. A change fails the call with
+``LimitError`` and skips retries. Pick the account before scheduling and
+pass it to the endpoint. To switch accounts, create a new call.
+``fetch`` also requires the same HTTP method.
+
+Recadero keeps references to the arguments until the call finishes, retries included,
+so do not change a ``dict`` or ``list`` you passed to either function.
+
+Each attempt works on its own copy of the request, of its whole ``json_data``
+and of mappings such as ``headers`` and ``state``. Changes made by middleware
+stay within that attempt. The copy of ``data``, ``files`` and ``state`` is
+shallow. Recadero leaves a non-mapping ``data`` body untouched. Replace
+nested objects to avoid changing them for subsequent attempts.
+
+The request inside a ``Call`` cannot have ``callback``, ``errback`` or
+``cb_kwargs``. ``Call`` raises ``ValueError`` if it does.
+
+.. warning::
+
+   POST requests are excluded from retries by default. Set
+   ``retryable=False`` to prevent Recadero from repeating a write.
+   Only opt in with ``retryable=True`` if the server can safely handle a replay.
+   See :ref:`retry-idempotency`.
+
+   Pass an idempotency key as an argument. A key generated inside the endpoint
+   changes on each retry, so the server cannot recognize the repeated request.
+
+.. code-block:: python
+
+   from uuid import uuid4
+
+   from recadero import Call, Client, Request, Response
+
+
+   async def parse_id(response: Response) -> str:
+       return (await response.json())["id"]
+
+
+   def create_export(format: str, key: str) -> Call[str]:
+       return Call(
+           Request(
+               "https://api.example.com/exports",
+               method="POST",
+               json_data={"format": format},
+               headers={"Idempotency-Key": key},
+               retryable=True,
+           ),
+           parse_id,
+       )
+
+
+   async def export_csv(client: Client) -> str:
+       return await client.fetch(create_export, "csv", key=str(uuid4()))
+
+Scheduling calls in an application
+----------------------------------
+
+A :doc:`Recadero application </application>` can send results to a registered
+handler. Keep the ``GitHub`` class and parser from the first example, and
+replace ``main`` and the call to ``asyncio.run`` with the following code.
+
+.. code-block:: python
+
+   from recadero import Recadero, Schedule
 
    app = Recadero()
    app.add_dependencies(github=GitHub("https://api.github.com"))
@@ -55,82 +148,13 @@ A type checker compares the arguments of ``schedule`` with the signature of
 ``get_repo``, and the first parameter of ``on_repo`` with the type in
 ``Call[Repo]``.
 
-Request or Call?
-----------------
+For a one-off request, you can also use :doc:`Request(callback=...) <callbacks>`.
+Both styles share the application's scheduler with :ref:`fetch <entrypoint-fetch>`.
 
-- Use :doc:`Request(callback=...) <callbacks>` for a one-off request or to
-  stream a response.
-- Use ``Call`` for an API with several endpoints, or when handlers should
-  receive a typed result instead of a response.
+To await another endpoint from ``on`` or ``on_error``, enable
+:ref:`separate handler slots <handler-fetch>`.
 
-Both can run in the same app, share the queue and follow the same limits.
-
-Writing an endpoint
--------------------
-
-Recadero calls the endpoint when you schedule it, which checks the arguments
-and the request, and again for each attempt. A retry or a request that waited
-out a :ref:`Retry-After pause <middleware-pause>` therefore gets a fresh
-token, timestamp or signature. An endpoint should be quick and free of side
-effects. It cannot be ``async``, so refresh tokens elsewhere and read the
-current one here.
-
-With :ref:`per-group limits <rate-limit-config>`, the new request can belong to
-another group, for example after switching to a different host or account.
-Recadero then queues the attempt again, so it waits for its turn there. If
-the endpoint picks yet another group by then, Recadero sends the request it
-queued. That request was built before the wait, so its token or signature can
-be out of date. To avoid both the extra wait and the older request, pick the
-host or account before scheduling and pass it as an argument.
-
-Recadero keeps references to the arguments until the call finishes, retries included,
-so do not change a ``dict`` or ``list`` you passed to ``schedule``.
-
-Each attempt works on its own copy of the request, of its whole ``json_data``
-and of mappings such as ``headers`` and ``state``. Changes made by middleware
-stay within that attempt. The copy of ``data``, ``files`` and ``state`` is
-shallow, and a body in ``data`` that is not a mapping is not copied: do not
-change objects inside them in place, replace them instead.
-
-The request inside a ``Call`` cannot have ``callback``, ``errback`` or
-``cb_kwargs``. ``Call`` raises ``ValueError`` if it does.
-
-.. warning::
-
-   Pass an idempotency key as an argument. A key generated inside the endpoint
-   changes on each retry, so the server cannot recognize the repeated request.
-
-.. code-block:: python
-
-   from uuid import uuid4
-
-   from recadero import Call, Request, Response, Schedule
-
-
-   async def parse_id(response: Response) -> str:
-       return (await response.json())["id"]
-
-
-   def create_export(format: str, key: str) -> Call[str]:
-       return Call(
-           Request(
-               "https://api.example.com/exports",
-               method="POST",
-               json_data={"format": format},
-               headers={"Idempotency-Key": key},
-               retryable=True,
-           ),
-           parse_id,
-       )
-
-
-   async def entrypoint(schedule: Schedule):
-       await schedule(create_export, "csv", key=str(uuid4()))
-
-Handling the result
--------------------
-
-An endpoint has one ``on`` handler and at most one ``on_error`` handler. The
+A scheduled endpoint has one ``on`` handler and at most one ``on_error`` handler. The
 result or the exception is the first positional argument, and you can give it
 any name. Recadero passes the other parameters by name.
 
@@ -244,15 +268,17 @@ Recadero runs an attempt in this order.
 2. The request goes through :doc:`middleware <middlewares>` to the HTTP
    client.
 3. ``parse`` reads the response that the middleware chain returned.
-4. The ``on`` handler receives the result.
+4. ``fetch`` returns the parsed value, or a scheduled call passes it to
+   the ``on`` handler. A parser can return ``None``.
 
-Failures in steps 1 to 3 go through the :ref:`retry policy <retry-config>`,
-then to ``on_error``. This lets you retry an error that an API reports in the
+The :ref:`retry policy <retry-config>` applies to failures in steps 1 to 3.
+A final failure raises at ``await client.fetch(...)`` or goes to the scheduled
+call's ``on_error``. This lets you retry an error that an API reports in the
 body of a ``200``. Raise it from ``parse`` and accept it in ``should_retry``.
 
 .. code-block:: python
 
-   from recadero import Recadero, Request, Response
+   from recadero import Client, Request, Response
 
 
    class ApiBusy(Exception): ...
@@ -270,24 +296,26 @@ body of a ``200``. Raise it from ``parse`` and accept it in ``should_retry``.
        return True if isinstance(exc, ApiBusy) else None
 
 
-   app = Recadero(should_retry=should_retry)
+   client = Client(should_retry=should_retry)
 
-- A failure in step 4 goes to ``on_error`` without a retry.
+- Code after ``await fetch(...)`` runs outside the retry policy. A failure
+  inside a scheduled handler goes to ``on_error`` without a retry.
 - If the endpoint itself fails or builds an invalid request, ``should_retry``
   and ``on_error`` get the last valid request it built, without the changes
   middleware made to it.
-- Without an ``on_error`` handler, Recadero logs the failure and records it in
-  :ref:`RunResult <unhandled-errors>`. If ``on_error`` raises, Recadero
+- For a scheduled call without an ``on_error`` handler, Recadero logs the
+  failure and records it in :ref:`RunResult <unhandled-errors>`. If ``on_error`` raises, Recadero
   records an ``ExceptionGroup`` with both errors.
-- If middleware returns ``None``, or a pause holds the attempt back, neither
-  ``parse`` nor a handler runs.
+- If middleware returns ``None``, ``fetch`` raises ``RecaderoError``. A scheduled
+  call ends without running ``parse`` or a handler. If a pause holds the
+  attempt back, the call stays queued and waits for its next turn.
 - The :ref:`adaptive rate limiter <adaptive-rate-limiting>` ignores ``parse``
   failures on purpose. It follows HTTP statuses and transport errors, so an
   error in the body of a ``200`` counts as a success. If an API reports its
-  limits that way, set a fixed interval for its :ref:`group
-  <rate-limit-config>`.
+  limits that way, use a :ref:`fixed interval <rate-limit-config>`.
 
-With :ref:`buffer_body=False <body-buffering>`, ``parse`` can return the
+With :ref:`buffer_body=False <body-buffering>`, consume the stream inside
+``parse`` for ``fetch``. For a scheduled call, ``parse`` can return the
 response itself. The connection stays open until the handler returns, so the
 handler can read the stream. A failure while it reads goes to ``on_error``
 without a retry.
@@ -305,5 +333,6 @@ sent.
   an endpoint argument.
 - ``on`` and ``on_error`` raise ``ValueError`` for a second handler of the
   same kind and ``TypeError`` for a handler without a positional parameter.
-- Endpoint arguments and ``using`` values cannot take a :ref:`reserved name
-  <reserved-names>`.
+- Scheduled endpoint arguments and ``using`` values cannot take a
+  :ref:`reserved name <reserved-names>`. Direct calls through ``fetch``
+  accept these names.

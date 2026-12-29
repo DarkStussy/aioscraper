@@ -1,5 +1,5 @@
-from .app import Entrypoint, GroupBy, GroupPolicy, ShouldRetry
-from .call import Call, CallHandler, Schedule
+from .app import Entrypoint, ShouldRetry
+from .call import Call, CallHandler, Fetch, Schedule
 from .middleware import RequestHandler, RequestMiddleware, RequestMiddlewareFactory
 from .pipeline import (
     BasePipeline,
@@ -28,11 +28,10 @@ __all__ = (
     "Call",
     "CallHandler",
     "Entrypoint",
+    "Fetch",
     "File",
     "GlobalPipelineMiddleware",
     "GlobalPipelineMiddlewareFactory",
-    "GroupBy",
-    "GroupPolicy",
     "ItemHandler",
     "Pipeline",
     "PipelineMiddleware",

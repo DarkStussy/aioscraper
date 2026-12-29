@@ -14,7 +14,7 @@ even if several types share it.
 Saving records
 --------------
 
-The :doc:`/quickstart` uses ``@app.pipeline(RepoStats)`` to create an
+The :doc:`CLI example </application>` uses ``@app.pipeline(RepoStats)`` to create an
 instance when Python defines the class. The decorator forwards any extra
 arguments to its constructor. Use ``app.pipeline.add`` to register an
 existing instance, for example after opening a database connection in a

@@ -1,54 +1,44 @@
-"""
-Adaptive rate limiting: each group's interval follows how its own requests end.
+"""Run with python examples/adaptive_rate_limiting.py from the repository root.
 
-The interval starts at default_interval, is multiplied on a pushback status or exception, and comes
-down by decrease_step per success once success_threshold successes in a row have landed. Every field
-below is at its default except the intervals; see docs/concepts/config.rst for what each one does.
-
-Run it:
-
-    $ recadero adaptive_rate_limiting
+Each host starts at one request every 0.5 seconds. Responses and transport
+errors adjust that host's interval within the configured range.
 """
 
-from recadero import Recadero
-from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
-from recadero.types import Request, Response, ScheduleRequest
+import asyncio
 
-app = Recadero(
-    config=Config(
-        session=SessionConfig(
-            rate_limit=RateLimitConfig(
-                per_group=True,  # required: adaptive paces a group at a time
-                default_interval=0.5,
-                adaptive=AdaptiveRateLimitConfig(
-                    min_interval=0.1,
-                    max_interval=10.0,
-                    increase_factor=2.0,
-                    decrease_step=0.05,
-                    success_threshold=5,
-                    ewma_alpha=0.3,
-                    respect_retry_after=True,
-                    inherit_retry_triggers=True,
-                ),
-            ),
-        ),
-    ),
-)
+from yarl import URL
+
+from recadero import Call, Client, Limit, Request, Response, each
+from recadero.exceptions import ClientException
+
+PACE = Limit.adaptive("host", initial_seconds=0.5, min_seconds=0.1, max_seconds=10)
 
 
-@app.entrypoint
-async def entrypoint(schedule_request: ScheduleRequest):
-    "Enough requests to one host that the interval has room to move."
-    for i in range(20):
-        await schedule_request(
-            Request(
-                "https://api.github.com/users/octocat",
-                callback=handle_response,
-                cb_kwargs={"request_num": i + 1},
-            ),
-        )
+async def status(response: Response) -> int:
+    return response.status
 
 
-async def handle_response(response: Response, request_num: int):
-    # the callback does nothing for the rate limiter: latency and status are recorded for it
-    print(f"Request #{request_num}: {response.status} - {response.url}")
+def get(url: str) -> Call[int]:
+    host = URL(url).host
+    if not host:
+        raise ValueError("Expected an absolute URL")
+    return Call(Request(url, limit=PACE.by(host)), status)
+
+
+async def main() -> None:
+    urls = ("https://api.github.com/users/octocat", "https://pypi.org/pypi/recadero/json")
+    async with Client() as client:
+
+        async def check(url: str) -> None:
+            try:
+                code = await client.fetch(get, url)
+            except ClientException as error:
+                print(url, error)
+            else:
+                print(url, code)
+
+        await each(urls * 10, check, limit=4)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

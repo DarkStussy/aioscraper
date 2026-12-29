@@ -15,16 +15,11 @@
   <a href="https://recadero.readthedocs.io/en/latest/"><img alt="Documentation build" src="https://img.shields.io/readthedocs/recadero?style=flat-square&amp;logo=readthedocs&amp;logoColor=white&amp;label=Docs&amp;labelColor=27253B"></a>
 </p>
 
-**Recadero is an asyncio framework for collecting data from HTTP APIs in bulk.**
+**Recadero collects data from HTTP APIs with asyncio.**
 
-The scheduler dispatches requests from a priority queue through `aiohttp`,
-`httpx` or `httpx2`. You can set rate and concurrency limits globally,
-per hostname or by a custom grouping key. Recadero retries transient
-failures with backoff and respects `Retry-After`.
-
-Async callbacks process responses and can schedule more requests or pass
-records to pipelines. Recadero selects the pipelines for each record by
-its Python type. Applications run from the CLI or on an existing event loop.
+Use `await client.fetch(stars, repo)` to get a typed result. Tasks that share
+a client also share its HTTP session, priority queue, rate limits and retries.
+You can set limits for a host, an account or several methods with a common quota.
 
 [Quickstart](https://recadero.readthedocs.io/en/latest/quickstart.html) ·
 [Configuration](https://recadero.readthedocs.io/en/latest/concepts/config.html) ·
@@ -32,79 +27,116 @@ its Python type. Applications run from the CLI or on an existing event loop.
 
 ## Installation
 
-Recadero requires Python 3.11 or later. Install it from
-[PyPI](https://pypi.org/project/recadero/) with your preferred HTTP client.
+Use Python 3.11 or later. The examples below require Recadero 0.20.0 or later.
 
 ```bash
-pip install "recadero[aiohttp]"
+python -m pip install "recadero[aiohttp]>=0.20.0"
 ```
 
+To run this checkout, use `python -m pip install -e ".[aiohttp]"` from the project root.
 The [installation guide](https://recadero.readthedocs.io/en/latest/installation.html)
-covers `httpx`, `httpx2` and optional extras.
+also covers `httpx` and `httpx2`.
 
 ## Quickstart
 
-This example fetches the star counts of three GitHub repositories.
-Save it as `app.py`.
+Save this as `stars.py` and run `python stars.py` to print a GitHub repository's
+star count.
 
 ```python
-from recadero import Recadero, Request, Response, ScheduleRequest
+import asyncio
 
-app = Recadero()
-
-
-@app.entrypoint
-async def fetch_repos(schedule_request: ScheduleRequest):
-    for name in ("python/cpython", "django/django", "pallets/flask"):
-        await schedule_request(Request(f"https://api.github.com/repos/{name}", callback=print_stars))
+from recadero import Call, Client, Request, Response
 
 
-async def print_stars(response: Response):
-    repo = await response.json()
-    print(repo["full_name"], repo["stargazers_count"])
+async def parse_stars(response: Response) -> int:
+    return int((await response.json())["stargazers_count"])
+
+
+def stars(repo: str) -> Call[int]:
+    return Call(Request(f"https://api.github.com/repos/{repo}"), parse_stars)
+
+
+async def main() -> None:
+    async with Client() as client:
+        async with asyncio.timeout(30):
+            print(await client.fetch(stars, "python/cpython"))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-Run it with up to two requests at a time.
+The `stars` function pairs a request with a parser. Its return type
+`Call[int]` tells the type checker that `await client.fetch(stars, repo)`
+returns an integer. The timeout covers queueing, retries and parsing.
 
-```bash
-recadero app --concurrent-requests 2
+## Fetch a batch
+
+Replace `main` with the following code to fetch two repositories at a time.
+
+```python
+from recadero import each
+
+
+async def main() -> None:
+    repos = ("python/cpython", "django/django", "pallets/flask")
+    async with Client() as client:
+
+        async def show(repo: str) -> None:
+            print(repo, await client.fetch(stars, repo))
+
+        await each(repos, show, limit=2)
 ```
 
-`await schedule_request(...)` queues the request. The loop can submit the next
-repository while the previous request is still in flight. You'll see one line per
-successful response. The order can change between runs.
-
-By default, Recadero retries timeouts and transient HTTP errors such as `503`
-up to three times. If a request still fails, the other requests continue and
-the command exits with code `1` once the run finishes.
+`each` reads a regular or async iterable as slots open up. The limit covers
+the whole operation, including any pagination or writes you await in `show`.
+An unhandled error cancels the other operations, as in `asyncio.TaskGroup`.
 The [quickstart](https://recadero.readthedocs.io/en/latest/quickstart.html)
-shows how to aggregate results in a pipeline and check for missing data.
-For an API with several methods, see
-[typed endpoints](https://recadero.readthedocs.io/en/latest/concepts/endpoints.html).
+shows how to skip a missing repository and total the successful results.
 
 ## Control the request rate
 
-Concurrency limits how many requests can run at once. A fast API can still receive
-many requests per second. To space requests to each host 250 ms apart and limit
-each host to four concurrent requests, run the app with these settings.
+Declare the quota where you build the request. This version of `stars` spaces
+starts at least 250 ms apart across all repositories on the same client.
 
-```bash
-export SESSION_RATE_LIMIT_PER_GROUP=true
-export SESSION_RATE_LIMIT_INTERVAL=0.25
-export SESSION_RATE_LIMIT_GROUP_CONCURRENCY=4
-recadero app
+```python
+from recadero import Limit
+
+github = Limit.every("github", seconds=0.25)
+
+
+def stars(repo: str) -> Call[int]:
+    url = f"https://api.github.com/repos/{repo}"
+    return Call(Request(url, limit=github.by("public")), parse_stars)
 ```
 
-If an API limits requests by account or endpoint, use
-[`group_by`](https://recadero.readthedocs.io/en/latest/concepts/config.html#custom-grouping)
-to match that policy. With [adaptive rate limiting](https://recadero.readthedocs.io/en/latest/concepts/config.html#adaptive-rate-limiting),
-a `429` can slow down one group while the others continue at their own rates.
-A `Retry-After` header can pause the entire group, including queued retries.
+Use `.by(account_id)` to give each account its own quota. Pass a tuple
+to enforce several [limits](https://recadero.readthedocs.io/en/latest/concepts/config.html#rate-limiting)
+together. A `429` pauses all keys in `Request.limit`, including shared
+account quotas. Keys supplied only by a client `rule` stay available to
+other accounts. Use the same client for all requests that share a quota.
+Multiple processes sharing one account are unsupported in this beta.
+
+Upgrading from 0.19? See the [migration guide](https://recadero.readthedocs.io/en/latest/concepts/config.html#migrating-from-group-settings)
+for replacements for `group_by`, `GroupPolicy` and `SESSION_RATE_LIMIT_*`.
+
+## Integrate with an application
+
+In an async service, open one `Client` per worker at startup and close it
+at shutdown. See the [client guide](https://recadero.readthedocs.io/en/latest/concepts/client.html)
+for timeouts, cancellation and processing large inputs.
+
+For a [CLI app with pipelines](https://recadero.readthedocs.io/en/latest/application.html),
+use `Recadero`. Its entrypoint can [request `fetch: Fetch`](https://recadero.readthedocs.io/en/latest/concepts/wiring.html#entrypoint-fetch)
+to await an endpoint on the same scheduler as callbacks registered with
+`@app.on` or `Request(callback=...)`.
 
 ## Examples
 
+- [Fetch GitHub star counts and handle missing repositories](examples/stars.py)
+- [Share a client across FastAPI requests](examples/web_client.py)
+- [Adjust each host's request rate as responses arrive](examples/adaptive_rate_limiting.py)
 - [Sync a paginated catalog to PostgreSQL in batches](https://recadero.readthedocs.io/en/latest/catalog.html) · [Source](https://github.com/darkstussy/recadero/blob/main/examples/catalog_sync.py)
-- [Adjust each host's request rate as responses arrive](https://github.com/darkstussy/recadero/blob/main/examples/adaptive_rate_limiting.py)
 - [Process jobs from Redis Pub/Sub](https://github.com/darkstussy/recadero/blob/main/examples/queue_consumer.py)
 - [Run a worker inside FastAPI](https://github.com/darkstussy/recadero/blob/main/examples/web_service.py)
 - [Load configuration from TOML](https://github.com/darkstussy/recadero/blob/main/examples/third_party_config.py)

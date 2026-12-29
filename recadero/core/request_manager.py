@@ -1,50 +1,149 @@
 import asyncio
 import codecs
-import heapq
+import inspect
+import sys
+import weakref
+from collections import OrderedDict
 from contextlib import AsyncExitStack, suppress
+from contextvars import ContextVar, copy_context
+from dataclasses import replace
+from enum import Enum, auto
 from functools import partial
-from logging import getLogger
+from logging import DEBUG, getLogger
 from math import isfinite
-from time import monotonic
-from typing import Any, Awaitable, Callable
+from operator import index
+from time import perf_counter
+from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
 
-from aiojobs import Scheduler
-
-from recadero._helpers.asyncio import execute_coroutine, execute_coroutines
-from recadero._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved_cb_kwargs
-from recadero._helpers.func import get_func_kwargs, get_handler_kwargs
-from recadero._helpers.http import parse_retry_after, parse_url
-from recadero.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
-from recadero.exceptions import HTTPException, InvalidRequestData, InvalidURL, RecaderoError
+from recadero._helpers.asyncio import execute_coroutines
+from recadero._helpers.deps import reject_reserved_cb_kwargs
+from recadero._helpers.func import get_func_kwargs
+from recadero._helpers.http import parse_url, retry_after_seconds
+from recadero.config import Config, SchedulerConfig
+from recadero.exceptions import ClientClosed, HTTPException, InvalidRequestData, InvalidURL, RecaderoError
 from recadero.holders import HandlerHolder, MiddlewareHolder
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, LimitError, RetryAfterTooLong, Rule, contains_limit_error
 from recadero.types import (
     Call,
-    GroupBy,
-    GroupPolicy,
     RequestHandler,
     RequestMiddleware,
     Response,
     Schedule,
     ShouldRetry,
 )
-from recadero.types.session import DEFAULT_MAX_ERROR_BODY_SIZE, Attempt, Request, ScheduleRequest
+from recadero.types.session import Attempt, Request, ScheduleRequest
 
-from .calls import CallScheduler, EnqueueCall, ScheduledCall, copy_request
+from .calls import CallScheduler, ScheduledCall, build_call, copy_request
+from .delivery import Delivery, Received
 from .errors import ErrorCollector
-from .rate_limiter import RateLimitManager, RequestOutcome
+from .limits import Contract, Gate, Lease, resolve
+from .request_queue import PendingQueue, RequestQueue
 from .retry import RetryPolicy
 from .session import SessionMaker
 from .stats import RunStats
+from .ticket import Ticket, Tickets
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+_WorkerRef = weakref.ReferenceType[asyncio.Task[Any]]
 
 logger = getLogger(__name__)
 
 
-_RequestQueue = asyncio.PriorityQueue[Attempt]
-_RequestHead = list[Attempt]
+class _Skipped(Enum):
+    RETRIED = auto()
+    DELIVERED = auto()
+    HELD = auto()  # Still owes a send after a pause.
+    HANDLED = auto()  # A middleware finished the request without a response.
+
+
+class _EndpointChanged(RecaderoError):
+    """A rebuilt call violated its admission contract. Retry hooks cannot override it."""
 
 
 class _HeldBack(BaseException):
-    "Unwinds an attempt that has to wait again, its group paused or left. No failure, so not an Exception."
+    """Unwind middleware when a server pause prevents dispatch."""
+
+
+class _TransportGuard:
+    """Track one dispatch across pool waits, trace callbacks and response hooks."""
+
+    def __init__(self, owner: "RequestManager", attempt: Attempt, lease: Lease):
+        self.owner = owner
+        self.attempt = attempt
+        self.lease = lease
+        self.status: int | None = None
+        self.observed = False
+        self.prevented = False
+        self.rejection: LimitError | None = None
+
+    def before_write(self, *, body_started=False):
+        if self.lease.sent_at:
+            return
+        self.prevented = True
+        if self.lease.released:
+            raise LimitError("call_next used outside its limited attempt")
+        if self.owner._stopped or self.attempt.cancelled:
+            raise asyncio.CancelledError
+        try:
+            paused = self.lease.gate.check_pause(self.lease.contract, perf_counter())
+        except RetryAfterTooLong as exc:
+            self.rejection = exc
+            raise
+        if paused:
+            if body_started:
+                # The writer has already consumed data from a possibly one-shot body.
+                self.rejection = LimitError("server paused while reading the request body")
+                raise self.rejection
+            self.attempt.held = True
+            raise _HeldBack
+        self.prevented = False
+
+    def feedback(self, status, headers):
+        # Record early, before user response hooks or raise_for_status can fail.
+        # Raising inside a trace here would leave a response without an owner.
+        self.status = status
+        if not self.observed and status in (429, 503):
+            self.observed = True
+            try:
+                self.lease.outcome(status, retry_after_seconds(status, headers))
+            except RetryAfterTooLong as error:
+                self.rejection = error
+
+    def response(self, response):
+        if self.rejection is not None:
+            raise self.rejection
+        if not self.observed:
+            self.observed = True
+            self.lease.outcome(response.status, retry_after_seconds(response.status, response.headers))
+
+    def failed(self, exc):
+        if self.rejection is not None and exc is not self.rejection:
+            raise self.rejection from exc
+        if self.observed or self.prevented:
+            return
+        # A custom httpx transport can skip trace extensions. aiohttp status
+        # exceptions expose the same headers directly on the exception.
+        source = getattr(exc, "response", exc)
+        code = getattr(source, "status_code", getattr(source, "status", None))
+        if isinstance(code, int) and code > 0:
+            self.feedback(code, getattr(source, "headers", None) or {})
+            if self.rejection is not None:
+                raise self.rejection from exc
+
+    def finish(self):
+        if not self.observed and not self.prevented:
+            self.lease.outcome(self.status, None)
+
+
+def _check_reservation(attempt: Attempt):
+    if attempt.limit_error is not None:
+        raise attempt.limit_error
+    lease = attempt.lease
+    if lease is not None and lease.gate.check_pause(lease.contract, perf_counter()):
+        attempt.held = True
+        raise _HeldBack
 
 
 def _get_failure(exc: BaseException) -> BaseException | None:
@@ -61,9 +160,9 @@ def _get_failure(exc: BaseException) -> BaseException | None:
     return exc
 
 
-async def _raise_for_status(request: Request, response: Response, max_error_body_size: int):
+async def _raise_for_status(request: Request, response: Response, max_error_body_size: int, *, blocked_redirect: bool):
     "Raise :class:`HTTPException` when the response carries a non-ok status."
-    if response.ok:
+    if response.ok and not (blocked_redirect and response.status in (301, 302, 303, 307, 308)):
         return
 
     message = ""
@@ -84,13 +183,22 @@ async def _raise_for_status(request: Request, response: Response, max_error_body
     )
 
 
-class _PendingSlots:
+class _HandlerSlots:
+    """Run buffered handlers outside the network slots, in the original dispatch context."""
+
+    def __init__(self, config: SchedulerConfig):
+        self.dispatch_context = copy_context()
+        self.semaphore = asyncio.Semaphore(config.concurrent_handlers)
+        self.tasks: set[asyncio.Task[Received | None]] = set()
+
+
+class _AdmissionSlots:
     "Counts requests accepted but not yet handed to the scheduler. A limit of 0 disables counting."
 
     def __init__(self, limit: int):
         self._limit = limit
         self._count = 0
-        self._space = asyncio.Event()
+        self._waiters: OrderedDict[asyncio.Future[bool], None] = OrderedDict()
         self._entrypoint_closed = False
         self._closed = False
 
@@ -104,26 +212,43 @@ class _PendingSlots:
 
     async def acquire(self, *, wait: bool) -> bool:
         "Take a slot, reporting whether one was taken: none is without a limit, or once refused."
-        if not self._limit:
+        if not self._limit or not self.accepts(wait=wait):
             return False
 
-        while wait and self.accepts(wait=wait) and self._count >= self._limit:
-            self._space.clear()
-            await self._space.wait()
+        if not wait or self._count < self._limit:
+            self._count += 1
+            return True
 
-        if not self.accepts(wait=wait):
+        ready = asyncio.get_running_loop().create_future()
+        self._waiters[ready] = None
+        try:
+            granted = await ready
+        except asyncio.CancelledError:
+            self._waiters.pop(ready, None)
+            # Cancellation can land after release handed us the slot but before we resumed.
+            if not ready.cancelled() and ready.result():
+                self._give_back()
+            raise
+
+        if granted and not self.accepts(wait=True):
+            self._give_back()
             return False
+        return granted
 
-        self._count += 1
-        return True
+    def _give_back(self):
+        # A retry or follow-up can have taken us above the limit. Once there is
+        # room, transfer the reservation directly so a new caller cannot take it.
+        while self._waiters and self._count <= self._limit:
+            ready, _ = self._waiters.popitem(last=False)
+            if not ready.cancelled():
+                ready.set_result(True)
+                return
+        self._count -= 1
 
     def release(self, attempt: Attempt):
-        if not attempt.holds_slot:
-            return
-
-        attempt.holds_slot = False
-        self._count -= 1
-        self._space.set()
+        if attempt.holds_slot:
+            attempt.holds_slot = False
+            self._give_back()
 
     def reclaim(self, attempt: Attempt):
         "Count an attempt the scheduler gave back. Never waits: it was admitted once already."
@@ -134,51 +259,15 @@ class _PendingSlots:
     def close_entrypoint(self):
         "Admit nothing more from the entrypoint, and let go of everyone waiting for a slot."
         self._entrypoint_closed = True
-        self._space.set()
+        for ready in self._waiters:
+            if not ready.cancelled():
+                ready.set_result(False)
+        self._waiters.clear()
 
     def close(self):
         "Admit nothing more from anyone."
         self._closed = True
         self.close_entrypoint()
-
-
-async def _admit(
-    queue: _RequestQueue,
-    heap: _RequestHead,
-    slots: _PendingSlots,
-    request: Request,
-    *,
-    delay: float | None,
-    wait_for_slot: bool,
-    retries: int = 0,
-    call: ScheduledCall | None = None,
-    reroute: GroupPolicy | None = None,
-) -> bool:
-    "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
-    # Taken before the slot is acquired: waiting for admission must not extend the delay.
-    now = monotonic()
-    holds_slot = await slots.acquire(wait=wait_for_slot)
-
-    if not slots.accepts(wait=wait_for_slot):
-        logger.debug("Dropping request, the run is stopping: %s %s", request.method, request.url)
-        # a producer looping over this call must still let the loop run
-        await asyncio.sleep(0)
-        return False
-
-    attempt = Attempt(
-        priority=now + delay if delay else request.priority,
-        request=request,
-        holds_slot=holds_slot,
-        retries=retries,
-        call=call,
-        reroute=reroute,
-    )
-    if delay:
-        heapq.heappush(heap, attempt)
-    else:
-        queue.put_nowait(attempt)
-
-    return True
 
 
 def _log_url(request: Request) -> str:
@@ -200,6 +289,9 @@ def _validate(request: Request):
     except ValueError as exc:
         # otherwise it surfaces from yarl deeper in, where no errback and no counter reach it
         raise InvalidURL(request.url, request.method, str(exc)) from exc
+
+    if request.retryable is not None and not isinstance(request.retryable, bool):
+        raise InvalidRequestData("Request retryable must be a boolean or None")
 
     if request.json_data is not None and request.data is not None:
         raise InvalidRequestData("Cannot send both data and json_data")
@@ -227,161 +319,161 @@ def _validate(request: Request):
             raise InvalidRequestData(f"Unknown {field} encoding: {encoding}") from None
 
 
-def _is_valid(request: Request) -> bool:
-    try:
-        _validate(request)
-    except Exception:
-        # a value of a wrong type fails the checks with whatever it raises
-        return False
-
-    return True
-
-
-def _get_request_sender(
-    queue: _RequestQueue,
-    heap: _RequestHead,
-    slots: _PendingSlots,
-    *,
-    wait_for_slot: bool,
-) -> ScheduleRequest:
-    "Creates a request sender. Only the entrypoint variant waits for a free slot."
-
-    async def sender(request: Request) -> Request:
-        _validate(request)
-        await _admit(queue, heap, slots, request, delay=request.delay, wait_for_slot=wait_for_slot)
-        return request
-
-    return sender
-
-
-def _get_call_sender(
-    queue: _RequestQueue,
-    heap: _RequestHead,
-    slots: _PendingSlots,
-    *,
-    wait_for_slot: bool,
-) -> EnqueueCall:
-    "The same for a call, which the attempt keeps to build its request again."
-
-    async def sender(request: Request, call: ScheduledCall):
-        _validate(request)
-        await _admit(queue, heap, slots, request, delay=request.delay, wait_for_slot=wait_for_slot, call=call)
-
-    return sender
-
-
 class RequestManager:
-    """Carries a request from ``schedule_request`` to its callback, or a call from ``schedule`` to its handler.
+    """Schedules HTTP attempts for ``fetch``, ``schedule`` and ``schedule_request``.
 
     Accepted requests wait in a priority queue, or on a heap when they were given a delay. A
     listener task moves them through the rate limiter to the scheduler, which runs the middleware
-    chain and the dispatch inside it. A failure the retry policy accepts is admitted again instead
-    of reaching the errback.
+    chain and the dispatch inside it. A retry goes through admission again. The final result or
+    error goes to the awaiting caller or to the scheduled handler.
 
     Args:
-        scheduler_config (SchedulerConfig): Concurrency limits and the admission cap.
-        rate_limit_config (RateLimitConfig): How requests are grouped and paced.
-        retry_config (RequestRetryConfig): What is retried, how often and after how long.
-        shutdown_check_interval (float): How long the listener may block before rechecking whether
-            the run is over.
+        config (Config): Scheduler, rate limits, retries, buffering and shutdown polling.
         sessionmaker (SessionMaker): Builds the HTTP session requests are sent through.
         dependencies (dict[str, Any]): Injected into middleware factories, callbacks and errbacks
             by parameter name.
         middleware_holder (MiddlewareHolder): The registered request middleware factories.
         error_collector (ErrorCollector | None): Records errors that are logged and dropped.
-        max_error_body_size (int): Bytes of a failed response read into the ``HTTPException`` message.
         stats (RunStats | None): Counts attempts for the run's outcome.
-        buffer_body (bool): Whether to read a body before the callback runs, unless the request says.
-        group_by (GroupBy | None): Maps a request to its rate limit group, interval and ceiling.
+        rule (Rule | None): Bind additional limits to every request.
+        max_live_keys (int): Maximum simultaneous keys, including unexpired windows and pauses.
         should_retry (ShouldRetry | None): Decides a failure the retry config cannot express.
         handler_holder (HandlerHolder | None): The registered handlers of endpoints.
     """
 
+    _DISPATCH_BATCH = 16
+
     def __init__(
         self,
-        scheduler_config: SchedulerConfig,
-        rate_limit_config: RateLimitConfig,
-        retry_config: RequestRetryConfig,
-        shutdown_check_interval: float,
+        config: Config,
+        *,
         sessionmaker: SessionMaker,
         dependencies: dict[str, Any],
         middleware_holder: MiddlewareHolder,
         error_collector: ErrorCollector | None = None,
-        max_error_body_size: int = DEFAULT_MAX_ERROR_BODY_SIZE,
         stats: RunStats | None = None,
-        *,
-        buffer_body: bool = True,
-        group_by: GroupBy | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         should_retry: ShouldRetry | None = None,
         handler_holder: HandlerHolder | None = None,
     ):
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
         self._stats = RunStats() if stats is None else stats
-        self._max_error_body_size = max_error_body_size
-        self._buffer_body = buffer_body
+        scheduler_config = config.scheduler
+        self._max_error_body_size = config.session.max_error_body_size
+        self._buffer_body = config.session.buffer_body
         logger.info(
             "Creating scheduler: concurrent_requests=%s, pending_requests=%s, close_timeout=%s",
             scheduler_config.concurrent_requests,
             scheduler_config.pending_requests,
             scheduler_config.close_timeout,
         )
-        self._scheduler = Scheduler(
-            limit=scheduler_config.concurrent_requests,
-            pending_limit=scheduler_config.pending_requests,
-            close_timeout=scheduler_config.close_timeout,
-        )
-        self._shutdown_check_interval = shutdown_check_interval
-        # A maxsize would deadlock: _pop_due_delayed fills it from its only consumer.
-        self._ready_queue: _RequestQueue = asyncio.PriorityQueue()
-        self._delayed_heap: _RequestHead = []
-        self._pending_slots = _PendingSlots(scheduler_config.ready_queue_max_size)
-        self._request_sender = _get_request_sender(
-            self._ready_queue,
-            self._delayed_heap,
-            self._pending_slots,
-            wait_for_slot=True,
-        )
-        # A job holds a scheduler slot, and slots free up through the scheduler: waiting deadlocks.
-        self._job_sender = _get_request_sender(
-            self._ready_queue,
-            self._delayed_heap,
-            self._pending_slots,
-            wait_for_slot=False,
-        )
+        self._concurrent_requests = scheduler_config.concurrent_requests
+        self._close_timeout = scheduler_config.close_timeout
+        self._running: set[asyncio.Task[Received | None]] = set()
+        self._refusals: set[asyncio.Task[Received | None]] = set()
+        self._cancelling: set[asyncio.Task[Any]] = set()
+        self._worker: ContextVar[_WorkerRef | None] = ContextVar("request_worker", default=None)
+        self._handlers = _HandlerSlots(scheduler_config) if scheduler_config.concurrent_handlers else None
+        self._interruption: BaseException | None = None
+        self._pending = PendingQueue(scheduler_config.pending_requests)
+        self._queue = RequestQueue(scheduler_config, config.execution.shutdown_check_interval)
+        self._gate = Gate(self._queue, max_live_keys, config.session.retry.max_retry_after)
+        self._queue.on_capacity = self._gate.resume
+        self._gate.on_rejection = self._reject_waiting
+        self._routing: Attempt | None = None
+        self._rule = rule
+        self._admission_slots = _AdmissionSlots(scheduler_config.ready_queue_max_size)
+        self._tickets = Tickets(self._admission_slots.release)
+        # Handlers hold slots that producers can be waiting for. They must never wait for admission.
+        self._request_sender = partial(self._enqueue, wait_for_slot=True)
+        self._job_sender = partial(self._enqueue, wait_for_slot=False)
         handlers = HandlerHolder() if handler_holder is None else handler_holder
-        self._call_sender, job_call_sender = (
-            CallScheduler(
-                handlers,
-                _get_call_sender(
-                    self._ready_queue,
-                    self._delayed_heap,
-                    self._pending_slots,
-                    wait_for_slot=wait_for_slot,
-                ),
-            )
-            for wait_for_slot in (True, False)
-        )
-        self._dependencies: dict[str, Any] = {
+        self._call_sender = CallScheduler(handlers, partial(self._enqueue_call, wait_for_slot=True))
+        job_call_sender = CallScheduler(handlers, partial(self._enqueue_call, wait_for_slot=False))
+        job_dependencies: dict[str, Any] = {
             "schedule_request": self._job_sender,
             "schedule": job_call_sender,
             **dependencies,
         }
-        self._middleware_holder = middleware_holder
-        self._rate_limiter_manager = RateLimitManager(
-            rate_limit_config,
-            retry_config=retry_config,
-            schedule=self._schedule,
-            error_collector=self._error_collector,
-            group_by=group_by,
+        self._delivery = Delivery(
+            {"fetch": self.fetch, **job_dependencies} if self._handlers is not None else job_dependencies,
+            self._error_collector,
         )
-        self._retry_policy = RetryPolicy(retry_config, should_retry=should_retry)
-        self._middlewares: list[RequestMiddleware] = self._instantiate_middlewares()
+        self._retry_policy = RetryPolicy(config.session.retry, should_retry=should_retry)
+        self._middlewares: list[RequestMiddleware] = self._instantiate_middlewares(middleware_holder, job_dependencies)
         self._initialized = False
         self._stopped = False
         self._task: asyncio.Task[None] | None = None
-        self._hand_off: asyncio.Task[None] | None = None
         # last: a failure after it would leave it unclosed
         self._session = sessionmaker()
+
+    async def _admit(
+        self,
+        request: Request,
+        *,
+        delay: float | None,
+        wait_for_slot: bool,
+        retries: int = 0,
+        priority: int | None = None,
+        call: ScheduledCall | None = None,
+        ticket: Ticket[Any] | None = None,
+        contract: Contract | None = None,
+    ) -> bool:
+        "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
+        # heapq can retain an entry even when comparing its priority fails. Freeze
+        # an ordinary integer before reserving space, including for delayed retries.
+        if priority is None:
+            if isinstance(request.priority, bool) or not isinstance(request.priority, int):
+                raise InvalidRequestData(f"Request priority must be an integer, got {request.priority!r}")
+            priority = index(request.priority)
+
+        if contract is None and (self._rule is not None or type(request.limit) is not tuple or request.limit):
+            contract = resolve(self._rule, request)
+            self._gate.register(contract)
+        rejection = None
+        if contract and not delay:
+            # Even a full admission queue cannot postpone a known refusal.
+            try:
+                self._gate.check_pause(contract, perf_counter())
+            except RetryAfterTooLong as exc:
+                if ticket is not None:
+                    raise
+                rejection = exc
+        # Taken before the slot is acquired: waiting for admission must not extend the delay.
+        retry_blocked = not self._retry_policy.is_retryable(request)
+        slots = self._admission_slots
+        deadline = perf_counter() + float(delay) if delay else None
+        holds_slot = await slots.acquire(wait=wait_for_slot)
+
+        if not slots.accepts(wait=wait_for_slot):
+            logger.debug("Dropping request, the run is stopping: %s %s", request.method, request.url)
+            # a producer looping over this call must still let the loop run
+            await asyncio.sleep(0)
+            return False
+
+        attempt = Attempt(
+            priority=priority,
+            request=request,
+            contract=contract,
+            holds_slot=holds_slot,
+            limit_error=rejection,
+            retries=retries,
+            retry_blocked=retry_blocked,
+            call=call,
+            ticket=ticket,
+        )
+        self._queue.put(attempt, deadline=deadline)
+        return True
+
+    async def _enqueue(self, request: Request, *, wait_for_slot: bool) -> Request:
+        _validate(request)
+        await self._admit(request, delay=request.delay, wait_for_slot=wait_for_slot)
+        return request
+
+    async def _enqueue_call(self, request: Request, call: ScheduledCall, *, wait_for_slot: bool):
+        _validate(request)
+        await self._admit(request, delay=request.delay, wait_for_slot=wait_for_slot, call=call)
 
     @property
     def sender(self) -> ScheduleRequest:
@@ -392,67 +484,302 @@ class RequestManager:
         "The ``schedule`` of the entrypoints, waiting for a free slot like :attr:`sender`."
         return self._call_sender
 
-    async def _run_attempt(self, attempt: Attempt):
-        """Run one attempt as a scheduler job.
+    def fetch(self, endpoint: Callable[P, Call[T]], /, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, T]:
+        # create_task(..., context=...) can replace the context before the first
+        # coroutine step. Capture only the owner now and build the request on await.
+        return self._fetch(self._worker.get(), partial(build_call, endpoint, args, kwargs))
 
-        Wraps the call rather than passing ``self._send_request(attempt)`` to
-        :func:`execute_coroutine` at the spawn: that builds the inner coroutine before the job is
-        accepted, and a job the scheduler never runs leaves it unawaited.
-        """
-        # A closing scheduler starts the jobs it still holds before canceling them, and an eager
-        # task runs up to its first suspension right there.
-        if self._stopped:
+    if sys.version_info >= (3, 12):
+        inspect.markcoroutinefunction(fetch)
+
+    async def _fetch(self, origin: _WorkerRef | None, build: Callable[[], Call[T]]) -> T:
+        ticket = await self._submit(build, origin)
+        return await ticket.result()
+
+    async def submit(self, endpoint: Callable[P, Call[T]], /, *args: P.args, **kwargs: P.kwargs) -> Ticket[T]:
+        "Admit a call whose result goes directly to its caller."
+        return await self._submit(partial(build_call, endpoint, args, kwargs), None)
+
+    def _in_handler(self, ref: _WorkerRef | None) -> bool:
+        worker = ref() if ref is not None else None
+        if worker is None or worker.done():
+            return False
+        if self._handlers is None or worker not in self._handlers.tasks:
+            raise RecaderoError("Cannot await another call while holding a request slot")
+        return True
+
+    async def _submit(self, build: Callable[[], Call[T]], origin: _WorkerRef | None) -> Ticket[T]:
+        current = self._worker.get()
+        wait = not self._in_handler(current)
+        if origin is not None and origin is not current and self._in_handler(origin):
+            wait = False
+        # Live handlers must bypass admission: they can be keeping the queue full.
+        listener = self._require_listening()
+        if listener.done() or not self._admission_slots.accepts(wait=wait):
+            raise ClientClosed("Request manager is closed")
+        if listener.get_loop() is not asyncio.get_running_loop():
+            raise RecaderoError("Request manager belongs to another event loop")
+
+        ticket = Ticket(build, self._tickets)
+        request = ticket.build().request
+        _validate(request)
+        ticket.method = request.method
+        if not await self._admit(
+            request,
+            delay=request.delay,
+            wait_for_slot=wait,
+            ticket=ticket,
+        ):
+            raise ClientClosed("Request manager is closed")
+
+        self._tickets.live.add(ticket)
+        return ticket
+
+    async def _run_attempt(self, attempt: Attempt) -> Received | None:
+        "Check again at task start: a stop or a pause can land after admission."
+        if self._stopped or attempt.cancelled:
             attempt.release_permit()
+            return None
+
+        # Eager execution can reach user code before create_task returns.
+        if (task := asyncio.current_task()) is not None:
+            self._worker.set(weakref.ref(task))
+            if attempt.ticket is not None:
+                attempt.ticket.running(partial(self._cancel_once, task))
+
+        return await self._send_request(attempt)
+
+    async def _schedule(self, attempt: Attempt) -> None:
+        "Keep the admission slot until this attempt has a place in the bounded FIFO."
+        ticket = attempt.ticket
+        if not self._queue.reserve(attempt):
+            attempt.release_permit()
+            self._queue.put(attempt)
             return
 
-        # the pause can start while the attempt waits for a scheduler slot
-        if self._rate_limiter_manager.is_paused(attempt):
-            self._take_back(attempt)
-            return
-
-        await execute_coroutine(
-            self._send_request(attempt),
-            on_error=partial(self._error_collector.record, "request"),
-        )
-
-    async def _schedule(self, attempt: Attempt):
-        "Hand an attempt to the scheduler and free the slot it held while queued."
-        job = self._run_attempt(attempt)
+        self._routing = attempt
         try:
-            await self._scheduler.spawn(job)
+            if ticket is not None and self._pending.full():
+                if not await ticket.wait_for(self._pending.put(attempt)):
+                    attempt.release_permit()
+                    return
+            else:
+                await self._pending.put(attempt)
         except BaseException:
-            # spawn rejects a closed scheduler before it wraps the coroutine in a job, so nothing
-            # will ever run it; closing it here keeps it from being reported unawaited
-            job.close()
+            attempt.release_permit()
+            if ticket is None and attempt.limit_error is None:
+                # The FIFO never took ownership of the handler reservation.
+                self._queue.release()
             raise
+        else:
+            if attempt.cancelled:
+                # A put can win the race with cancellation of its timeout.
+                attempt.release_permit()
+                self._pending.discard(attempt)
+            elif attempt.limit_error is not None:
+                # The refusal has already taken over the handler reservation.
+                self._pending.discard(attempt)
+            elif ticket is not None:
+                ticket.queued(attempt, self._pending.discard)
         finally:
-            self._pending_slots.release(attempt)
+            self._routing = None
+            self._admission_slots.release(attempt)
+
+        self._start_next()
+
+    def _reject_waiting(self, binding, until: float):
+        """Latch the refusal before the listener can block behind a full FIFO."""
+        if self._stopped:
+            return
+        remaining = max(0, until - perf_counter())
+        waiting = self._queue.take_matching(binding)
+        waiting.extend(self._gate.take_waiting(binding))
+        for attempt in tuple(self._pending):
+            if attempt.contract and binding in attempt.contract.keys:
+                self._pending.discard(attempt)
+                attempt.release_permit()
+                if attempt.ticket is None:
+                    self._queue.release()
+                waiting.append(attempt)
+        routing = self._routing
+        if routing and routing.limit_error is None and routing.contract and binding in routing.contract.keys:
+            # Only the listener can finish its outstanding semaphore acquire.
+            routing.release_permit()
+            routing.limit_error = RetryAfterTooLong(remaining, until)
+            if routing.ticket is None:
+                self._queue.release()
+                self._refuse(routing, routing.limit_error)
+            elif not routing.cancelled:
+                self._stats.request_failed()
+                routing.ticket.abort(routing.limit_error)
+        for attempt in waiting:
+            if attempt.cancelled:
+                continue
+            error = RetryAfterTooLong(remaining, until)
+            if attempt.ticket is None and not self._queue.allows_scheduled:
+                attempt.limit_error = error
+                self._queue.put(attempt)
+            else:
+                self._refuse(attempt, error)
+
+    def _refuse(self, attempt: Attempt, error: LimitError):
+        """Resolve a known rejection without competing for an HTTP connection."""
+        self._admission_slots.release(attempt)
+        self._stats.request_failed()
+        if attempt.ticket is not None:
+            attempt.ticket.fail(error)
+            return
+        # The caller checked handler capacity in this event-loop turn.
+        if not self._queue.reserve(attempt):
+            raise RuntimeError("handler capacity changed during admission")
+        coro = self._deliver_refusal(attempt, error)
+        try:
+            task = asyncio.create_task(coro)
+        except BaseException:
+            coro.close()
+            self._queue.release()
+            raise
+        self._refusals.add(task)
+        if self._handlers is not None:
+            self._handlers.tasks.add(task)
+        task.add_done_callback(partial(self._attempt_done, attempt))
+
+    async def _deliver_refusal(self, attempt: Attempt, error: LimitError) -> None:
+        await asyncio.sleep(0)  # register the task even under an eager task factory
+        if task := asyncio.current_task():
+            self._worker.set(weakref.ref(task))
+        if self._handlers is not None:
+            async with self._handlers.semaphore:
+                await self._delivery.failure(attempt.request, error, attempt.call)
+        else:
+            await self._delivery.failure(attempt.request, error, attempt.call)
+
+    def _start_next(self):
+        if self._stopped or len(self._running) >= self._concurrent_requests:
+            return
+
+        while not self._pending.empty():
+            attempt = self._pending.get_nowait()
+            if attempt.cancelled:
+                attempt.release_permit()
+                continue
+
+            ticket = attempt.ticket
+            context = ticket.context.copy() if ticket is not None else None
+            coro = self._run_attempt(attempt)
+            try:
+                task = asyncio.create_task(coro, context=context)
+            except BaseException as exc:
+                # The producer may already be gone. Settle this FIFO entry here
+                # and keep the slot available for the next one.
+                coro.close()
+                attempt.release_permit()
+                if ticket is not None:
+                    ticket.fail(exc)
+                else:
+                    self._queue.release()
+                    logger.exception("Could not start request task")
+                    self._error_collector.record("request", exc)
+                if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+                    raise
+            else:
+                break
+        else:
+            return
+
+        # An eager task may already have handed off to the next attempt.
+        if ticket is not None and not task.done() and not attempt.cancelled:
+            ticket.running(partial(self._cancel_once, task))
+        self._running.add(task)
+        task.add_done_callback(partial(self._attempt_done, attempt))
+
+    def _cancel_once(self, task: asyncio.Task[Any]):
+        # A handled TaskGroup failure can leave Task.cancelling() positive.
+        # Only our own cancellation means we should leave cleanup alone.
+        if task not in self._cancelling and task.cancel():
+            self._cancelling.add(task)
+
+    def _attempt_done(self, attempt: Attempt, task: asyncio.Task[Received | None]):
+        ticket = attempt.ticket
+        if self._handlers is not None and ticket is None:
+            self._handlers.tasks.discard(task)
+            self._queue.release()
+        self._running.discard(task)
+        self._refusals.discard(task)
+        self._cancelling.discard(task)
+        if task.cancelled():
+            # A task canceled before its first step never reaches _send_request's finally.
+            attempt.release_permit()
+            if ticket is not None:
+                ticket.cancel()
+        elif (exc := task.exception()) is not None:
+            if ticket is not None:
+                if not ticket.done:
+                    self._stats.request_failed()
+                    ticket.fail(exc)
+            elif isinstance(exc, Exception):
+                logger.error("Request task failed", exc_info=None if contains_limit_error(exc) else exc)
+                self._error_collector.record("request", exc)
+            elif self._interruption is None:
+                # A done callback cannot propagate an interruption to the caller. Raise it at close.
+                self._interruption = exc
+        elif ticket is not None and (received := task.result()) is not None and not ticket.done:
+            self._stats.request_succeeded()
+            ticket.finish(received.value)
+
+        self._start_next()
+
+    async def _close_attempts(self):
+        "All producers have stopped. Drop pending attempts without ever creating their tasks."
+        while not self._pending.empty():
+            attempt = self._pending.get_nowait()
+            if attempt.ticket is None:
+                self._queue.release()
+            attempt.release_permit()
+
+        self._queue.clear(self._admission_slots.release)
+        tasks = self._running | self._refusals
+        if self._handlers is not None:
+            tasks.update(self._handlers.tasks)
+        for task in tasks:
+            self._cancel_once(task)
+
+        try:
+            async with asyncio.timeout(self._close_timeout):
+                await asyncio.gather(*tasks, return_exceptions=True)
+        except TimeoutError:
+            logger.warning("Request cleanup exceeded close_timeout (%s seconds)", self._close_timeout)
+
+        if self._interruption is not None:
+            interruption, self._interruption = self._interruption, None
+            raise interruption
 
     def _take_back(self, attempt: Attempt):
-        """Queue again an attempt that sent nothing. The job ends, and its slot goes to another.
+        """Requeue an unsent attempt after a server pause."""
+        attempt.release_permit()
+        self._queue.put(attempt)
+        self._admission_slots.reclaim(attempt)
 
-        One whose group is paused returns to that group, one that left its group is routed again.
-        """
-        if attempt.reroute is not None:
-            logger.debug("Request left rate limit group %r: %s", attempt.group_key, attempt.request.url)
-            # queued first, as in a group: in neither place, it would let the run finish without it
-            self._ready_queue.put_nowait(attempt)
-            attempt.release_permit()
-        else:
-            logger.debug("Rate limit group %r is paused, holding %s", attempt.group_key, attempt.request.url)
-            self._rate_limiter_manager.take_back(attempt)
+    def _check_attempt_request(self, attempt: Attempt, request: Request, source: str):
+        """Reject a changed contract before dispatch."""
+        check_limits = attempt.contract is not None or type(request.limit) is not tuple or request.limit
+        if check_limits and resolve(self._rule, request) != attempt.contract:
+            raise LimitError("limits changed after admission")
+        ticket = attempt.ticket
+        if ticket is not None and ticket.method != request.method:
+            attempt.retry_blocked = True
+            raise _EndpointChanged(f"{source} changed HTTP method after admission")
 
-        self._pending_slots.reclaim(attempt)
+        if not self._retry_policy.is_retryable(request):
+            attempt.retry_blocked = True
+        if attempt.retries and attempt.retry_blocked:
+            raise _EndpointChanged("The request no longer allows automatic replay")
+        _validate(request)
 
     def _build_call(self, attempt: Attempt) -> Call[Any] | None:
-        """Give an attempt of a call its own request. One scheduled as a request keeps what it has.
-
-        Raises:
-            _HeldBack: The new request belongs to another rate limit group, so it waits for its turn there.
-                Or ``group_by`` failed on it, which is raised when the attempt is routed again.
-            RecaderoError: The endpoint built a request that cannot be sent.
-        """
-        if attempt.call is None:
+        """Rebuild the endpoint after acquiring every permit."""
+        builder = attempt.ticket or attempt.call
+        if builder is None:
             return None
 
         # held back by a pause after the middlewares ran: what they changed belongs to that run
@@ -460,25 +787,9 @@ class RequestManager:
             attempt.request, attempt.built = attempt.built, None
 
         # good for one build: what is sent goes through the middlewares, which can change it in place
-        rerouted, attempt.rerouted = attempt.rerouted, None
-        call = attempt.call.build()
-        # Before group_by sees it, now or when a retry is routed: a request that cannot be sent fails on its
-        # own, while a failing hook fails the run.
-        _validate(call.request)
+        call = builder.build()
+        self._check_attempt_request(attempt, call.request, "Endpoint")
         attempt.request = call.request
-
-        reroute = self._rate_limiter_manager.find_reroute(attempt)
-        if reroute is not None:
-            if rerouted is None or isinstance(reroute, RecaderoError):
-                attempt.rerouted = call
-                attempt.reroute = reroute
-                attempt.held = True
-                raise _HeldBack
-
-            # An endpoint rotating through groups would be passed around forever. The call that brought
-            # the attempt to this group is sent instead.
-            call = rerouted
-            attempt.request = call.request
 
         attempt.built = copy_request(call.request)
         return call
@@ -487,12 +798,13 @@ class RequestManager:
     def error_collector(self) -> ErrorCollector:
         return self._error_collector
 
-    def _instantiate_middlewares(self) -> list[RequestMiddleware]:
+    @staticmethod
+    def _instantiate_middlewares(holder: MiddlewareHolder, dependencies: dict[str, Any]) -> list[RequestMiddleware]:
         "Instantiate registered middleware factories once, injecting dependencies."
         middlewares: list[RequestMiddleware] = []
-        for factory in self._middleware_holder:
+        for factory in holder:
             try:
-                middlewares.append(factory(**get_func_kwargs(factory, **self._dependencies)))
+                middlewares.append(factory(**get_func_kwargs(factory, **dependencies)))
             except Exception as exc:
                 raise RecaderoError(
                     f"Failed to instantiate request middleware factory {factory!r}",
@@ -500,58 +812,51 @@ class RequestManager:
 
         return middlewares
 
+    def _check_dispatch(self, attempt: Attempt, request: Request) -> bool:
+        """Check the final target and report whether automatic redirects must be blocked."""
+        if self._middlewares or (attempt.ticket is None and attempt.call is None):
+            self._check_attempt_request(attempt, request, "Middleware")
+        # A backend following a 307/308 can replay a write behind the retry policy's back.
+        return (
+            attempt.retry_blocked
+            and request.allow_redirects
+            and request.method.upper() not in ("GET", "HEAD", "OPTIONS", "TRACE")
+        )
+
     def _build_handler(self, stack: AsyncExitStack, attempt: Attempt) -> RequestHandler:
         "Compose the middleware chain around the innermost dispatch."
         sent = False
+        reservation = attempt.lease
 
         async def dispatch(request: Request) -> Response | None:
-            # Revalidated: a middleware can change the request after it was queued. Outside the
-            # try, like the build: a rejection is a contract error, not a transport outcome.
-            _validate(request)
-
             # The pause can start while a middleware awaits too. An attempt already sent goes on,
             # with whatever its middlewares send again: running the chain anew would repeat it. One
             # held back sends nothing until the chain runs again, for the same reason.
             nonlocal sent
-            if attempt.held or (not sent and self._rate_limiter_manager.is_paused(attempt)):
-                attempt.held = True
+            if reservation is not None and (reservation.released or attempt.lease is not reservation):
+                raise LimitError("call_next used outside its limited attempt")
+            if self._stopped or attempt.cancelled:
+                raise asyncio.CancelledError
+            if attempt.held:
                 raise _HeldBack
 
-            sent = True
+            blocked_redirect = self._check_dispatch(attempt, request)
+            lease = attempt.lease
+            if lease is not None:
+                if sent:
+                    raise LimitError("middleware dispatched a limited attempt twice")
+                _check_reservation(attempt)
+            if blocked_redirect:
+                request = replace(request, allow_redirects=False)
             request_ctx = self._session.make_request(request)
-
-            start_time = monotonic()
-            status_code = exception_type = retry_after = None
-
-            try:
-                response = await stack.enter_async_context(request_ctx)
-                status_code = response.status
-                await _raise_for_status(request, response, self._max_error_body_size)
-
-                if request.buffer_body is True or (request.buffer_body is None and self._buffer_body):
-                    await response.read()
-            except Exception as exc:
-                exception_type = type(exc)
-
-                if isinstance(exc, HTTPException):
-                    status_code = exc.status_code
-                    if self._rate_limiter_manager.adaptive_strategy:
-                        retry_after = parse_retry_after(exc)
-
-                raise
-            else:
-                return response
-            finally:
-                # Recorded here, not around the chain: a middleware or the retry decision above
-                # can swallow the failure before it gets there.
-                self._record_outcome(
-                    attempt,
-                    started_at=start_time,
-                    latency=monotonic() - start_time,
-                    status_code=status_code,
-                    exception_type=exception_type,
-                    retry_after=retry_after,
-                )
+            guard = None
+            if lease is not None:
+                guard = _TransportGuard(self, attempt, lease)
+                if watch := getattr(self._session, "watch", None):
+                    watch(request_ctx, guard.before_write, lease.sent, guard.feedback)
+                stack.callback(lease.release)
+            sent = True
+            return await self._transport(stack, attempt, request, request_ctx, guard, blocked_redirect=blocked_redirect)
 
         handler: RequestHandler = dispatch
         for middleware in reversed(self._middlewares):
@@ -568,30 +873,55 @@ class RequestManager:
 
         return handler
 
+    def _check_retry_delay(self, response: Response):
+        delay = retry_after_seconds(response.status, response.headers)
+        if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, perf_counter()):
+            raise error
+
+    async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
+        try:
+            response = await stack.enter_async_context(request_ctx)
+            if guard:
+                guard.response(response)
+            elif not attempt.retry_blocked and response.status in (429, 503):
+                self._check_retry_delay(response)
+            await _raise_for_status(request, response, self._max_error_body_size, blocked_redirect=blocked_redirect)
+
+            if request.buffer_body is True or (request.buffer_body is None and self._buffer_body):
+                await response.read()
+        except Exception as exc:
+            if guard:
+                guard.failed(exc)
+            raise
+        else:
+            return response
+        finally:
+            if guard:
+                guard.finish()
+
     async def _retry(self, attempt: Attempt, exc: Exception) -> bool:
         "Admit the request again when the retry policy allows it, reporting whether it was."
         request = attempt.request
+        if attempt.cancelled or attempt.retry_blocked or isinstance(exc, _EndpointChanged) or contains_limit_error(exc):
+            return False
         delay = self._retry_policy.next_delay(request, exc, attempt.retries)
-        if delay is None:
+        if delay is None or attempt.cancelled:
             return False
 
         retries = attempt.retries + 1
         logger.debug("Retrying %s %s in %0.10gs (retry %d)", request.method, request.url, delay, retries)
         # Never waits for a slot: this runs inside a request job, and slots free up through
         # the scheduler.
-        admitted = await _admit(
-            self._ready_queue,
-            self._delayed_heap,
-            self._pending_slots,
+        admitted = await self._admit(
             # a call starts over from what its endpoint built, a request keeps what the middlewares changed
             request if attempt.built is None else attempt.built,
             delay=delay,
             wait_for_slot=False,
             retries=retries,
+            contract=attempt.contract,
+            priority=attempt.priority,
             call=attempt.call,
-            # A middleware can have broken the request in place. group_by would fail on it, and the run
-            # along with it, so the retry stays in its group: it fails on its own, or is repaired there.
-            reroute=None if _is_valid(request) else attempt.policy,
+            ticket=attempt.ticket,
         )
         if not admitted:
             return False
@@ -600,173 +930,146 @@ class RequestManager:
         self._stats.request_retried()
         return True
 
-    def _record_outcome(
-        self,
-        attempt: Attempt,
-        *,
-        started_at: float,
-        latency: float,
-        status_code: int | None,
-        exception_type: type[BaseException] | None,
-        retry_after: float | None,
-    ):
-        "Feed a transport outcome to the adaptive rate limiter, under the key it was routed with."
-        # not guarded on the key: adaptive needs per_group, which routes every attempt, and None
-        # is a group key like any other
-        if not self._rate_limiter_manager.adaptive_strategy:
-            return
+    async def _execute_attempt(self, attempt: Attempt, stack: AsyncExitStack) -> Received | _Skipped:
+        """Build, dispatch and parse once. The caller owns the response lifetime and any retry."""
+        start_time = perf_counter()
+        handler = self._build_handler(stack, attempt)
+        try:
+            _check_reservation(attempt)
+            # Even after a pause, build again. If that fails, attempt.request is the last valid request.
+            call = self._build_call(attempt)
+            request = attempt.request
+            url = _log_url(request) if logger.isEnabledFor(DEBUG) else None
+            logger.debug("Sending request: %s %s", request.method, url)
+            try:
+                response = await handler(request)
+            finally:
+                # A cached response consumes no interval. Release the producer before
+                # parsing or handling a result which can depend on another request.
+                if attempt.lease is not None and not attempt.lease.sent_at:
+                    attempt.release_permit()
 
-        self._rate_limiter_manager.on_request_outcome(
-            RequestOutcome(
-                group_key=attempt.group_key,
-                started_at=started_at,
-                latency=latency,
-                retry_after=retry_after,
-                status_code=status_code,
-                exception_type=exception_type,
-            ),
-        )
+            # A middleware can swallow the pause signal and even return a replacement response.
+            if attempt.held:
+                return _Skipped.HELD
 
-    async def _send_request(self, attempt: Attempt):
-        request = attempt.request
-        start_time = monotonic()
-        url = _log_url(request)
-        # an attempt held back was counted when it was first handed to the chain
-        if not attempt.held:
-            self._stats.request_started()
+            if response is None:
+                if logger.isEnabledFor(DEBUG):
+                    logger.debug("Request handled without a response: %s %s", request.method, url or _log_url(request))
+                return _Skipped.HANDLED
 
-        attempt.held = False
-        take_back = False
+            # Parse the response the chain returned, which can differ from the transport's.
+            value = await call.parse(response) if call is not None else None
+        except (BaseExceptionGroup, _HeldBack) as exc:
+            failure = _get_failure(exc)
+            if failure is None:
+                return _Skipped.HELD
 
+            raise failure  # noqa: B904, it is exc itself or a part of it
+
+        if logger.isEnabledFor(DEBUG):
+            logger.debug(
+                "Response received: %s %s - status=%d, latency=%.3fs",
+                request.method,
+                url or _log_url(request),
+                response.status,
+                perf_counter() - start_time,
+            )
+        return Received(response, value)
+
+    async def _execute_once(self, attempt: Attempt) -> Received | _Skipped:
+        """Only retry an execution failure that survived response cleanup unchanged."""
+        failure = None
+        outcome: Received | _Skipped = _Skipped.HANDLED
         try:
             async with AsyncExitStack() as stack:
-                handler = self._build_handler(stack, attempt)
-
                 try:
-                    # Every time the chain runs, a run after a pause included. When the endpoint fails
-                    # or builds what cannot be sent, the retry decision and on_error get the last valid request.
-                    call = self._build_call(attempt)
-                    if call is not None:
-                        request = call.request
-                        url = _log_url(request)
+                    outcome = await self._execute_attempt(attempt, stack)
+                except Exception as exc:
+                    failure = exc
+                    raise
 
-                    logger.debug("Sending request: %s %s", request.method, url)
-                    response = await handler(request)
-                    result = None
-                    # not in dispatch: a middleware can replace the response, or swallow the pause signal
-                    if call is not None and response is not None and not attempt.held:
-                        result = await call.parse(response)
-                except (Exception, BaseExceptionGroup, _HeldBack) as exc:
-                    failure = _get_failure(exc)
-                    if failure is None:
-                        take_back = True
-                        return
-
-                    # Wraps the chain rather than dispatch, so a middleware turning a 200 into a
-                    # failure is retried too. So is a call's parse, which finds the errors an API puts
-                    # into a 200. The callback below stays outside: failing to process a response is no
-                    # reason to fetch it again.
-                    if isinstance(failure, Exception) and await self._retry(attempt, failure):
-                        return
-
-                    raise failure  # noqa: B904, it is exc itself or a part of it
-
-                # a middleware can swallow the signal, and nothing was sent all the same
-                if attempt.held:
-                    take_back = True
-                    return
-
-                if response is None:
-                    logger.debug(
-                        "Request handled without a response: %s %s",
-                        request.method,
-                        url,
-                    )
-                    return
-
-                logger.debug(
-                    "Response received: %s %s - status=%d, latency=%.3fs",
-                    request.method,
-                    url,
-                    response.status,
-                    monotonic() - start_time,
-                )
-
-                if attempt.call is None:
-                    await self._callback(request, response)
-                else:
-                    await self._handle_result(attempt.call, request, response, result)
-
-                self._stats.request_succeeded()
+                if isinstance(outcome, Received) and attempt.ticket is None:
+                    # Streaming responses must be consumed inside the HTTP context.
+                    has_handler = attempt.call is not None or attempt.request.callback is not None
+                    if self._handlers is None or not has_handler or outcome.response._content is None:
+                        await self._delivery.success(attempt, outcome)
+                        outcome = _Skipped.DELIVERED
         except Exception as exc:
-            self._stats.request_failed()
-            logger.debug("Request exception: %s %s - %s: %s", request.method, url, type(exc).__name__, exc)
-            await self._handle_exception(attempt.request, exc, attempt.call)
-        finally:
-            # Covers the same span as the scheduler slot, callback included, so that a group's
-            # ceiling means the same thing as its share of concurrent_requests.
-            if take_back and not self._stopped:
-                self._take_back(attempt)
-            else:
-                attempt.release_permit()
+            if exc is failure and await self._retry(attempt, exc):
+                return _Skipped.RETRIED
+            raise
+        if outcome is _Skipped.HANDLED and attempt.ticket is not None and not attempt.cancelled:
+            raise RecaderoError("Middleware finished the call without a response")
+        return outcome
 
-    async def _callback(self, request: Request, response: Response):
-        if request.callback is None:
-            return
-
-        # a middleware can have changed them since the request was sent, or answered without sending it
-        reject_reserved_cb_kwargs(request.cb_kwargs)
-
-        # built rather than unpacked at the call: duplicate keys across two ** is a TypeError,
-        # and cb_kwargs is free-form
-        kwargs = {**self._dependencies, **request.cb_kwargs, "request": request, "response": response}
-        await request.callback(**get_func_kwargs(request.callback, **kwargs))
-
-    async def _handle_result(self, call: ScheduledCall, request: Request, response: Response, result: Any):
-        kwargs = {**self._dependencies, **call.values, "request": request, "response": response}
-        await call.on(result, **get_handler_kwargs(call.on, **kwargs))
-
-    def _get_errback(
-        self,
-        request: Request,
-        exc: Exception,
-        call: ScheduledCall | None,
-    ) -> Callable[[], Awaitable[Any]] | None:
-        "What handles the failure, with its arguments filled in when it is called, or ``None``."
-        if call is not None:
-            on_error = call.on_error
-            if on_error is None:
+    async def _send_request(self, attempt: Attempt) -> Received | None:
+        """Complete the HTTP context before publishing a result or running a separate handler."""
+        if not attempt.held:
+            self._stats.request_started()
+        attempt.held = False
+        delivery = None
+        try:
+            outcome = await self._execute_once(attempt)
+            if attempt.cancelled:
                 return None
+            if outcome is _Skipped.HELD:
+                if not self._stopped:
+                    self._take_back(attempt)
+            elif outcome is _Skipped.DELIVERED:
+                self._stats.request_succeeded()
+            elif isinstance(outcome, Received):
+                if attempt.ticket is not None:
+                    return outcome
+                delivery = outcome
+        except Exception as exc:
+            if attempt.ticket is not None:
+                raise
+            self._stats.request_failed()
+            request, call = attempt.request, attempt.call
+            logger.debug(
+                "Request exception: %s %s - %s: %s", request.method, _log_url(request), type(exc).__name__, exc
+            )
+            on_error = request.errback if call is None else call.on_error
+            if self._handlers is None or on_error is None:
+                await self._delivery.failure(request, exc, call)
+            else:
+                delivery = exc
+        finally:
+            attempt.release_permit()
 
-            kwargs = {**self._dependencies, **call.values, "request": request}
-            return lambda: on_error(exc, **get_handler_kwargs(on_error, **kwargs))
+        if delivery is not None and self._handlers is not None:
+            await self._run_handler(self._handlers, attempt, delivery)
+        return None
 
-        errback = request.errback
-        if errback is None:
-            return None
+    async def _run_handler(self, handlers: _HandlerSlots, attempt: Attempt, delivery: Received | Exception):
+        "Transfer the current task from HTTP to delivery before waiting for a handler slot."
+        task = asyncio.current_task()
+        if task is None:
+            raise RuntimeError("Handler requires a running request task")
+        if task not in self._running:
+            # Eager execution can get here before create_task returns to _start_next.
+            await asyncio.sleep(0)
 
-        # dropped rather than rejected: raising here would hide the failure being handled
-        cb_kwargs = {name: value for name, value in request.cb_kwargs.items() if name not in CALLBACK_ARGUMENTS}
-        kwargs = {**self._dependencies, **cb_kwargs, "request": request, "exc": exc}
-        return lambda: errback(**get_func_kwargs(errback, **kwargs))
+        self._running.remove(task)
+        handlers.tasks.add(task)
+        # Keep parser context for its handler, without leaking it to the next HTTP task.
+        handlers.dispatch_context.run(self._start_next)
 
-    async def _handle_exception(self, request: Request, exc: Exception, call: ScheduledCall | None = None):
-        errback = self._get_errback(request, exc, call)
-        if errback is not None:
+        async with handlers.semaphore:
+            if self._stopped:
+                return
+            if isinstance(delivery, Exception):
+                await self._delivery.failure(attempt.request, delivery, attempt.call)
+                return
+
             try:
-                await errback()
-            except Exception as errback_exc:
-                logger.exception(
-                    "Errback failed for %s %s: original=%s, errback=%s",
-                    request.method,
-                    request.url,
-                    type(exc).__name__,
-                    type(errback_exc).__name__,
-                )
-                raise ExceptionGroup("Errback failed", [exc, errback_exc]) from None
-        else:
-            logger.error("%s: %s: %s", request.method, request.url, exc, exc_info=exc)
-            self._error_collector.record("request", exc)
+                await self._delivery.success(attempt, delivery)
+            except Exception as exc:
+                self._stats.request_failed()
+                await self._delivery.failure(attempt.request, exc, attempt.call)
+            else:
+                self._stats.request_succeeded()
 
     async def wait(self):
         """Wait until every queued request has run."""
@@ -798,66 +1101,67 @@ class RequestManager:
 
     def start_listening(self):
         logger.debug("Request manager starting queue listener")
-        self._task = asyncio.create_task(self._listen_queue())
+        listener = self._listen_queue()
+        try:
+            self._task = asyncio.create_task(listener)
+        except BaseException:
+            listener.close()
+            raise
+        self._task.add_done_callback(self._listener_done)
+
+    def _listener_done(self, listener: asyncio.Task[None]):
+        if not listener.cancelled() and (exc := listener.exception()) is not None:
+            self._admission_slots.close()
+            self._tickets.close(exc)
+        elif listener.cancelled():
+            self.stop()
 
     async def _listen_queue(self):
         "Feed queued attempts to the rate limiter until nothing is left anywhere to run."
+        batch_left = self._DISPATCH_BATCH
         while (
             not self._initialized
-            or len(self._scheduler) > 0
-            or self._rate_limiter_manager.active
-            or not self._ready_queue.empty()
-            or len(self._delayed_heap) > 0
-            or await self._rate_limiter_manager.shutdown()
+            or self._running
+            or self._refusals
+            or (self._handlers is not None and self._handlers.tasks)
+            or not self._pending.empty()
+            or self._queue
+            or self._gate.waiters
         ):
-            await self._pop_due_delayed()
-
-            # Not wait_for: on Python <= 3.11 it cancels through a wrapper task and loses a
-            # close() cancellation landing in the same iteration as the timeout.
-            try:
-                async with asyncio.timeout(self._next_timeout()):
-                    attempt = await self._ready_queue.get()
-            except asyncio.TimeoutError:
-                continue
-
             if self._stopped:
                 logger.debug("Queue listener stopped")
                 return
 
-            hand_off = asyncio.create_task(self._rate_limiter_manager(attempt))
-            try:
-                await asyncio.shield(hand_off)
-            except asyncio.CancelledError:
-                logger.debug("Queue listener canceled")
-                # the shield leaves it running, and close() has to settle it
-                self._hand_off = hand_off
-                break
+            admitted = self._gate.pop(self._queue.peek_ready()) if self._gate.dirty else None
+            attempt = admitted or self._queue.pop_ready()
+            if attempt is None:
+                await self._queue.wait()
+            elif not attempt.cancelled:
+                if admitted is None and attempt.limit_error is None and attempt.contract and self._gate.park(attempt):
+                    del attempt
+                    continue
+                del admitted
+                if attempt.limit_error is not None:
+                    self._refuse(attempt, attempt.limit_error)
+                    await asyncio.sleep(0)
+                    continue
+                routing = self._schedule(attempt)
+                del attempt
+                await routing
+                # Give callbacks a turn before filling the bounded FIFO.
+                batch_left -= 1
+                if not batch_left or len(self._running) >= self._concurrent_requests:
+                    batch_left = self._DISPATCH_BATCH
+                    await asyncio.sleep(0)
 
         logger.info("Queue listener completed: all requests processed")
-
-    async def _pop_due_delayed(self):
-        """Pop every due attempt from the delayed heap."""
-        now = monotonic()
-        while self._delayed_heap and self._delayed_heap[0].priority <= now:
-            attempt = heapq.heappop(self._delayed_heap)
-            # the heap orders by deadline
-            attempt.priority = attempt.request.priority
-            await self._ready_queue.put(attempt)
-
-    def _next_timeout(self) -> float:
-        "Capped at the shutdown check interval: the heap can change while the listener waits."
-        if not self._delayed_heap:
-            return self._shutdown_check_interval
-
-        timeout = self._delayed_heap[0].priority - monotonic()
-        return max(0.0, min(timeout, self._shutdown_check_interval))
 
     def stop_accepting(self):
         """Drop what the entrypoints schedule from here on.
 
-        What was accepted before is still sent, along with its retries and what its callbacks schedule.
+        Previously scheduled requests, their retries and callback follow-ups can still run.
         """
-        self._pending_slots.close_entrypoint()
+        self._admission_slots.close_entrypoint()
 
     def stop(self):
         """Send nothing more. Requests in flight go on, every attempt not started yet is dropped.
@@ -865,19 +1169,17 @@ class RequestManager:
         So is anything scheduled from here on, without waiting for a slot: what would free one may
         itself be waiting for the caller to clean up.
         """
-        self._stopped = True
-        self._pending_slots.close()
-
-    async def _settle_hand_off(self):
-        "Cancel the hand-off the canceled listener left running, so no coroutine is left unawaited."
-        hand_off, self._hand_off = self._hand_off, None
-        if hand_off is None:
+        if self._stopped:
             return
-
-        hand_off.cancel()
-        await asyncio.wait((hand_off,))
-        if not hand_off.cancelled():
-            hand_off.result()
+        self._stopped = True
+        self._admission_slots.close()
+        # Cancel a handler once, before its nested future can wake it with CancelledError.
+        for task in self._refusals:
+            self._cancel_once(task)
+        if self._handlers is not None:
+            for task in self._handlers.tasks:
+                self._cancel_once(task)
+        self._tickets.close()
 
     async def close(self):
         """Stop the queue listener and close the underlying resources. Anything still queued is dropped."""
@@ -890,10 +1192,11 @@ class RequestManager:
                 await self._task
 
         await execute_coroutines(
-            self._settle_hand_off(),
-            self._rate_limiter_manager.close(),
-            self._scheduler.close(),
+            self._close_attempts(),
             self._session.close(),
             on_error=partial(self._error_collector.record, "close"),
         )
+        for waiting in self._gate.waiters.values():
+            self._admission_slots.release(waiting)
+        self._gate.close()
         logger.debug("Request manager closed successfully")

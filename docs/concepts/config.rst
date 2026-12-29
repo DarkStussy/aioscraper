@@ -1,10 +1,11 @@
 Configuration
 =============
 
-``Recadero()`` reads :ref:`environment variables <cli-configuration>`
-when you create the app. To set values in Python, pass a
+``Client()`` and ``Recadero()`` read :ref:`environment variables <cli-configuration>`
+when you create them. To set values in Python, pass a
 :class:`Config <recadero.config.models.Config>` instance. Unspecified fields
-then use their dataclass defaults. CLI flags take precedence in both cases.
+then use their dataclass defaults. When running an application from the CLI,
+explicit flags take precedence.
 
 For example, this configuration allows up to 32 simultaneous requests
 across all hosts, with up to four per host and a 250 ms interval between
@@ -12,171 +13,201 @@ requests to the same host.
 
 .. code-block:: python
 
-   from recadero import Recadero
-   from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+   from urllib.parse import urlsplit
+   from recadero import Client, Limit, Request
+   from recadero.config import Config, SchedulerConfig, SessionConfig
+
+   gap = Limit.every("host-gap", seconds=0.25)
+   slots = Limit.concurrent("host-slots", max_in_flight=4)
+
+   def by_host(request: Request):
+       host = urlsplit(request.url).hostname
+       if host is None:
+           raise ValueError("Expected an absolute URL")
+       return gap.by(host), slots.by(host)
 
    config = Config(
-       session=SessionConfig(
-           timeout=20,
-           rate_limit=RateLimitConfig(
-               per_group=True,
-               default_interval=0.25,
-               group_concurrency=4,
-           ),
-       ),
+       session=SessionConfig(timeout=20),
        scheduler=SchedulerConfig(concurrent_requests=32, ready_queue_max_size=1000),
    )
-   app = Recadero(config=config)
+   client = Client(config=config, rule=by_host)
+
+Use ``async with client:`` around calls. The same rule works with
+``Recadero(config=config, rule=by_host)``. Return ``()`` for exempt hosts.
 
 .. _scheduler-config:
 
 Concurrency and queue size
 --------------------------
 
-``SchedulerConfig`` controls how much work the app can accept and run.
+``SchedulerConfig`` controls how much work the scheduler can accept and run.
 
 - ``concurrent_requests`` (default ``64``) limits active attempts across
-  all groups. A request occupies its slot through middleware, the callback
-  or errback and any pipeline work the handler awaits.
+  all requests. A ``fetch`` call holds its slot through parsing and releases
+  it before the caller resumes. By default a scheduled request also holds
+  its slot through the callback or errback and any pipeline work it awaits.
+- ``concurrent_handlers`` (default ``0``) enables a separate limit for
+  :ref:`buffered handlers <handler-fetch>` when positive. Set it in Python or
+  through ``SCHEDULER_CONCURRENT_HANDLERS``. The limit includes the time
+  a handler spends awaiting a child call or writing to a pipeline.
+  Streaming handlers use their HTTP slots throughout.
 - ``pending_requests`` (default ``1``) limits attempts waiting inside the
-  scheduler for an active slot.
+  scheduler for an active slot. They wait in arrival order. A larger
+  value lets more attempts leave the priority queue before a later,
+  higher-priority request arrives.
 - ``ready_queue_max_size`` (default ``0``, unlimited) controls how far
-  entrypoints can get ahead of the scheduler. At the threshold,
-  ``await schedule_request(...)`` in an entrypoint waits until space opens.
-  Delayed requests and requests waiting for their group also count.
-  Callbacks, middleware and retries can still add work above the threshold.
+  ``Client.fetch`` and entrypoints can get ahead of the scheduler. At the
+  threshold, callers wait for space in arrival order. Once admitted,
+  their requests compete by priority.
+  Delayed requests and requests waiting for limits also count.
+  Handlers, middleware and retries can still add work above the threshold.
+  This includes a handler's own ``fetch``. To bound the number of tasks
+  created by the caller, use :ref:`each <bounded-each>` on the input.
 
-The ready queue processes lower ``Request.priority`` values first. Equal
+With separate handlers, at most ``concurrent_requests + concurrent_handlers``
+scheduled attempts can occupy the network and handler stages together.
+When full, the scheduler holds further requests in priority order before
+sending them. This bounds the number of buffered responses awaiting a
+handler. Direct ``fetch`` calls still use the same HTTP and request limits
+and can proceed while every handler is busy.
+
+Use an integer for ``Request.priority``. Strings, floats and booleans raise
+``InvalidRequestData`` before admission. Each attempt keeps its admitted
+priority throughout its delay.
+
+Among eligible requests, the ready queue processes lower
+``Request.priority`` values first across both scheduled and direct calls. Equal
 priorities follow scheduling order. A delayed request or retry joins the
 ready queue with its original priority when its delay expires. Rate limits
 and response times can still change the order in which requests finish.
+
+The limiter compares priority first, however long a request has waited.
+A request with priority ``-10`` can take the next available place ahead of
+waiters with priority ``0``. It cannot displace an attempt that already holds
+a place. A continuous stream of higher-priority requests can keep a
+lower-priority request waiting indefinitely.
+
+After 150 ms, a request waiting for several keys can protect the last
+place on each key as their release times approach. This keeps later
+requests of equal or lower priority from repeatedly taking turns on
+different keys and blocking the joint request. A server pause on any
+key releases this protection and restarts the 150 ms wait when the
+pause ends. Use an overall timeout around ``fetch`` if the caller has a
+deadline.
 
 .. _rate-limit-config:
 
 Rate limiting
 -------------
 
-Use ``session.rate_limit`` to control how often the scheduler starts work.
-If responses are fast, even a small concurrency limit can allow many requests
-per second.
-
-- ``default_interval`` sets the delay in seconds between requests.
-  The default of ``0.0`` allows immediate dispatch.
-- With ``per_group=False`` (the default), the interval applies across
-  the run. Set ``per_group=True`` to track each hostname separately.
-- ``group_concurrency`` limits active attempts per group. It requires
-  ``per_group=True`` and defaults to ``0`` for no separate limit.
-  Groups share the global limit. A group can use fewer slots than its
-  limit if other groups already occupy them.
-- ``cleanup_timeout`` controls how long idle groups stay in memory
-  (60 seconds by default).
-- ``adaptive`` enables :ref:`adaptive rate limiting <adaptive-rate-limiting>`
-  for groups. The default is ``None``.
-
-Custom grouping
-~~~~~~~~~~~~~~~
-
-If two endpoints on the same host have different quotas, pass a ``group_by``
-function to ``Recadero`` and enable ``per_group``. Give each quota its own
-key and return the interval in seconds for that group.
+Set ``Request.limit`` at the endpoint. A tuple combines limits, so the
+following request must satisfy both the method and account quotas.
 
 .. code-block:: python
 
-   from yarl import URL
+   from recadero import Limit, Request
 
-   from recadero import Recadero, Request
-   from recadero.config import Config, RateLimitConfig, SessionConfig
-   from recadero.types import GroupPolicy
+   reports = Limit.every("reports", seconds=20)
+   account = Limit.window("account", requests=100, seconds=60)
 
+   def report(account_id: int) -> Request:
+       return Request(
+           "https://api.example.com/report",
+           limit=(reports.by(account_id), account.by(account_id)),
+       )
 
-   def group_by(request: Request) -> GroupPolicy:
-       url = URL(request.url)
-       if url.path.startswith("/reports/"):
-           return GroupPolicy(key=(url.host, "reports"), interval=1.0, concurrency=2)
-       return GroupPolicy(key=(url.host, "other"), interval=0.1)
+Use the same ``account.by(account_id)`` for every operation sharing the
+account quota. A rolling window allows a burst of 100 starts at once.
+``Limit.concurrent("files", max_in_flight=4)`` instead caps open attempts,
+including streaming responses. It imposes no interval. Cancelling a request
+immediately frees its slot on the client. The server may still be processing
+the cancelled request and briefly see more than ``max_in_flight`` requests.
+For example, with a limit of two, cancelling both requests and sending two
+replacements can leave the server processing all four at once.
 
+Choose a static policy name and a stable, non-secret resource ID. The client
+keeps every named limit definition until it closes. Use
+``Limit.every("reports", seconds=20).by(account_id)``. Putting the ID in
+``Limit.every(f"reports-{account_id}", seconds=20)`` accumulates a separate
+definition for each account, even after its counters expire.
 
-   limits = RateLimitConfig(per_group=True, group_concurrency=8)
-   app = Recadero(config=Config(session=SessionConfig(rate_limit=limits)), group_by=group_by)
+``.by(1)`` and ``.by("1")`` share capacity. Empty or blank strings, floats
+and booleans raise ``LimitError``. A token that changes on refresh or a key
+per page splits one quota into independent counters. Limit diagnostics
+omit the key. URLs and exceptions in application code can still expose it.
 
-With custom grouping, ``GroupPolicy.interval`` replaces ``default_interval``.
-Omitting ``concurrency`` uses ``group_concurrency``. Setting it to ``0``
-removes the per-group cap. Recadero ignores ``group_by`` when ``per_group``
-is false. Return consistent settings for each key. Recadero takes the
-interval and concurrency from the first request that creates the group.
+The client combines the bindings from ``Request.limit`` and ``rule``,
+counting an identical binding once. An empty tuple adds no limits.
+A name has one definition for the lifetime of the client. A different
+definition raises ``LimitConflict`` with both descriptions, even across IDs.
+The scheduler reserves every place together before rebuilding the endpoint
+and running middleware. A failure before transport returns the reservation.
+Each retry must obtain fresh capacity. A rule must be synchronous and
+may run more than once per attempt. Return additional bindings from the
+rule. Assigning to ``request.limit`` inside it raises ``LimitError``.
 
-``GroupPolicy`` takes keyword arguments. Its key must be hashable, its
-interval finite and nonnegative, and its concurrency a nonnegative integer
-or ``None``. A hook that raises or returns an invalid policy fails the run
-with :class:`~recadero.exceptions.RecaderoError`.
+Intervals and windows start at the first header write observed by the
+backend. HTTPX and HTTPX2 report completion of the header write. For
+aiohttp, Recadero adds a trace even on borrowed sessions and uses the
+first body write when headers may be buffered. For an empty asynchronous
+stream this can be the end of the stream. With ``Expect: 100-continue``,
+headers go out before the body. With no signal, the reservation lasts
+until response headers, a transport error or cancellation. TCP and server
+scheduling can change observed arrival times.
+Redirects follow the same HTTP policy as other requests. Automatic hops
+share the original charge. To count each hop, disable automatic redirects
+and schedule the next request explicitly.
 
-For a call to an :doc:`endpoint <endpoints>`, Recadero also calls the hook
-with each request the endpoint builds. If its key has changed, the attempt moves
-to that group.
+Counters belong to a client or application run on one event loop.
+Several processes sharing one account are unsupported. ``max_live_keys``
+defaults to 100,000. Each distinct (name, ID) with an active reservation,
+outstanding window, pause or adaptive history uses one place. A new key over
+budget raises ``LimitCapacity`` without sending or evicting an existing key.
+This budget does not bound static names or queued calls. Use
+``ready_queue_max_size`` and bounded producers such as ``each`` for those calls.
 
 .. _adaptive-rate-limiting:
 
 Adaptive rate limiting
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Enable adaptive rate limiting to slow down a group after errors and gradually
-speed it up again. Each group starts at its configured interval and keeps
-its own history.
+For a method with unknown capacity, bind a separate adaptive limit.
 
 .. code-block:: python
 
-   from recadero.config import AdaptiveRateLimitConfig, RateLimitConfig
+   from recadero import Limit
 
-   limits = RateLimitConfig(
-       per_group=True,
-       default_interval=0.1,
-       adaptive=AdaptiveRateLimitConfig(),
+   search = Limit.adaptive(
+       "search", initial_seconds=1, min_seconds=0.05, max_seconds=5,
+       increase_factor=2, decrease_factor=2, success_threshold=5,
    )
+   search_limit = search.by(42)
 
-By default the limiter uses the statuses and exception types in the
-:ref:`retry configuration <retry-config>`, even when retries are disabled.
-Add triggers with ``custom_trigger_statuses`` and
-``custom_trigger_exceptions``. Set ``inherit_retry_triggers=False`` to
-use only those custom triggers. Without any triggers, every outcome counts
-as a success for the limiter.
+For explicit bindings, a 429, 5xx or transport attempt without a response
+multiplies the interval. Five consecutive 2xx or 3xx responses divide it
+by two with these settings. The interval stays within the specified bounds.
+Feedback from attempts started before the last slowdown is ignored.
+A decrease preserves existing deadlines. A 429 or 503 does not slow down
+an adaptive binding contributed only by ``rule``. Server pauses are separate
+from adaptive bounds. Other rate limit headers need application-specific handling.
 
-When a response or transport error matches a trigger, the limiter multiplies
-the interval by ``increase_factor`` (default ``2.0``). A burst of errors
-counts once. Results from requests already in flight at the time of the
-increase leave the new interval and success count unchanged.
+Migrating from group settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Other outcomes count as successes. Starting with the fifth consecutive
-success (``success_threshold``), each success reduces the interval by
-``decrease_step`` (default ``0.01`` seconds). A new failure resets the
-count. For example, with the settings above and one request at a time,
-the interval changes as follows.
+- Replace ``group_by`` and ``GroupPolicy`` with request bindings or a
+  client ``rule``. Remove ``per_group``, ``SessionConfig.rate_limit`` and
+  ``SESSION_RATE_LIMIT_*``. Replace a positive global ``default_interval``
+  with ``rule=lambda request: gap.by("all")``. For per-host quotas see
+  the example above. For zero interval omit that limit.
+- Replace a positive ``group_concurrency`` with ``Limit.concurrent``.
+  Idle cleanup is automatic. Explicit bindings always honor server pauses.
+- Replace ``AdaptiveRateLimitConfig`` with ``Limit.adaptive``. Choose a
+  positive ``initial_seconds`` and move interval bounds to ``min_seconds``
+  and ``max_seconds`` (defaults 0.001 and 60). Preserve ``increase_factor``
+  and ``success_threshold``. Replace the linear step with a divisor greater
+  than one. Smoothing and custom or inherited retry triggers are removed.
+  Use a fixed safe quota when your API has different overload signals.
 
-.. code-block:: text
-
-   Request   Outcome    Streak   Interval
-   -------   -------    ------   --------
-   #1        429        -        0.100s → 0.200s (×2)
-   #2        503        -        0.200s → 0.400s (×2)
-   #3        200        1        0.400s (below the threshold)
-   #4-#6     200        2-4      0.400s
-   #7        200        5        0.400s → 0.390s (-0.01)
-   #8        200        6        0.390s → 0.380s (-0.01)
-   #9        503        -        0.380s → 0.760s (×2), streak back to 0
-
-The limiter keeps the adjusted interval between ``min_interval`` (0.001 s)
-and ``max_interval`` (5 s). If the initial interval is zero, the first
-outcome raises it to the minimum. Set ``min_interval`` to the shortest
-interval the API allows. The limiter also tracks average latency with
-``ewma_alpha`` (default ``0.3``, range 0 to 1) for metrics only.
-
-With ``respect_retry_after=True`` (the default), a matching ``429`` or
-``503`` with a positive :ref:`Retry-After <retry-after>` also pauses
-unsent requests in that group, including retries. They wait without using
-scheduler slots. The pause and the interval increase apply independently.
-
-Requests already with the HTTP client continue, including redirects and
-waits for a connection. See :ref:`middleware-pause` for how a pause affects
-middleware.
 
 .. _retry-config:
 
@@ -193,11 +224,11 @@ The default policy covers ``408``, ``429``, ``500``, ``502``, ``503``,
 See :ref:`transport-errors` for the exceptions each backend raises.
 
 Recadero checks the :ref:`request method <retry-idempotency>` and applies
-the policy to failures from the HTTP client and :doc:`request middleware
-<middlewares>`. A retry goes back into the queue with a delay. The failed
-attempt skips both handlers. Errors raised inside a callback go directly
-to the errback. Scheduling the same request object twice gives each send
-its own retry count.
+the policy to failures from the HTTP client, :doc:`request middleware
+<middlewares>` and the endpoint parser. A retry goes back into the queue
+with a delay. The caller of ``fetch`` receives only the final result or
+exception. Errors raised inside a callback go directly to the errback.
+Scheduling the same request object twice gives each send its own retry count.
 
 To retry only selected HTTP statuses and transport errors, pass a custom
 policy as ``SessionConfig(retry=retry_config)``.
@@ -235,13 +266,13 @@ Both exponential strategies cap the final delay at ``max_delay``
 Custom retry decisions
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Pass ``should_retry`` to ``Recadero`` to inspect the exception and the
+Pass ``should_retry`` to ``Client`` or ``Recadero`` to inspect the exception and the
 number of retries so far. For example, an API might report a rate limit
 in its error message.
 
 .. code-block:: python
 
-   from recadero import Recadero, Request
+   from recadero import Client, Request
    from recadero.exceptions import HTTPException
 
 
@@ -252,7 +283,7 @@ in its error message.
        return None
 
 
-   app = Recadero(should_retry=should_retry)
+   client = Client(should_retry=should_retry)
 
 Return ``True`` to retry, ``False`` to stop or ``None`` to use the configured
 statuses and exception types. Recadero checks the retry budget and the
@@ -275,9 +306,25 @@ case. Add ``PUT`` and ``DELETE`` only if your API supports replaying them.
    retry_config = RequestRetryConfig(enabled=True, methods=("GET", "HEAD", "PUT", "DELETE"))
 
 ``Request.retryable`` overrides the method check for one request.
+Only booleans and ``None`` are accepted. A string such as ``"false"``
+raises ``InvalidRequestData``.
 ``True`` allows the policy to retry it, ``False`` disables retries and
-``None`` uses ``methods``. The following example assumes that the server
-deduplicates requests with the same idempotency key.
+``None`` uses ``methods``. Admission, the rebuilt request and every middleware
+dispatch must all allow replay. Changing a request in place cannot lift a
+prohibition. If a rebuilt retry revokes permission, the call fails before
+the next send.
+
+Automatic redirects can also repeat a write. When the method is outside
+GET, HEAD, OPTIONS and TRACE and replay is forbidden, Recadero disables
+automatic redirects. A 301, 302, 303, 307 or 308 raises ``HTTPException``
+in this case. Setting ``allow_redirects=False`` explicitly still returns the
+3xx response to the parser or callback. A custom transport or middleware
+on an unlimited request can still send multiple requests. Check the
+retry settings of any authentication hooks or middleware on a borrowed
+client too. A disconnect can leave the outcome of a write unknown.
+
+The following example assumes that the server deduplicates requests with
+the same idempotency key.
 
 .. code-block:: python
 
@@ -311,11 +358,21 @@ replaces the calculated backoff. Recadero accepts a number of seconds
 or an HTTP date. A zero, expired or invalid delay leaves the normal
 backoff in effect.
 
-``max_retry_after`` (``SESSION_RETRY_MAX_RETRY_AFTER``) caps the wait at
-600 seconds by default. It also caps the group pause under
-:ref:`adaptive rate limiting <adaptive-rate-limiting>`, even with retries
-disabled. A delayed retry keeps the run active until the attempt completes
-or the run stops.
+On 429 the explicit keys in ``Request.limit`` pause for the indicated
+duration, or one second without a usable delay. On 503 they pause only
+with a positive delay. The pause starts at response headers even with
+retries disabled, before reading the error body. It covers shared account
+keys. A host bound only by ``rule`` keeps serving other accounts.
+Already sent attempts can finish. See :ref:`middleware-pause`.
+
+``max_retry_after`` (default 600 seconds) is the longest acceptable wait.
+A longer delay raises ``RetryAfterTooLong`` immediately. The full pause
+remains in effect. Peers waiting for that key and new arrivals fail with
+the remaining ``retry_after`` in seconds and an ``until`` deadline measured
+with ``time.perf_counter()``. Use the same clock to calculate the remaining
+time, especially on Windows with Python 3.11 or 3.12.
+Delayed work is checked when due. An unlimited request that forbids replay
+keeps its ordinary ``HTTPException``.
 
 .. _own-http-client:
 
@@ -325,27 +382,35 @@ Using an existing HTTP client
 Pass an ``aiohttp.ClientSession``, ``httpx.AsyncClient`` or
 ``httpx2.AsyncClient`` as ``http_client`` to share a service's connection
 pool, headers, cookies and authentication. The following example reuses
-the entrypoint from the :doc:`/quickstart`.
+the ``stars`` endpoint from the :doc:`/quickstart`.
 
 .. code-block:: python
 
    from aiohttp import ClientSession
-   from recadero import Recadero, run
+   from recadero import Client
 
-   from app import RepoStats, StarCount, fetch_repos
+   from stars import stars
 
 
-   async def collect(client: ClientSession):
-       worker = Recadero(fetch_repos, http_client=client)
-       worker.pipeline.add(RepoStats, StarCount())
-       return await run(worker, install_signal_handlers=False)
+   async def collect(session: ClientSession) -> int:
+       async with Client(http_client=session) as client:
+           return await client.fetch(stars, "python/cpython")
 
+For a service, keep the ``Client`` open across calls to share rate limits.
+``Recadero(http_client=session)`` also accepts an existing session.
 The client selects the backend. A conflicting ``session.http_backend``
 raises :class:`RecaderoError <recadero.exceptions.RecaderoError>`.
 The caller closes the client and controls its pool size, timeout,
 SSL, proxy, environment and redirect settings. Recadero still enforces
 the configured concurrency, rate limits, retries and body limits.
 Per-request options such as ``Request.timeout`` still apply.
+
+Recadero observes responses before aiohttp session middleware and HTTPX
+response hooks return. It temporarily adds a trace configuration to aiohttp
+and, when HTTPX request hooks are present, a final request hook to preserve
+both the application's trace and limit accounting. Configure hooks before
+starting the client. A custom transport that omits trace events can delay
+feedback until it returns control to Recadero.
 
 Choose either ``http_client`` or ``sessionmaker_factory``. A custom factory
 manages its own client. The lower-level
@@ -380,8 +445,9 @@ Body buffering
 --------------
 
 By default, Recadero reads the entire body before calling the callback.
-The retry policy covers connection failures during that read, and the
-adaptive limiter measures latency through the final byte.
+The retry policy covers connection failures during that read. The adaptive
+limiter uses the response status before the read starts. A later body
+failure does not change the feedback for that attempt.
 
 Set ``SESSION_BUFFER_BODY=false`` for the session or ``buffer_body=False``
 on a single request to leave the stream open for the callback.
@@ -434,6 +500,10 @@ and ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` on ``httpx`` and ``httpx2``.
 Graceful shutdown
 -----------------
 
+For a :doc:`Client <client>`, await outstanding calls inside its context.
+Leaving the context cancels unfinished work. Use ``asyncio.timeout()`` to
+limit a call or batch. The following settings apply to a ``Recadero`` app.
+
 - ``execution.timeout`` limits the run in seconds. The default is ``None``.
   When the timeout expires, Recadero logs at ``execution.log_level``,
   cancels unfinished work immediately and sets ``timed_out``. The CLI and
@@ -470,8 +540,10 @@ for a snapshot. The result returned by ``run`` also reports signals.
 - ``interrupted`` reports a signal, ``timed_out`` an expired timeout and
   ``canceled`` a run that stopped with work outstanding.
 - ``all_requests_succeeded`` means ``requests_failed == 0``. A successful
-  retry counts as success. A failure handled by an errback still counts
-  as a failed request.
+  retry counts as success. Once an attempt starts, its final failure
+  counts even if an errback handles it or the caller catches it around
+  ``fetch``. An error before admission, such as an invalid initial timeout,
+  leaves both ``requests_started`` and ``requests_failed`` unchanged.
 - ``requests_started`` counts attempts, including retries. Each attempt that
   leads to another retry increments ``requests_retried``. Only the final
   attempt increments ``requests_succeeded`` or ``requests_failed``.
@@ -480,8 +552,9 @@ for a snapshot. The result returned by ``run`` also reports signals.
   including items that middleware stopped. Check your storage layer
   separately if you need a count of committed records.
 
-Recadero records request failures with no errback, errors raised by
-errbacks and failures while closing resources. ``error_counts`` gives
+Recadero records scheduled request failures with no error handler,
+errors raised by error handlers and failures while closing resources.
+A failure raised by ``fetch`` goes directly to its caller. ``error_counts`` gives
 exact counts by context and ``total_errors`` gives their sum. ``errors``
 retains the most recent exceptions up to ``execution.max_retained_errors``
 (default ``100``). Set it to ``0`` to keep only counts. The app also exposes
@@ -497,21 +570,22 @@ for all exit codes. Python callers decide how to use the result.
 Custom configuration loaders
 ----------------------------
 
-Pass the functions ``group_by`` and ``should_retry`` directly to ``Recadero``.
-You can also assign them on the app before the run starts, including
+Pass ``rule`` and ``should_retry`` directly to ``Client`` or ``Recadero``.
+On the app, you can assign these hooks and ``max_live_keys`` before startup or
 during lifespan setup.
 
 A loader can populate the ``Config`` dataclasses from a file. Use
 :func:`parse_ssl <recadero.config.converters.parse_ssl>` to resolve a CA
 bundle path and :func:`parse_exception <recadero.config.converters.parse_exception>`
-to resolve dotted exception paths for ``retry.exceptions`` and
-``adaptive.custom_trigger_exceptions``. Both converters raise ``ValueError``
+to resolve dotted exception paths for ``retry.exceptions``.
+Both converters raise ``ValueError``
 if resolution fails. The built-in environment loader uses the same
 converters for ``SESSION_SSL`` and ``SESSION_RETRY_EXCEPTIONS``.
 
 See the `TOML example <https://github.com/darkstussy/recadero/blob/main/examples/third_party_config.py>`_
 or use a :ref:`CLI factory <cli-entrypoint-timing>` to load settings
 before constructing the app.
+
 API
 ---
 

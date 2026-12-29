@@ -16,6 +16,7 @@ from recadero.exceptions import (
     TransportError,
     TransportTimeout,
 )
+from recadero.limits import RetryAfterTooLong
 from recadero.types import Request
 
 URL = "https://example.com"
@@ -208,10 +209,12 @@ def test_retry_after_is_case_insensitive():
     assert _policy().next_delay(Request(url="https://example.com"), error, 0) == 3.0
 
 
-def test_retry_after_is_capped():
+def test_excessive_retry_after_is_rejected():
     error = _http_error(status=503, headers={"Retry-After": "100000"})
 
-    assert _policy().next_delay(Request(url="https://example.com"), error, 0) == 600.0
+    with pytest.raises(RetryAfterTooLong) as caught:
+        _policy().next_delay(Request(url="https://example.com"), error, 0)
+    assert caught.value.retry_after == 100000
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-10"])
@@ -226,7 +229,9 @@ def test_the_retry_after_cap_is_configurable():
     """A server asking for ten minutes must not be able to park a run for ten minutes."""
     error = _http_error(status=503, headers={"Retry-After": "600"})
 
-    assert _policy(max_retry_after=30.0).next_delay(Request(url=URL), error, 0) == 30.0
+    with pytest.raises(RetryAfterTooLong) as caught:
+        _policy(max_retry_after=30.0).next_delay(Request(url=URL), error, 0)
+    assert caught.value.retry_after == 600
 
 
 @pytest.mark.parametrize("retries", [0, 4])

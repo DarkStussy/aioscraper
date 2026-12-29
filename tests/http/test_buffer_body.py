@@ -3,9 +3,10 @@ from dataclasses import replace
 import pytest
 from aiohttp import web
 
-from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, RequestRetryConfig, SessionConfig
-from recadero.core.rate_limiter import RateLimitManager, RequestOutcome
+from recadero.config import Config, RequestRetryConfig, SessionConfig
+from recadero.core.limits import Lease
 from recadero.exceptions import ConnectionFailed
+from recadero.limits import Limit
 from recadero.types import Request, Response, ScheduleRequest
 from tests.mocks import MockRecadero
 
@@ -112,38 +113,29 @@ async def test_the_session_default_applies_and_the_request_overrides_it(mock_app
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("buffer_body", "expected"), [(True, ConnectionFailed), (False, None)])
-async def test_a_buffered_body_failure_reaches_the_rate_limiter(
+@pytest.mark.parametrize("buffer_body", [True, False])
+async def test_body_failure_does_not_replace_header_feedback(
     mock_app: MockRecadero,
     monkeypatch: pytest.MonkeyPatch,
     buffer_body: bool,
-    expected: type[Exception] | None,
 ):
-    """Unbuffered, the outcome is recorded when the headers arrive, so the body never counts."""
-    outcomes: list[RequestOutcome] = []
-    record = RateLimitManager.on_request_outcome
-
-    def capture(self: RateLimitManager, outcome: RequestOutcome):
-        outcomes.append(outcome)
-        record(self, outcome)
-
-    monkeypatch.setattr(RateLimitManager, "on_request_outcome", capture)
+    outcomes = []
+    monkeypatch.setattr(Lease, "outcome", lambda self, status, delay: outcomes.append(status))
 
     handler, _ = _truncate_until(succeed_from=2)
     mock_app.server.add(_URL, handler=handler, repeat=1)
-    entrypoint = _Entrypoint(buffer_body=buffer_body)
+    entrypoint = _Entrypoint(buffer_body=buffer_body, limit=Limit.adaptive("test", initial_seconds=0.05).by(1))
     mock_app.entrypoint(entrypoint)
     _configure(
         mock_app,
         retry=RequestRetryConfig(enabled=False),
-        rate_limit=RateLimitConfig(per_group=True, adaptive=AdaptiveRateLimitConfig()),
     )
 
     async with mock_app:
         await mock_app.wait()
 
     assert isinstance(entrypoint.error, ConnectionFailed)
-    assert [outcome.exception_type for outcome in outcomes] == [expected]
+    assert outcomes == [200]
 
 
 @pytest.mark.asyncio

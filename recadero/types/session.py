@@ -9,7 +9,6 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
-    Hashable,
     MutableMapping,
     NamedTuple,
     NotRequired,
@@ -20,13 +19,13 @@ from multidict import MultiMapping
 
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero.exceptions import ResponseTooLarge, StreamConsumed
+from recadero.limits import LimitError, Limits
 
 if TYPE_CHECKING:
     from recadero.core.calls import ScheduledCall
-    from recadero.exceptions import RecaderoError
+    from recadero.core.limits import Contract, Lease
+    from recadero.core.ticket import Ticket
 
-    from .app import GroupPolicy
-    from .call import Call
 
 QueryParams = MutableMapping[str, str | int | float]
 RequestCookies = MutableMapping[str, str | BaseCookie[str] | Morsel[Any]]
@@ -94,7 +93,8 @@ class Request:
         timeout (float | None): Budget in seconds for the whole response, positive; ``None`` uses
             :attr:`SessionConfig.timeout <recadero.config.models.SessionConfig>`. Anything else
             raises :class:`~recadero.exceptions.InvalidRequestData`
-        allow_redirects (bool): Whether to follow HTTP redirects
+        allow_redirects (bool): Follow HTTP redirects by default. A write whose policy prohibits
+            replay raises HTTPException on a redirect instead. Set False to inspect the 3xx response.
         max_redirects (int): Maximum number of redirects to follow. Only ``aiohttp`` accepts a
             per-request value; on ``httpx`` the limit is the client's, so any value other than the
             default here is rejected
@@ -103,12 +103,13 @@ class Request:
             reading it inside the retry policy; ``None`` uses :attr:`SessionConfig.buffer_body
             <recadero.config.models.SessionConfig>`, on by default. ``False`` leaves the body on
             the connection, for a callback that streams it with :meth:`Response.iter_bytes`
+        limit (Limits): One bound limit or a tuple of limits. All must admit the attempt.
         delay (float | None): Seconds to hold the request back before it becomes ready to send,
             finite and non-negative, or :class:`~recadero.exceptions.InvalidRequestData` is raised
         retryable (bool | None): Overrides the retry policy's method check; ``None`` defers to
             :attr:`RequestRetryConfig.methods <recadero.config.models.RequestRetryConfig.methods>`
-        priority (int): Order among requests ready at the same time; the lowest goes first, and equal
-            ones go in the order they were scheduled
+        priority (int): Lower integers go first, with ties in scheduling order. Admission rejects
+            booleans and non-integers and preserves the priority during a delay.
         callback (Callable[..., Awaitable] | None): Awaited on a successful response, with the
             arguments it names - ``response``, ``request``, the run's dependencies, and the entries
             of ``cb_kwargs``
@@ -141,6 +142,8 @@ class Request:
     allow_redirects: bool = True
     max_redirects: int = DEFAULT_MAX_REDIRECTS
 
+    limit: Limits = ()
+
     # not http params
     buffer_body: bool | None = None
     delay: float | None = None
@@ -163,50 +166,45 @@ class Attempt:
     request object can be sent more than once, and a retry admits a new attempt of it.
 
     Attributes:
-        priority (float): Ordering key: the request's priority, or its deadline while on the delayed heap.
+        priority (int): The request priority captured at admission, including during a delay.
         request (Request): The request to send.
         holds_slot (bool): Whether this entry reserved a scheduler admission slot.
         retries (int): How many times this request was already re-admitted by the retry policy.
-        permit_release (Callable[[], None] | None): Gives back the concurrency permit of the rate
-            limit group that admitted this attempt, when the group has a ceiling.
-        group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
-            a middleware can change the request it came from.
-        policy (GroupPolicy | None): What ``group_by`` returned when this attempt was routed; ``None`` without
-            grouping.
-        held (bool): Whether the last run through the middleware chain met a paused group, and so sent
-            nothing, or ended before it with a ``reroute``. Excludes having sent something in that run.
-        reroute (GroupPolicy | RecaderoError | None): What to route this attempt by instead of asking
-            ``group_by``: the policy of another group its new request belongs to, the failure of the hook on
-            that request, or the policy of the failed attempt when a retry starts from a broken request.
-        rerouted (Call[Any] | None): What was built when the attempt moved to its current group, sent when the
-            endpoint builds something for yet another one.
+        retry_blocked (bool): Admission, a rebuild or a dispatch forbids automatic replay.
+        contract (Contract | None): Immutable bindings captured at admission.
+        lease (Lease | None): Reservation for this attempt across all its keys.
+        limit_error (LimitError | None): A refusal to deliver without entering the transport.
+        held (bool): An unsent attempt that must wait again after a pause.
         built (Request | None): A copy of the last request handed to the middlewares, as the endpoint built it.
             They change ``request`` in place, and an endpoint failing after that is reported with this one.
+        ticket (Ticket[Any] | None): The awaiting caller, shared across attempts of a submitted call.
         call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
 
-    priority: float
+    priority: int
     request: Request = field(compare=False)
+    contract: "Contract | None" = field(default=None, compare=False)
+    lease: "Lease | None" = field(default=None, compare=False)
+    limit_error: LimitError | None = field(default=None, compare=False)
     holds_slot: bool = field(default=False, compare=False)
     retries: int = field(default=0, compare=False)
-    permit_release: Callable[[], None] | None = field(default=None, compare=False)
-    group_key: Hashable | None = field(default=None, compare=False)
-    policy: "GroupPolicy | None" = field(default=None, compare=False)
+    retry_blocked: bool = field(default=False, compare=False)
     held: bool = field(default=False, compare=False)
-    reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
-    rerouted: "Call[Any] | None" = field(default=None, compare=False)
     built: Request | None = field(default=None, compare=False)
     call: "ScheduledCall | None" = field(default=None, compare=False)
+    ticket: "Ticket[Any] | None" = field(default=None, compare=False)
     seq: int = field(default_factory=count().__next__)
 
-    def release_permit(self):
-        "Give the group's permit back, at most once for this attempt."
-        if self.permit_release is None:
-            return
+    @property
+    def cancelled(self) -> bool:
+        "A waiting caller can cancel before its worker gets to dispatch."
+        return self.ticket is not None and self.ticket.done
 
-        release, self.permit_release = self.permit_release, None
-        release()
+    def release_permit(self):
+        lease, self.lease = self.lease, None
+        if lease is not None:
+            lease.release()
 
 
 class Response:

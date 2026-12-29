@@ -1,7 +1,9 @@
 import inspect
+from collections.abc import MutableMapping
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, Awaitable, Callable, Mapping, MutableMapping, ParamSpec
+from functools import partial
+from typing import Any, Awaitable, Callable, Mapping, ParamSpec, TypeVar
 
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero.holders.handler import HandlerHolder, check_handler, get_endpoint_name
@@ -9,6 +11,7 @@ from recadero.types import Call, Request
 from recadero.types.call import CallHandler
 
 P = ParamSpec("P")
+T = TypeVar("T")
 
 _REQUEST_FIELDS = tuple(f.name for f in fields(Request))
 _JSON_SCALARS = frozenset((str, int, float, bool, type(None)))
@@ -49,20 +52,28 @@ def copy_request(request: Request) -> Request:
     must not reach the next attempt. Values inside ``data``, ``files`` and ``state`` stay shared: they
     can be open files or anything else that cannot be copied.
     """
-    request = copy(request)
+    # Fill the slots in one pass. Subclasses can have extra fields and their
+    # own __copy__, so isolate the mappings on the copy they provide.
+    plain = type(request) is Request
+    if plain:
+        target = object.__new__(Request)
+    else:
+        target = request = copy(request)
     for name in _REQUEST_FIELDS:
         value = getattr(request, name)
         if name == "json_data":
-            request.json_data = _copy_json(value)
-        elif isinstance(value, MutableMapping):
+            value = _copy_json(value)
+        elif type(value) is dict and name != "cookies":
+            value = value.copy()
+        elif value is not None and isinstance(value, MutableMapping):
             value = _copy_mapping(value)
-            # setting a key of a SimpleCookie changes the Morsel already there
+            # Setting a key of a SimpleCookie changes the Morsel already there.
             if name == "cookies" and isinstance(value, dict):
                 value = deepcopy(value)
-
-            setattr(request, name, value)
-
-    return request
+        elif not plain:
+            continue
+        setattr(target, name, value)
+    return target
 
 
 def _bind_arguments(endpoint: Callable[..., Any], args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -87,50 +98,43 @@ class ScheduledCall:
     """A call accepted for sending: how to build it again and who handles its outcome.
 
     Attributes:
-        endpoint (Callable[..., Call[Any]]): Builds the request, once per attempt.
-        args (tuple[Any, ...]): Positional arguments of the endpoint.
-        kwargs (Mapping[str, Any]): Keyword arguments of the endpoint.
-        overrides (Mapping[str, Any]): Request fields replaced through ``options``.
+        build: Build and isolate a fresh call with the scheduled overrides.
         values (Mapping[str, Any]): Endpoint arguments and ``using`` context, injected into the handlers.
         on (CallHandler): Receives the result.
         on_error (CallHandler | None): Receives the final failure; ``None`` logs and records it.
     """
 
-    endpoint: Callable[..., Call[Any]]
-    args: tuple[Any, ...]
-    kwargs: Mapping[str, Any]
-    overrides: Mapping[str, Any]
+    build: Callable[[], Call[Any]]
     values: Mapping[str, Any]
     on: CallHandler
     on_error: CallHandler | None
 
-    def build(self) -> Call[Any]:
-        """Call the endpoint for one attempt.
 
-        Returns:
-            Call[Any]: A call whose request is this attempt's own copy, with the overrides applied.
+def build_call(
+    endpoint: Callable[..., Call[T]],
+    args: tuple[Any, ...] = (),
+    kwargs: Mapping[str, Any] | None = None,
+    overrides: Mapping[str, Any] | None = None,
+) -> Call[T]:
+    "Validate an endpoint result and isolate its request for one attempt."
+    call = endpoint(*args, **(kwargs or {}))
+    if not isinstance(call, Call):
+        hint = ""
+        if inspect.iscoroutine(call):
+            # nobody will await it
+            call.close()
+            hint = "; an endpoint must be a regular function, not an async one"
 
-        Raises:
-            TypeError: The endpoint returned something other than a ``Call``.
-        """
-        call = self.endpoint(*self.args, **self.kwargs)
-        if not isinstance(call, Call):
-            hint = ""
-            if inspect.iscoroutine(call):
-                # nobody will await it
-                call.close()
-                hint = "; an endpoint must be a regular function, not an async one"
+        raise TypeError(
+            f"Endpoint {get_endpoint_name(endpoint)} must return a Call, got {type(call).__name__}{hint}",
+        )
 
-            raise TypeError(
-                f"Endpoint {get_endpoint_name(self.endpoint)} must return a Call, got {type(call).__name__}{hint}",
-            )
+    request = copy_request(call.request)
+    for name, value in (overrides or {}).items():
+        setattr(request, name, value)
 
-        request = copy_request(call.request)
-        for name, value in self.overrides.items():
-            setattr(request, name, value)
-
-        # checks the request again: it stays mutable after the endpoint's Call was created
-        return replace(call, request=request)
+    # checks the request again: it stays mutable after the endpoint's Call was created
+    return Call(request, call.parse) if type(call) is Call else replace(call, request=request)
 
 
 EnqueueCall = Callable[[Request, ScheduledCall], Awaitable[None]]
@@ -202,10 +206,7 @@ class CallScheduler:
             )
 
         return ScheduledCall(
-            endpoint=endpoint,
-            args=args,
-            kwargs=kwargs,
-            overrides=self._overrides,
+            build=partial(build_call, endpoint, args, kwargs, self._overrides),
             values={**arguments, **self._context},
             on=on,
             on_error=self.handlers.get_error(endpoint) if self._on_error is None else self._on_error,

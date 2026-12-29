@@ -11,17 +11,15 @@ from recadero.config import (
     Config,
     ErrorPolicy,
     ExecutionConfig,
-    RateLimitConfig,
     RequestRetryConfig,
-    SchedulerConfig,
     SessionConfig,
 )
 from recadero.core import Recadero
 from recadero.core.errors import ErrorCollector, RunResult
 from recadero.core.request_manager import RequestManager
 from recadero.core.runner import _run_app
-from recadero.holders import MiddlewareHolder
 from recadero.types import Request, Response
+from tests.manager import make_manager
 from tests.mocks import MockRecadero, MockResponse
 from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
@@ -34,14 +32,8 @@ def _no_retries() -> Config:
 
 
 def _manager(collector: ErrorCollector, session_factory) -> RequestManager:
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=session_factory,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
         error_collector=collector,
     )
     manager.start_listening()
@@ -81,7 +73,7 @@ async def test_handled_request_failure_is_not_recorded():
 
 
 async def test_failing_errback_is_recorded_once():
-    """A failing errback escapes _send_request, so only the scheduler wrapper can record it."""
+    """A failing errback escapes _send_request and is recorded when the task completes."""
     collector = ErrorCollector()
     called = asyncio.Event()
 
@@ -91,8 +83,7 @@ async def test_failing_errback_is_recorded_once():
 
     manager = _manager(collector, lambda: FixedStatusSession(status=500, body="server error"))
 
-    # Through the sender: the recording happens in the scheduler wrapper around
-    # _send_request, which a direct call bypasses.
+    # Calling _send_request directly would bypass the task's done callback.
     await manager.sender(Request(url="https://api.test.com/boom", errback=errback))
     await asyncio.wait_for(called.wait(), timeout=5.0)
     await asyncio.wait_for(manager.shutdown(), timeout=5.0)
@@ -165,7 +156,7 @@ def _entrypoint(tmp_path: Path, policy: ErrorPolicy | None = None) -> Path:
 
         @app.entrypoint
         async def entrypoint(schedule_request):
-            await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
+            await schedule_request(Request(url="http://127.0.0.1:1/unreachable", timeout=0.2))
         """),
     )
     return path
@@ -306,7 +297,7 @@ async def test_run_returns_recorded_errors():
 
     @app.entrypoint
     async def entrypoint(schedule_request):
-        await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
+        await schedule_request(Request(url="http://127.0.0.1:1/unreachable", timeout=0.2))
 
     result = await _run_app(app, install_signal_handlers=False)
 
@@ -321,7 +312,7 @@ async def test_wait_returns_the_outcome():
 
     @app.entrypoint
     async def entrypoint(schedule_request):
-        await schedule_request(Request(url="http://127.0.0.1:1/unreachable"))
+        await schedule_request(Request(url="http://127.0.0.1:1/unreachable", timeout=0.2))
 
     async with app:
         result = await app.wait()

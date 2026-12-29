@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 from typing import Any, Callable, Protocol
 
 from recadero.config import HttpBackend, SessionConfig
@@ -14,8 +15,8 @@ class AiohttpClient(Protocol):
     ``py.typed`` carries that into the type checker of the project using it.
     """
 
-    request: Callable[..., Any]
-    close: Callable[..., Any]
+    def request(self, *args: Any, **kwargs: Any) -> Any: ...
+    def close(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
 class HttpxClient(Protocol):
@@ -24,9 +25,9 @@ class HttpxClient(Protocol):
     An :class:`httpx2.AsyncClient` matches it as well: the fork carries the members named here.
     """
 
-    build_request: Callable[..., Any]
-    send: Callable[..., Any]
-    aclose: Callable[..., Any]
+    def build_request(self, *args: Any, **kwargs: Any) -> Any: ...
+    def send(self, *args: Any, **kwargs: Any) -> Any: ...
+    def aclose(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
 HttpClient = AiohttpClient | HttpxClient
@@ -117,6 +118,15 @@ def _httpx_sessionmaker(config: SessionConfig, session_cls: Callable[..., BaseSe
         trust_env=config.trust_env,
         max_body_size=config.max_response_body_size,
     )
+
+
+def resolve_sessionmaker_factory(client: HttpClient | None, factory: SessionMakerFactory | None) -> SessionMakerFactory:
+    """Choose the session factory without freezing settings before the application starts."""
+    if factory is not None:
+        if client is not None:
+            raise ValueError("http_client and sessionmaker_factory are mutually exclusive")
+        return factory
+    return partial(get_sessionmaker, client=client)
 
 
 def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) -> SessionMaker:

@@ -27,8 +27,7 @@ class RunResult:
 
     Requests are counted per attempt, and only the attempt that ends a request counts as succeeded
     or failed: ``requests_succeeded``, ``requests_failed`` and ``requests_retried`` therefore add up
-    to ``requests_started`` minus the attempts that a middleware handled on its own and that a
-    shutdown cut short.
+    to ``requests_started`` minus attempts handled by middleware alone or cut short by cancellation.
 
     Attributes:
         errors (tuple[RunError, ...]): The most recent unhandled errors, capped by the collector.
@@ -38,11 +37,11 @@ class RunResult:
         canceled (bool): The run was cut short, so work it still had was dropped. Set whatever the
             cause: a ``close()``, an expired timeout, or a signal whose grace period ran out.
         requests_started (int): Attempts handed to the middleware chain.
-        requests_succeeded (int): Attempts whose response was returned by the chain and processed
-            by the callback.
+        requests_succeeded (int): Successful attempts, counted after the handler finishes or
+            when ``fetch`` publishes its result.
         requests_failed (int): Attempts that ended in an exception and were not retried. Counted
-            whether or not an ``errback`` handled it, unlike ``error_counts``; ``ok`` therefore
-            stays ``True`` for a handled failure, and ``all_requests_succeeded`` does not.
+            even when an errback handles the failure or the caller catches it from ``fetch``.
+            A handled failure allows ``ok`` to stay true and makes ``all_requests_succeeded`` false.
         requests_retried (int): Attempts that ended in an exception and were admitted again.
         items_processed (int): Items the pipeline dispatcher handled without raising.
     """

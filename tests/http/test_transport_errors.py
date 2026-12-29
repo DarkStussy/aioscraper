@@ -5,7 +5,7 @@ from typing import Any, Callable
 import httpx
 import httpx2
 import pytest
-from aiohttp import web
+from aiohttp import ClientHandlerType, ClientRequest, ClientResponse, ClientSession, ClientTimeout, web
 from aiohttp.client_exceptions import (
     ClientConnectorCertificateError,
     ClientConnectorDNSError,
@@ -15,6 +15,7 @@ from aiohttp.client_exceptions import (
     ContentTypeError,
     InvalidUrlClientError,
     ServerTimeoutError,
+    SocketTimeoutError,
     TooManyRedirects,
 )
 from aiohttp.client_reqrep import ConnectionKey, RequestInfo
@@ -158,6 +159,20 @@ async def test_a_refused_connection_is_a_connection_failure(backend: HttpBackend
     assert type(excinfo.value) is ConnectionFailed
     assert excinfo.value.__cause__ is not None
     assert excinfo.value.url == dead_url
+
+
+async def test_aiohttp_disconnect_guard_preserves_timeout_cause():
+    timeout = SocketTimeoutError("timeout before headers")
+
+    async def fail(request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+        raise timeout
+
+    async with ClientSession(timeout=ClientTimeout(total=1), middlewares=(fail,)) as client:
+        session = get_sessionmaker(SessionConfig(), client=client)()
+        with pytest.raises(TransportTimeout) as error:
+            async with session.make_request(Request("https://api.test.com/")):
+                pytest.fail("the request should have timed out")
+        assert error.value.__cause__ is timeout
 
 
 class _StreamEntrypoint:

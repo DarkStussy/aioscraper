@@ -23,7 +23,7 @@ class RunStats:
 
     @property
     def requests_succeeded(self) -> int:
-        "Attempts whose response was returned by the chain and processed by the callback."
+        "Successful attempts delivered to the handler or awaiting caller."
         return self._requests_succeeded
 
     @property
