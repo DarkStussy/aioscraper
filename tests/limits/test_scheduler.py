@@ -3,7 +3,7 @@ import gc
 import random
 import time
 from collections import Counter
-from time import monotonic
+from time import perf_counter
 from types import SimpleNamespace
 
 import pytest
@@ -43,11 +43,11 @@ async def test_crossed_order_duplicate_and_rule():
     s = MemorySession()
     a, b = pace(period=0.03), pace(period=0.04, name="B")
     async with memory(s, rule=lambda r: b) as c:
-        start = monotonic()
+        start = perf_counter()
         await asyncio.gather(
             c.fetch(endpoint, "1", (a, b, a)), c.fetch(endpoint, "2", (b, a)), c.fetch(endpoint, "3", a)
         )
-        assert monotonic() - start >= 0.078
+        assert perf_counter() - start >= 0.078
     assert len(s.sent) == 3
 
 
@@ -193,7 +193,7 @@ async def test_random_mix(net, backend, monkeypatch):
     def headers(guard, status, response_headers):
         if status == 429:
             name = guard.attempt.request.url.rsplit("/", 1)[-1]
-            pauses[name] = monotonic()
+            pauses[name] = perf_counter()
         feedback(guard, status, response_headers)
 
     monkeypatch.setattr(_TransportGuard, "feedback", headers)

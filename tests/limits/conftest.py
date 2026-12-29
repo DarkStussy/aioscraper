@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from time import monotonic
+from time import perf_counter
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +19,7 @@ async def origin():
 
     async def handler(req):
         path = req.path
-        events.append((path, monotonic()))
+        events.append((path, perf_counter()))
         if path == "/429":
             resp = web.StreamResponse(status=429, headers={"Retry-After": "1"})
             await resp.prepare(req)
@@ -60,7 +60,7 @@ async def net():
 
     async def handler(r):
         k = r.path[1:]
-        log.append((k, monotonic()))
+        log.append((k, perf_counter()))
         counts[k] += 1
         busy[k] += 1
         peak[k] = max(peak[k], busy[k])

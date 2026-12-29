@@ -1,7 +1,7 @@
 import asyncio
 import heapq
 from collections import OrderedDict
-from time import monotonic
+from time import perf_counter
 from typing import Callable, Iterator
 
 from recadero.config import SchedulerConfig
@@ -191,7 +191,7 @@ class RequestQueue:
         self._changed.set()
 
     def _promote(self):
-        now = monotonic()
+        now = perf_counter()
         while self.delayed and self.delayed.first_key()[0] <= now:
             attempt = self.delayed.pop()
             if not attempt.cancelled:
@@ -233,7 +233,7 @@ class RequestQueue:
     def next_timeout(self) -> float:
         if not self.delayed:
             return self._interval
-        return max(0.0, min(self.delayed.first_key()[0] - monotonic(), self._interval))
+        return max(0.0, min(self.delayed.first_key()[0] - perf_counter(), self._interval))
 
     async def wait(self):
         # The single listener goes straight from pop_ready() to here without yielding.

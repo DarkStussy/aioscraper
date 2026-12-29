@@ -1,6 +1,6 @@
 import asyncio
 import itertools
-from time import monotonic
+from time import perf_counter
 from typing import Any, cast
 
 import pytest
@@ -21,7 +21,7 @@ async def test_429_before_body_pauses_both_even_without_retry(origin):
     async with Client(config=CFG) as c:
         t = asyncio.create_task(c.fetch(get, "429", (a, b), retryable=False))
         await entered.wait()
-        await wait_for(lambda: gate_of(c).states[a].pause > monotonic())
+        await wait_for(lambda: gate_of(c).states[a].pause > perf_counter())
         peers = [asyncio.create_task(c.fetch(get, "peer", x)) for x in (a, b)]
         await c.fetch(get, "other", a.spec.by("independent"))
         await asyncio.sleep(0.05)
@@ -77,7 +77,7 @@ async def test_long_retry_after_and_peers(net, backend):
         await wait_for(lambda: net.counts["busy"])
         peers = [asyncio.create_task(c.fetch(net.ep, "queued", x)) for _ in range(4)]
         await wait_for(lambda: len(gate_of(c).waiters) == 4)
-        released = monotonic()
+        released = perf_counter()
         net.wait["busy"].set()
         async with asyncio.timeout(0.3):
             excs = await asyncio.gather(t, *peers, return_exceptions=True)
@@ -94,7 +94,7 @@ async def test_long_retry_after_and_peers(net, backend):
         with pytest.raises(RetryAfterTooLong) as midway:
             await c.fetch(net.ep, "midway", x)
         assert midway.value.until == excs[0].until
-        await asyncio.sleep(max(0, excs[0].until - monotonic()) + 0.01)
+        await asyncio.sleep(max(0, excs[0].until - perf_counter()) + 0.01)
         await c.fetch(net.ep, "resumed", x)
         assert [p for p, t in net.log] == ["busy", "free", "resumed"]
         assert net.times("resumed")[0] - net.times("busy")[0] >= 0.6

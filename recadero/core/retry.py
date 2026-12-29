@@ -1,5 +1,5 @@
 import logging
-from time import monotonic
+from time import perf_counter
 
 from recadero._helpers.http import parse_retry_after
 from recadero.config import RequestRetryConfig
@@ -60,7 +60,7 @@ class RetryPolicy:
             return None
 
         if retry_after := parse_retry_after(exc):
-            if error := RetryAfterTooLong.if_excessive(retry_after, self._max_retry_after, monotonic()):
+            if error := RetryAfterTooLong.if_excessive(retry_after, self._max_retry_after, perf_counter()):
                 raise error
             return retry_after
 

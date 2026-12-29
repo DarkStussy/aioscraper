@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
-from time import monotonic
+from time import perf_counter
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
@@ -40,13 +40,13 @@ class _PushbackContextManager(BaseRequestContextManager):
 
     async def __aenter__(self) -> Response:
         url = self._request.url
-        self._session.sent.append((url, monotonic()))
+        self._session.sent.append((url, perf_counter()))
         retry_after = self._session.pushback.pop(url, None)
         if retry_after is None:
             return make_response(url=url, method=self._request.method, headers={})
 
         await self._session.gates.setdefault(url, asyncio.Event()).wait()
-        self._session.pushed_back_at = monotonic()
+        self._session.pushed_back_at = perf_counter()
         return make_response(url=url, method=self._request.method, status=429, headers={"Retry-After": retry_after})
 
 
@@ -195,7 +195,7 @@ async def _hold_inside_a_middleware(
     await asyncio.wait_for(inside.wait(), timeout=2.0)
     group = manager._gate.states[PAUSE]
     session.answer("first")
-    await wait_for(lambda: group.pause > monotonic())
+    await wait_for(lambda: group.pause > perf_counter())
     resume.set()
     return session, manager, group
 
@@ -422,7 +422,7 @@ async def test_an_interruption_as_the_middlewares_unwind_is_raised(interruption:
     original = manager._middlewares[0]
 
     async def pause_before_dispatch(call_next: RequestHandler, request: Request) -> Response | None:
-        group.pause = monotonic() + 60
+        group.pause = perf_counter() + 60
         return await original(call_next, request)
 
     manager._middlewares[0] = pause_before_dispatch
@@ -485,7 +485,7 @@ async def test_a_held_attempt_sends_nothing_even_if_its_middleware_asks_again():
         try:
             return await call_next(request)
         except BaseException:
-            await wait_for(lambda: not (group.pause > monotonic()))
+            await wait_for(lambda: not (group.pause > perf_counter()))
             return await call_next(request)
 
     session, manager, group = await _hold_inside_a_middleware(body, "0.2")
@@ -527,7 +527,7 @@ async def test_a_later_retry_after_extends_the_pause():
     await _send(manager, "third")
 
     session.answer("first")
-    await wait_for(lambda: manager._gate.states[PAUSE].pause > monotonic())
+    await wait_for(lambda: manager._gate.states[PAUSE].pause > perf_counter())
     # in flight already, so the pause leaves it alone
     session.answer("second")
     await asyncio.wait_for(manager.wait(), timeout=5.0)

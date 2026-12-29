@@ -84,7 +84,9 @@ and response times can still change the order in which requests finish.
 After 150 ms in the limiter, an older waiter takes precedence over new
 competitors for the same key. If it needs several keys, the scheduler
 protects one place on each as their release times approach. A pause on
-one key releases this protection for the others. A long-running request,
+one key releases this protection for the others. Waiters on a paused key
+start the 150 ms period together when the server pause ends. Priority
+breaks ties between waiters of the same age. A long-running request,
 a busy handler or new server pauses can still extend the wait. Use an
 overall timeout around ``fetch`` if the caller has a deadline.
 
@@ -352,7 +354,9 @@ Already sent attempts can finish. See :ref:`middleware-pause`.
 ``max_retry_after`` (default 600 seconds) is the longest acceptable wait.
 A longer delay raises ``RetryAfterTooLong`` immediately. The full pause
 remains in effect. Peers waiting for that key and new arrivals fail with
-the remaining ``retry_after`` in seconds and a monotonic ``until`` deadline.
+the remaining ``retry_after`` in seconds and an ``until`` deadline measured
+with ``time.perf_counter()``. Use the same clock to calculate the remaining
+time, especially on Windows with Python 3.11 or 3.12.
 Delayed work is checked when due. An unlimited request that forbids replay
 keeps its ordinary ``HTTPException``.
 

@@ -4,7 +4,7 @@ import weakref
 from contextvars import Context
 from dataclasses import replace
 from itertools import pairwise
-from time import monotonic
+from time import perf_counter
 
 import pytest
 
@@ -593,12 +593,12 @@ async def test_group_pauses_on_headers_before_a_broken_error_body(adaptive: bool
         manager = client._manager
         assert manager
         group = manager._gate.states[quota]
-        paused = group.pause > monotonic()
+        paused = group.pause > perf_counter()
         finish.set()
         with pytest.raises(OSError, match="broken body"):
             await task
         assert paused
-        assert group.pause > monotonic()
+        assert group.pause > perf_counter()
 
 
 @pytest.mark.parametrize("delay", [0, 0.01])

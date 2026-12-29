@@ -2,7 +2,7 @@ import asyncio
 from collections import Counter
 from contextlib import suppress
 from itertools import pairwise
-from time import monotonic
+from time import perf_counter
 from typing import Any
 
 import aiohttp
@@ -152,7 +152,7 @@ async def test_pause_while_waiting_for_pool(net, backend, status, cap):
             await asyncio.sleep(0.03)
             assert not net.counts["peer"]
         finally:
-            released = monotonic()
+            released = perf_counter()
             net.wait["owner"].set()
         first, second = await asyncio.gather(owner, peer, return_exceptions=True)
         if cap < 1:
@@ -212,7 +212,7 @@ async def test_streaming_post_spacing():
         yield b"slow"
 
     async def handler(request):
-        arrivals.append((request.path, monotonic()))
+        arrivals.append((request.path, perf_counter()))
         release.set()
         await request.read()
         return web.Response(text="ok")

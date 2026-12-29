@@ -1,5 +1,5 @@
 import asyncio
-from time import monotonic
+from time import perf_counter
 from typing import assert_type
 
 import pytest
@@ -142,14 +142,14 @@ async def test_cancel_retry_and_paused_peer_without_lifting_group_pause():
         await wait_for(lambda: bool(manager._queue.delayed))
         assert manager._queue.delayed.peek().ticket is ticket
         group = manager._gate.states[PAUSE]
-        assert group.pause > monotonic()
+        assert group.pause > perf_counter()
         other = await manager.submit(lambda: text("other", limit=PAUSE))
         await wait_for(lambda: len(manager._gate.waiters) == 1)
         assert ticket.cancel()
         await asyncio.sleep(0)
         assert not manager._queue.delayed
         assert other.cancel()
-        assert group.pause > monotonic()
+        assert group.pause > perf_counter()
         await manager.wait()
         assert manager._admission_slots.count == 0
         assert session.paths == ["first"]

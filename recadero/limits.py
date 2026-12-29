@@ -33,7 +33,7 @@ class LimitCapacity(LimitError):
 
 
 class RetryAfterTooLong(LimitError):
-    """The remaining retry_after in seconds exceeds policy. The monotonic deadline is until."""
+    """The remaining retry_after in seconds exceeds policy. The deadline until uses time.perf_counter()."""
 
     def __init__(self, seconds: float, until: float):
         self.retry_after = seconds

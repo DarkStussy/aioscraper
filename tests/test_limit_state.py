@@ -39,7 +39,7 @@ async def test_stale_responses_cannot_undo_or_repeat_a_slowdown(monkeypatch):
     from recadero.types.session import Attempt
 
     now = 10.0
-    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(limits, "time", SimpleNamespace(perf_counter=lambda: now))
     gate = Gate(None, 100, 10)
     spec = Limit.adaptive("unknown", initial_seconds=1, success_threshold=1)
     account = spec.by(1)
@@ -79,7 +79,7 @@ async def test_early_timer_does_not_forget_a_live_window(monkeypatch):
     from recadero.types.session import Attempt
 
     now = 10.0
-    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(limits, "time", SimpleNamespace(perf_counter=lambda: now))
     gate = Gate(None, 1, 10)
     key = Limit.every("report", seconds=300).by(1)
     request = Request("https://example.org/", limit=key)
@@ -94,5 +94,71 @@ async def test_early_timer_does_not_forget_a_live_window(monkeypatch):
             gate.timer.cancel()
             gate._tick()
             assert (key in gate.states) == (now < 310)
+    finally:
+        gate.close()
+
+
+@pytest.mark.asyncio
+async def test_window_does_not_open_on_an_early_coarse_tick(monkeypatch):
+    from recadero.core import limits
+    from recadero.types.session import Attempt
+
+    # A send just before the tick at 10.015625. Two ticks later the
+    # low-resolution clock reports 31 ms, but only 17 ms have elapsed.
+    now = 10.015
+    clock = SimpleNamespace(monotonic=lambda: int(now * 64) / 64, perf_counter=lambda: now)
+    monkeypatch.setattr(limits, "time", clock)
+    gate = Gate(SimpleNamespace(allows_scheduled=True, wake=lambda: None), 1, 10)
+    request = Request("https://example.org/", limit=Limit.every("items", seconds=0.025).by(1))
+    first = Attempt(0, request, contract=resolve(None, request))
+    second = Attempt(0, request, contract=first.contract)
+    try:
+        assert not gate.park(first)
+        assert first.lease
+        first.lease.sent()
+        first.release_permit()
+        now = 10.032
+        assert gate.park(second)
+        now = 10.041
+        assert gate.timer
+        gate.timer.cancel()
+        gate._tick()
+        assert gate.pop() is second
+        second.release_permit()
+    finally:
+        gate.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_pause", [0.01, 0.21])
+async def test_server_pause_keeps_priority_across_overlapping_keys(monkeypatch, after_pause):
+    from recadero.core import limits
+    from recadero.types.session import Attempt
+
+    now = 10.0
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=lambda: now))
+    gate = Gate(SimpleNamespace(allows_scheduled=True, wake=lambda: None), 2, 10)
+    account = Limit.concurrent("account", max_in_flight=1).by(1)
+    method = Limit.concurrent("method", max_in_flight=1).by(1)
+
+    def attempt(priority):
+        # Only the account pauses, but both lanes must agree on the order.
+        request = Request("https://example.org/", limit=account)
+        return Attempt(priority, request, contract=resolve(lambda _: method, request))
+
+    owner, normal, urgent = attempt(0), attempt(2), attempt(1)
+    try:
+        assert not gate.park(owner)
+        assert gate.park(normal)
+        now += 0.01
+        assert gate.park(urgent)
+        assert owner.lease
+        owner.lease.outcome(429, 1)
+        owner.release_permit()
+        now += 1 + after_pause
+        assert gate.pop() is urgent
+        urgent.release_permit()
+        assert gate.pop() is normal
+        normal.release_permit()
     finally:
         gate.close()

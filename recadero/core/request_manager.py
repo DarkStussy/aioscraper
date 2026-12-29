@@ -12,7 +12,7 @@ from functools import partial
 from logging import DEBUG, getLogger
 from math import isfinite
 from operator import index
-from time import monotonic
+from time import perf_counter
 from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
 
 from recadero._helpers.asyncio import execute_coroutines
@@ -87,7 +87,7 @@ class _TransportGuard:
         if self.owner._stopped or self.attempt.cancelled:
             raise asyncio.CancelledError
         try:
-            paused = self.lease.gate.check_pause(self.lease.contract, monotonic())
+            paused = self.lease.gate.check_pause(self.lease.contract, perf_counter())
         except RetryAfterTooLong as exc:
             self.rejection = exc
             raise
@@ -141,7 +141,7 @@ def _check_reservation(attempt: Attempt):
     if attempt.limit_error is not None:
         raise attempt.limit_error
     lease = attempt.lease
-    if lease is not None and lease.gate.check_pause(lease.contract, monotonic()):
+    if lease is not None and lease.gate.check_pause(lease.contract, perf_counter()):
         attempt.held = True
         raise _HeldBack
 
@@ -435,7 +435,7 @@ class RequestManager:
         if contract and not delay:
             # Even a full admission queue cannot postpone a known refusal.
             try:
-                self._gate.check_pause(contract, monotonic())
+                self._gate.check_pause(contract, perf_counter())
             except RetryAfterTooLong as exc:
                 if ticket is not None:
                     raise
@@ -443,7 +443,7 @@ class RequestManager:
         # Taken before the slot is acquired: waiting for admission must not extend the delay.
         retry_blocked = not self._retry_policy.is_retryable(request)
         slots = self._admission_slots
-        deadline = monotonic() + float(delay) if delay else None
+        deadline = perf_counter() + float(delay) if delay else None
         holds_slot = await slots.acquire(wait=wait_for_slot)
 
         if not slots.accepts(wait=wait_for_slot):
@@ -591,7 +591,7 @@ class RequestManager:
         """Latch the refusal before the listener can block behind a full FIFO."""
         if self._stopped:
             return
-        remaining = max(0, until - monotonic())
+        remaining = max(0, until - perf_counter())
         waiting = self._queue.take_matching(binding)
         waiting.extend(self._gate.take_waiting(binding))
         for attempt in tuple(self._pending):
@@ -875,7 +875,7 @@ class RequestManager:
 
     def _check_retry_delay(self, response: Response):
         delay = retry_after_seconds(response.status, response.headers)
-        if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, monotonic()):
+        if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, perf_counter()):
             raise error
 
     async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
@@ -932,7 +932,7 @@ class RequestManager:
 
     async def _execute_attempt(self, attempt: Attempt, stack: AsyncExitStack) -> Received | _Skipped:
         """Build, dispatch and parse once. The caller owns the response lifetime and any retry."""
-        start_time = monotonic()
+        start_time = perf_counter()
         handler = self._build_handler(stack, attempt)
         try:
             _check_reservation(attempt)
@@ -973,7 +973,7 @@ class RequestManager:
                 request.method,
                 url or _log_url(request),
                 response.status,
-                monotonic() - start_time,
+                perf_counter() - start_time,
             )
         return Received(response, value)
 

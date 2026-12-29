@@ -1,4 +1,9 @@
-"""Single-loop rate and concurrency accounting. Admission never awaits."""
+"""Single-loop rate and concurrency accounting. Admission never awaits.
+
+Use perf_counter for deadlines and elapsed time. On Windows before Python
+3.13 monotonic may advance in 15.6 ms steps. The event loop only wakes
+the gate, which always rechecks the deadline on the precise clock.
+"""
 
 from __future__ import annotations
 
@@ -83,7 +88,7 @@ class Lease:
         # The same hook may fire again for a redirect or on context cleanup.
         if self.sent_at or self.released:
             return
-        self.sent_at = now = time.monotonic()
+        self.sent_at = now = time.perf_counter()
         for binding in self.contract.keys:
             if binding.spec.kind == "parallel":
                 continue
@@ -95,13 +100,13 @@ class Lease:
 
     def outcome(self, status: int | None, delay: float | None):
         self.sent()  # missing trace: response headers, exception or cancellation
-        now = time.monotonic()
+        now = time.perf_counter()
         rejection = RetryAfterTooLong.if_excessive(delay, self.gate.max_retry_after, now)
         for binding in self.contract.keys:
             state = self.gate.states[binding]
             if binding in self.contract.own and (status == HTTPStatus.TOO_MANY_REQUESTS or delay):
-                self.gate.unprotect(binding)
                 state.pause = max(state.pause, now + (delay or 1.0))
+                self.gate.unprotect(binding, state.pause)
                 if rejection is not None:
                     state.reject_until = max(state.reject_until, rejection.until)
                     if self.gate.on_rejection is not None:
@@ -137,7 +142,7 @@ class Lease:
         if self.released:
             return
         self.released = True
-        now = time.monotonic()
+        now = time.perf_counter()
         for binding in self.contract.keys:
             state = self.gate.states[binding]
             state.active -= 1
@@ -157,28 +162,42 @@ class Lane:
     def __init__(self):
         self.items: dict[int, tuple[Attempt, float]] = {}
         self.priority: list[tuple[float, int]] = []
-        self.age: list[tuple[float, int]] = []
+        self.age: list[tuple[float, int, int]] = []
 
     def add(self, attempt, now):
         self.items[attempt.seq] = (attempt, now)
         heapq.heappush(self.priority, (attempt.priority, attempt.seq))
-        heapq.heappush(self.age, (now, attempt.seq))
+        heapq.heappush(self.age, (now, attempt.priority, attempt.seq))
+
+    def postpone(self, attempt, until):
+        # A later pause supersedes the old timestamp. Leave its heap entry
+        # for lazy removal so a shared lane needs no rebuild per waiter.
+        if self.items[attempt.seq][1] < until:
+            self.items[attempt.seq] = (attempt, until)
+            heapq.heappush(self.age, (until, attempt.priority, attempt.seq))
+            self._compact()
 
     def remove(self, attempt):
         self.items.pop(attempt.seq)
+        self._compact()
+
+    def _compact(self):
         if max(len(self.priority), len(self.age)) > 2 * len(self.items) + 8:
             self.priority = [(x.priority, x.seq) for x, t in self.items.values()]
-            self.age = [(t, x.seq) for x, t in self.items.values()]
+            self.age = [(t, x.priority, x.seq) for x, t in self.items.values()]
             heapq.heapify(self.priority)
             heapq.heapify(self.age)
 
     def head(self, now):
-        for heap in (self.priority, self.age):
-            while heap[0][1] not in self.items:
-                heapq.heappop(heap)
-        t, seq = self.age[0]
+        while self.priority[0][1] not in self.items:
+            heapq.heappop(self.priority)
+        while True:
+            t, p, seq = self.age[0]
+            if seq in self.items and self.items[seq][1] == t:
+                break
+            heapq.heappop(self.age)
         if now >= t + GRACE:
-            return (0, t, seq), self.items[seq][0]
+            return (0, t, p, seq), self.items[seq][0]
         p, seq = self.priority[0]
         return (1, p, seq), self.items[seq][0]
 
@@ -196,11 +215,11 @@ class Lane:
                     heapq.heappush(fringe, (heap[child], child))
 
     def candidates(self, now):
-        for t, seq in self._ordered(self.age):
+        for t, priority, seq in self._ordered(self.age):
             if t + GRACE > now:
                 break
-            if seq in self.items:
-                yield (0, t, seq), self.items[seq][0]
+            if seq in self.items and self.items[seq][1] == t:
+                yield (0, t, priority, seq), self.items[seq][0]
         for priority, seq in self._ordered(self.priority):
             if seq in self.items and self.items[seq][1] + GRACE > now:
                 yield (1, priority, seq), self.items[seq][0]
@@ -249,14 +268,15 @@ class Gate:
             self._notify(key)
         self.deferred.clear()
 
-    def unprotect(self, binding):
-        # One pause can invalidate several reservations, but never expand
-        # the same shared key into its entire waiter list inside the loop.
-        for lane in self.index.get(binding, {}).values():
+    def unprotect(self, binding, until):
+        # Existing waiters and attempts held back in the FIFO resume ageing
+        # together. Keep each attempt's rank identical across all its keys.
+        for scheduled, lane in self.index.get(binding, {}).items():
             for seq, (attempt, _) in lane.items.items():
                 self.targets.pop(seq, None)
                 assert attempt.contract
                 for key in attempt.contract.keys:
+                    self.lanes[key, scheduled].postpone(attempt, until)
                     if key != binding and self._has_competition(key):
                         self._notify(key)
 
@@ -301,7 +321,7 @@ class Gate:
         if not self.heap:
             return
         loop = asyncio.get_running_loop()
-        when = loop.time() + min(86400, max(0, self.heap[0][0] - time.monotonic()))
+        when = loop.time() + min(86400, max(0, self.heap[0][0] - time.perf_counter()))
         if self.timer:
             if self.timer.when() <= when:
                 return
@@ -310,7 +330,7 @@ class Gate:
 
     def _tick(self):
         self.timer = None
-        self._expire(time.monotonic())
+        self._expire(time.perf_counter())
         self._arm()
 
     def _expire(self, now: float):
@@ -405,7 +425,7 @@ class Gate:
     def park(self, attempt: Attempt) -> bool:
         """Return True only when queued. Otherwise the attempt owns a lease or an error."""
         assert attempt.contract
-        now = time.monotonic()
+        now = time.perf_counter()
         try:
             if self._can_enter(attempt, (1, attempt.priority, attempt.seq), now):
                 self._acquire(attempt)
@@ -444,7 +464,7 @@ class Gate:
         self.targets.pop(attempt.seq, None)
         assert attempt.contract
         scheduled = attempt.ticket is None
-        now = time.monotonic()
+        now = time.perf_counter()
         for key in attempt.contract.keys:
             if dependencies := self.dependencies.get(key):
                 dependencies.pop(attempt.seq, None)
@@ -468,7 +488,7 @@ class Gate:
         while self.dirty:
             key = next(iter(self.dirty))
             del self.dirty[key]
-            now = time.monotonic()
+            now = time.perf_counter()
             state = self.states.get(key)
             rejecting = state and state.reject_until > now
             if not rejecting and ((state and state.pause > now) or self._due((key,), now) > now):
