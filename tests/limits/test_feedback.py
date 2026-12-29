@@ -94,11 +94,26 @@ async def test_long_retry_after_and_peers(net, backend):
         with pytest.raises(RetryAfterTooLong) as midway:
             await c.fetch(net.ep, "midway", x)
         assert midway.value.until == excs[0].until
-        await asyncio.sleep(max(0, excs[0].until - perf_counter()) + 0.01)
+        # A Windows loop timer can fire before the precise quota deadline.
+        until = midway.value.until
+        await wait_for(lambda: perf_counter() >= until)
         await c.fetch(net.ep, "resumed", x)
         assert [p for p, t in net.log] == ["busy", "free", "resumed"]
-        assert net.times("resumed")[0] - net.times("busy")[0] >= 0.6
+        assert net.times("resumed")[0] >= until
         clear(gate_of(c))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_excessive_retry_after_without_bindings_is_local(net, backend):
+    net.replies["busy"] = [(503, 60)]
+    async with Client(config=cfg(backend, cap=1), should_retry=lambda *_: True) as client:
+        with pytest.raises(RetryAfterTooLong) as refusal:
+            await client.fetch(net.ep, "busy")
+        assert refusal.value.retry_after == 60
+        assert refusal.value.until >= net.times("busy")[0] + 60
+        assert await client.fetch(net.ep, "next") == "ok"
+        assert not gate_of(client).states
+    assert [path for path, _ in net.log] == ["busy", "next"]
 
 
 async def test_adaptive_bounds_and_ratio(net):

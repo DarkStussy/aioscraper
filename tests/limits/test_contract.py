@@ -13,14 +13,43 @@ from tests.test_calls import MemorySession
 pytestmark = pytest.mark.timeout(15)
 
 
+def test_invalid_limit_description_fails_at_declaration():
+    with pytest.raises(LimitError, match="static rule name"):
+        Limit.every("  ", seconds=1)
+    with pytest.raises(LimitError, match="unknown rule"):
+        Limit("reports", "unknown", 1, 1)
+
+
+async def test_key_budget_rechecked_when_waiter_can_run(net):
+    account = Limit.concurrent("slot", max_in_flight=1).by(1)
+    method = Limit.every("reports", seconds=60).by(1)
+    other = Limit.every("other", seconds=60).by(1)
+    net.wait["owner"] = asyncio.Event()
+    async with Client(max_live_keys=2) as client:
+        gate = gate_of(client)
+        owner = asyncio.create_task(client.fetch(net.ep, "owner", account))
+        await wait_for(lambda: net.counts["owner"])
+        waiting = asyncio.create_task(client.fetch(net.ep, "waiting", (account, method)))
+        await wait_for(lambda: len(gate.waiters) == 1)
+        # Another live window claims the spare key while the account is busy.
+        await client.fetch(net.ep, "other", other)
+        net.wait["owner"].set()
+        await owner
+        with pytest.raises(LimitCapacity):
+            await waiting
+        assert not gate.waiters
+        assert set(gate.states) == {other}
+        assert await client.fetch(net.ep, "next", account) == "ok"
+    assert [path for path, _ in net.log] == ["owner", "other", "next"]
+
+
 async def test_conflict_after_gc_and_private_logs(caplog):
     caplog.set_level(logging.DEBUG)
     s = MemorySession()
     key = "token-not-for-logs"
     async with memory(s) as c:
         await c.fetch(endpoint, "first", pace(key, 0.01))
-        await asyncio.sleep(0.025)
-        assert not gate_of(c).states
+        await wait_for(lambda: not gate_of(c).states)
         for other in (key, "other"):
             with pytest.raises(LimitConflict) as e:
                 await c.fetch(endpoint, "conflict", pace(other, 0.5))
