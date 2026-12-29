@@ -212,3 +212,33 @@ async def test_trust_env_uses_proxy_without_netrc(backend, monkeypatch, tmp_path
             async with Client(config=config(backend, trust_env=True)) as client:
                 assert await Public(client).read("abc") == 7
     assert seen == [("http://origin.invalid/public?key=abc", None, None)]
+
+
+@pytest.mark.parametrize(
+    ("target", "allowed"),
+    [
+        ("https://api.test.com:443/final", True),
+        ("https://:pass@api.test.com/final", False),
+        ("http://api.test.com/final", False),
+        ("https://other.invalid/final", False),
+    ],
+)
+async def test_redirect_origin_uses_effective_port_and_rejects_userinfo(target, allowed):
+    from tests.mocks import make_response
+
+    class Session(MemorySession):
+        def _answer(self, request):
+            if request.url.endswith("/final"):
+                return make_response(b"7")
+            return make_response(status=302, headers={"Location": target})
+
+    session = Session()
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        op = Seller(client, Account("private")).get("go")
+        if allowed:
+            assert await op == 7
+            assert session.paths == ["shops/go", "final"]
+        else:
+            with pytest.raises(api.ApiError):
+                await op
+            assert session.paths == ["shops/go"]

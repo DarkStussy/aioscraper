@@ -96,6 +96,7 @@ class _Parts:
     path: dict[str, str] = field(default_factory=dict)
     params: MultiDict[str | int | float] = field(default_factory=MultiDict[str | int | float])
     hidden: MultiDict[str | int | float] = field(default_factory=MultiDict[str | int | float])
+    secret_items: list[tuple[str, Any]] = field(default_factory=list)
     headers: dict[str, str] = field(default_factory=dict)
     files: dict[str, File] = field(default_factory=dict)
     body: Any = None
@@ -131,7 +132,11 @@ class _Parts:
     def query(self, f: _Field, value: Any) -> None:
         target = self.hidden if f.query.secret else self.params
         values = value if isinstance(value, list) else [value]
+        if f.query.secret:
+            self.secret_items.extend((f.wire, v) for v in values)
         items = [wire_value(f.codec.dump(v, value_type(f.tp))) for v in values]
+        if f.query.secret:
+            self.secret_items.extend((f.wire, v) for v in items)
         if f.query.csv and items:
             target.add(f.wire, ",".join(map(str, items)))
         else:

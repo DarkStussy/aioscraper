@@ -194,17 +194,14 @@ class Endpoint(Generic[P, T]):
         def build_at(base_url: str, account: Any, /, *args: Any, **kw: Any) -> Call[T]:
             check_account(cls.__api_account__, account, name)
             k = "arguments"
-            secrets = Secrets()
+            pieces = _Parts()
+            value: Any = None
             try:
                 bound = sig.bind(None, *args, **kw)
                 bound.apply_defaults()
-                pieces = _Parts()
                 for param in fields:
                     k = param.name
                     value = bound.arguments[k]
-                    if param.query.secret:
-                        values = value if isinstance(value, list) else [value]
-                        secrets = Secrets.collect({}, "", ((k, v) for v in values), None)
                     param.apply(pieces, value)
                 headers = pieces.headers
                 k = "headers"
@@ -213,7 +210,8 @@ class Endpoint(Generic[P, T]):
                 limits = _limits(spec, account, self.limit)
                 k = "auth_segment"
                 url, target, segment = _target(spec, account, "/" + self.path.format_map(pieces.path), pieces, base_url)
-                secrets = Secrets.collect(auth, segment, pieces.hidden.items(), pieces.form or pieces.body)
+                pieces.secret_items.extend(pieces.hidden.items())
+                secrets = Secrets.collect(auth, segment, pieces.secret_items, pieces.form or pieces.body)
                 req = SafeRequest(
                     url,
                     params=pieces.params,
@@ -230,7 +228,8 @@ class Endpoint(Generic[P, T]):
                 )
             except Exception as exc:
                 error = LimitError if isinstance(exc, LimitError) else ValueError
-                cause = secrets.cause(exc)
+                secrets = Secrets.collect({}, "", pieces.secret_items, value)
+                cause = secrets.with_payload(account).cause(exc)
             else:
 
                 async def parse(response: Response) -> Any:

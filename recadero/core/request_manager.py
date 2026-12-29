@@ -903,7 +903,7 @@ class RequestManager:
         # Keep one scheduler lease as for native redirects. Explicitly close intermediate
         # responses before acquiring the next connection, even with a pool of one.
         url = parse_url(request.url, request.params)
-        origin = url.origin()
+        origin = (url.scheme, url.raw_host, url.port)
         for hop in range(request.max_redirects + 1):
             current = await stack.enter_async_context(AsyncExitStack())
             response = await current.enter_async_context(request_ctx)
@@ -912,7 +912,12 @@ class RequestManager:
                 return request, response
             try:
                 target = url.join(URL(location)).with_fragment(None)
-                allowed = target.user is None and target.origin() == origin and "\\" not in location
+                allowed = (
+                    target.user is None
+                    and target.password is None
+                    and (target.scheme, target.raw_host, target.port) == origin
+                    and "\\" not in location
+                )
             except ValueError:
                 return request, response
             if not allowed:

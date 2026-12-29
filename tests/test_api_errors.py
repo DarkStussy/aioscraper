@@ -219,3 +219,75 @@ async def test_decode_cause_with_nested_secrets():
     assert err.value.field == "user"
     assert err.value.__cause__ is not None
     assert err.value.__cause__.__cause__ is None
+
+
+async def test_secret_csv_redacts_each_item_and_encoded_aliases():
+    class Upper(Codec):
+        def dump(self, data, tp):
+            return data.upper()
+
+    class Keys(Seller):
+        __api__ = replace(Seller.__api__, codec=Upper())
+
+        @api.get("items")
+        async def items(self, ids: Annotated[list[str], api.Query(secret=True, csv=True)]) -> int:
+            raise NotImplementedError
+
+    class Session(MemorySession):
+        def _answer(self, request):
+            body = {"message": "invalid one-private", "TWO-PRIVATE": {"value": "two-private"}, "count": 2}
+            return make_response(json.dumps(body).encode(), status=400, url=request.url)
+
+    async with Client(sessionmaker_factory=lambda _: Session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Keys(client, Account("key")).items(["one-private", "two-private"])
+    assert err.value.body["count"] == 2
+    assert "private" not in repr(vars(err.value)).lower()
+    assert "private" not in repr(err.value.__cause__).lower()
+
+
+def test_body_and_form_dump_failures_redact_input_tokens():
+    class Failing(Codec):
+        def dump(self, data, tp):
+            raise ValueError(f"validation failed for {data}")
+
+    class Grant:
+        refresh_token: str
+
+        def __init__(self, value):
+            self.refresh_token = value
+
+        def __repr__(self):
+            return self.refresh_token
+
+    class OAuth(Seller):
+        __api__ = replace(Seller.__api__, codec=Failing())
+
+        @api.post("exchange")
+        async def exchange(self, data: api.Form[Grant]) -> int:
+            raise NotImplementedError
+
+        @api.post("request")
+        async def request(self, data: api.Body[dict[str, str]]) -> int:
+            raise NotImplementedError
+
+    user = Account("client")
+    with pytest.raises(ValueError, match="exchange") as err:
+        OAuth.exchange(user, Grant("private-grant"))
+    assert "private-grant" not in repr(err.value.__cause__)
+    with pytest.raises(ValueError, match="request") as err:
+        OAuth.request(user, {"refresh_token": "private-grant"})
+    assert "private-grant" not in repr(err.value.__cause__)
+
+
+async def test_http_cause_redacts_normalized_secret_query():
+    class Session(MemorySession):
+        def _answer(self, request):
+            return make_response(b"denied", status=401, url=request.url)
+
+    async with Client(sessionmaker_factory=lambda _: Session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Private(client, Account("key")).items("abc/def=", {})
+    assert isinstance(err.value.__cause__, HTTPException)
+    assert "abc" not in repr(err.value.__cause__)
+    assert "denied" in repr(err.value.__cause__)
