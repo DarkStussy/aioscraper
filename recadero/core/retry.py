@@ -60,8 +60,8 @@ class RetryPolicy:
             return None
 
         if retry_after := parse_retry_after(exc):
-            if retry_after > self._max_retry_after:
-                raise RetryAfterTooLong(retry_after, monotonic() + retry_after)
+            if error := RetryAfterTooLong.if_excessive(retry_after, self._max_retry_after, monotonic()):
+                raise error
             return retry_after
 
         return round(self._delay_factory(retries + 1), 6)

@@ -6,6 +6,7 @@ from typing import Callable
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
+from recadero import RetryAfterTooLong
 from recadero.exceptions import (
     ConnectionFailed,
     HTTPException,
@@ -27,6 +28,7 @@ def _http_exception(headers=None) -> HTTPException:
 # factories rather than instances: each test adds a note to the exception it gets
 EXCEPTIONS = (
     pytest.param(_http_exception, id="http"),
+    pytest.param(partial(RetryAfterTooLong, 60, 120), id="retry-after-too-long"),
     # the aiohttp backend passes the response headers straight through
     pytest.param(partial(_http_exception, CIMultiDictProxy(CIMultiDict([("X-Trace", "1")]))), id="http-multidict"),
     pytest.param(partial(ResponseTooLarge, URL, "GET", 1024), id="too-large"),

@@ -58,7 +58,10 @@ the same functions in reverse order.
   :ref:`a stream can only be consumed once <response-body>`.
 - HTTP statuses of ``400`` and above and blocked redirects on writes raise
   :class:`HTTPException <recadero.exceptions.HTTPException>`.
-  Uncaught exceptions go through the :ref:`retry policy <retry-config>`
+  A :ref:`server delay above the wait policy <retry-after>` can raise
+  ``RetryAfterTooLong`` before the status check. Catch it separately from
+  ``HTTPException``. Recadero never retries ``LimitError`` or its subclasses.
+  Other uncaught exceptions go through the :ref:`retry policy <retry-config>`
   before reaching the caller or error handler.
 - Return a response to the parser or callback. If the outermost middleware
   returns ``None``, ``fetch`` raises ``RecaderoError``. A scheduled request skips
@@ -76,8 +79,9 @@ Preserve the request's limit bindings. A response to another request can
 pause a shared key during middleware or a wait for a connection.
 Recadero checks again before writing. If paused, it returns the reservation
 and runs the chain again after the pause. Setup code must tolerate this.
-If a streaming upload has yielded data before the first write, Recadero
-fails the call to avoid replaying a potentially exhausted stream.
+If a pause intervenes while reading a streaming upload before the first
+write, Recadero fails the call to avoid replaying a potentially exhausted
+stream. Uploads whose headers have already gone out can finish.
 
 Recadero signals the pause through ``call_next`` with an internal
 ``BaseException``. Let it propagate. An ``except Exception`` block leaves
@@ -85,8 +89,10 @@ it alone, and ``finally`` blocks and async context managers still run.
 You can use ``asyncio.TaskGroup`` around ``call_next``. If cleanup raises a
 new exception, the retry policy handles it as a failure.
 
-Dispatch a limited attempt only once. A second dispatch raises ``LimitError``.
-Use the retry policy to obtain fresh capacity for another attempt.
+Dispatch a limited attempt only once and await it inside the middleware.
+A second dispatch or a saved ``call_next`` used after the reservation has
+ended raises ``LimitError``. Schedule a separate request for a background
+cache refresh. Use the retry policy to obtain capacity for a retry.
 
 Sharing data with the callback
 ------------------------------

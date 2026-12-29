@@ -65,6 +65,8 @@ async def net():
         busy[k] += 1
         peak[k] = max(peak[k], busy[k])
         try:
+            if r.method == "POST":
+                await r.read()
             if k in wait:
                 await wait[k].wait()
             if "delay" in r.query:
@@ -84,6 +86,7 @@ async def net():
 
     app = web.Application()
     app.router.add_get("/{x:.*}", handler)
+    app.router.add_post("/{x:.*}", handler)
     async with TestServer(app, host="127.0.0.1") as server:
 
         def ep(path, limits=(), delay=0, **opts):

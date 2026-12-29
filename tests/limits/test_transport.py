@@ -233,15 +233,17 @@ async def test_streaming_post_spacing():
     assert arrivals[1][1] - arrivals[0][1] >= 0.147, arrivals
 
 
+@pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize(("seconds", "error_type"), [(60, RetryAfterTooLong), (1, HTTPException)])
-async def test_pause_while_stream_waits_for_first_chunk(seconds, error_type):
+async def test_pause_while_stream_waits_for_first_chunk(seconds, error_type, empty):
     ready, release = asyncio.Event(), asyncio.Event()
     uploads = []
 
     async def stream():
         ready.set()
         await release.wait()
-        yield b"data"
+        if not empty:
+            yield b"data"
 
     async def handler(request):
         if request.path == "/pause":
@@ -287,3 +289,95 @@ async def test_redirect_consumes_one_slot_in_window(net, backend):
         await client.fetch(net.ep, "final", key)
     assert [path for path, _ in net.log] == ["redirect", "dest", "next", "final"]
     assert net.times("final")[0] - net.times("redirect")[0] >= 0.497
+
+
+async def test_continue_must_finish_sent_upload(net):
+    net.replies["stop"] = [(429, 60)]
+    key = Limit.concurrent("upload", max_in_flight=2).by(1)
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def stream():
+        ready.set()
+        await resume.wait()
+        yield b"data"
+
+    async with Client(config=cfg("aiohttp")) as c:
+        job = asyncio.create_task(
+            c.fetch(net.ep, "post", key, method="POST", data=stream(), headers={"Expect": "100-continue"})
+        )
+        await ready.wait()
+        await wait_for(lambda: bool(net.log))
+        assert net.log[0][0] == "post"
+        with pytest.raises(RetryAfterTooLong):
+            await c.fetch(net.ep, "stop", key)
+        resume.set()
+        assert await job == "ok"
+
+
+@pytest.mark.parametrize("lib", [aiohttp, httpx, httpx2], ids=lambda lib: lib.__name__)
+async def test_borrowed_hooks_cannot_delay_pause(net, lib):
+    net.replies["stop"] = [(429, 60)]
+    key = Limit.concurrent("x", max_in_flight=2).by(1)
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def after(r):
+        if r.status_code == 429:
+            ready.set()
+            await resume.wait()
+
+    traces = []
+
+    async def hook(r):
+        async def trace(event, info):
+            traces.append(event)
+
+        r.extensions["trace"] = trace
+
+    async def mw(req, handler):
+        res = await handler(req)
+        if res.status == 429:
+            ready.set()
+            await resume.wait()
+        return res
+
+    session = (
+        aiohttp.ClientSession(middlewares=[mw])
+        if lib is aiohttp
+        else lib.AsyncClient(trust_env=False, event_hooks={"request": [hook], "response": [after]})
+    )
+    async with session, Client(http_client=session, config=cfg(lib.__name__)) as c:
+        job = asyncio.create_task(c.fetch(net.ep, "stop", key))
+        await ready.wait()
+        try:
+            async with asyncio.timeout(0.5):
+                with pytest.raises(RetryAfterTooLong):
+                    await c.fetch(net.ep, "peer", key)
+        finally:
+            resume.set()
+            await asyncio.gather(job, return_exceptions=True)
+    assert net.counts == Counter(stop=1)
+    if not isinstance(session, aiohttp.ClientSession):
+        assert session.event_hooks["request"] == [hook]
+        assert any(name.endswith(".send_request_headers.complete") for name in traces)
+
+
+@pytest.mark.parametrize("lib", [aiohttp, httpx, httpx2], ids=lambda lib: lib.__name__)
+async def test_borrowed_404_is_not_transport_failure(net, lib):
+    net.replies["fail"] = [(404, None)]
+    key = Limit.adaptive("x", initial_seconds=0.04).by(1)
+
+    async def check(r):
+        r.raise_for_status()
+
+    session = (
+        aiohttp.ClientSession(raise_for_status=True)
+        if lib is aiohttp
+        else lib.AsyncClient(trust_env=False, event_hooks={"response": [check]})
+    )
+    async with session, Client(http_client=session, config=cfg(lib.__name__)) as c:
+        error = aiohttp.ClientResponseError if lib is aiohttp else lib.HTTPStatusError
+        with pytest.raises(error):
+            await c.fetch(net.ep, "fail", key, retryable=False)
+        interval = gate_of(c).states[key].interval
+        await c.fetch(net.ep, "ok", key)
+        assert interval == pytest.approx(0.04)

@@ -1,12 +1,13 @@
 import asyncio
 import logging
-from typing import Any, cast
+from typing import Any, cast, get_type_hints
 
 import pytest
 
 from recadero import Client, Limit, LimitCapacity, LimitConflict, LimitError, Recadero
 from tests.helpers import wait_for
 from tests.limits.helpers import CFG, cfg, check_spacing, endpoint, gate_of, memory, pace
+from tests.mocks import make_response
 from tests.test_calls import MemorySession
 
 pytestmark = pytest.mark.timeout(15)
@@ -203,3 +204,63 @@ async def test_async_rule_is_rejected_without_leaking_a_coroutine():
         with pytest.raises(LimitError, match="synchronous"):
             await client.fetch(endpoint, "bad")
     assert not session.paths
+
+
+@pytest.mark.parametrize("backend", ["aiohttp", "httpx", "httpx2"])
+async def test_cache_background_must_not_bypass_limit(net, backend):
+    key = Limit.every("report", seconds=10).by(42)
+    jobs = []
+    finished, resume = asyncio.Event(), asyncio.Event()
+
+    async def cache_callback():
+        finished.set()
+
+    async def produce(schedule_request, fetch):
+        r = net.ep("background", key).request
+        r.callback = cache_callback
+        await schedule_request(r)
+        await finished.wait()
+        await fetch(net.ep, "other", key)
+        resume.set()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+    a = Recadero(produce, config=cfg(backend))
+
+    @a.middleware
+    def cache():
+        async def cached(call_next, request):
+            if request.url.endswith("background"):
+
+                async def refresh():
+                    await resume.wait()
+                    return await call_next(request)
+
+                jobs.append(asyncio.create_task(refresh()))
+                return make_response(b"cached")
+            return await call_next(request)
+
+        return cached
+
+    async with a:
+        await a.wait(timeout=2)
+    assert [p for p, _ in net.log] == ["other"]
+    assert len(jobs) == 1
+    assert isinstance(jobs[0].exception(), LimitError)
+
+
+async def test_rule_cannot_mutate_limit_silently(net):
+    key = Limit.every("report", seconds=10).by(42)
+
+    def rule(r):
+        r.limit = key
+        return ()
+
+    async with Client(config=cfg("aiohttp"), rule=rule) as c:
+        with pytest.raises(LimitError):
+            await c.fetch(net.ep, "r1")
+        assert not net.log
+
+
+@pytest.mark.parametrize("kind", [Client, Recadero])
+def test_type_hints(kind):
+    get_type_hints(kind.__init__)

@@ -67,6 +67,9 @@ class PendingQueue:
         self._items: OrderedDict[int, Attempt] = OrderedDict()
         self._space = asyncio.Semaphore(size)
 
+    def __iter__(self) -> Iterator[Attempt]:
+        return iter(self._items.values())
+
     def full(self) -> bool:
         return self._space.locked()
 
@@ -104,6 +107,16 @@ class ReadyQueue:
 
     def __len__(self) -> int:
         return (len(self._direct) if self._direct else 0) + (len(self._scheduled) if self._scheduled else 0)
+
+    def __iter__(self) -> Iterator[Attempt]:
+        for heap in (self._scheduled, self._direct):
+            if heap:
+                yield from heap
+
+    def discard(self, attempt: Attempt):
+        heap = self._scheduled if attempt.ticket is None else self._direct
+        if heap:
+            heap.discard(attempt)
 
     def put(self, attempt: Attempt) -> bool:
         if attempt.ticket is None:
@@ -183,6 +196,13 @@ class RequestQueue:
             attempt = self.delayed.pop()
             if not attempt.cancelled:
                 self.put(attempt)
+
+    def take_matching(self, binding) -> list[Attempt]:
+        self._promote()
+        matches = [a for a in self._ready if a.contract and binding in a.contract.keys]
+        for attempt in matches:
+            self._ready.discard(attempt)
+        return matches
 
     def peek_ready(self) -> Attempt | None:
         self._promote()

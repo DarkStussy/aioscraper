@@ -1,12 +1,16 @@
 """Immutable limit descriptions shared by endpoints and client rules."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, ForwardRef, Self
 
 from recadero.exceptions import RecaderoError
 
 if TYPE_CHECKING:
     from recadero.types.session import Request
+else:
+    # Request imports Limits. Resolve the name in its defining module when
+    # callers introspect a Rule annotation on Client or Recadero.
+    Request = ForwardRef("Request", module="recadero.types.session")
 
 
 DEFAULT_MAX_LIVE_KEYS = 100_000
@@ -35,6 +39,15 @@ class RetryAfterTooLong(LimitError):
         self.retry_after = seconds
         self.until = until
         super().__init__(f"Retry-After {seconds:g}s exceeds the wait policy (monotonic deadline {until:.6f})")
+
+    def __reduce__(self):
+        return type(self), (self.retry_after, self.until), self.__dict__
+
+    @classmethod
+    def if_excessive(cls, delay: float | None, maximum: float, now: float) -> Self | None:
+        if delay is not None and delay > maximum:
+            return cls(delay, now + delay)
+        return None
 
 
 def _positive(value, *, integer=False):
@@ -142,4 +155,4 @@ class Bound:
 
 
 Limits = Bound | tuple[Bound, ...]
-Rule = Callable[["Request"], Limits]
+Rule = Callable[[Request], Limits]

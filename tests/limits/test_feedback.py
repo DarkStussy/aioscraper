@@ -242,3 +242,40 @@ async def test_adaptive_multiplier_and_interrupted_streak(net):
         assert gate_of(client).states[a].interval == pytest.approx(0.03)
     times = net.times("error", "success")
     assert min(y - x for x, y in itertools.pairwise(times)) >= 0.057
+
+
+@pytest.mark.parametrize("handlers", [0, 2])
+async def test_scheduled_refusals_cross_full_fifo_once(net, handlers):
+    from recadero.config import SchedulerConfig
+    from recadero.core.session.aiohttp import AiohttpSession
+    from tests.manager import make_manager
+
+    manager = make_manager(
+        sessionmaker=AiohttpSession,
+        scheduler_config=SchedulerConfig(concurrent_requests=1, concurrent_handlers=handlers),
+    )
+    net.wait["busy"] = asyncio.Event()
+    net.replies["busy"] = [(503, 900)]
+    key = Limit.concurrent("slot", max_in_flight=4).by(1)
+    errors = []
+
+    async def failed(exc):
+        errors.append(exc)
+
+    manager.start_listening()
+    try:
+        for path in ("busy", "pending", "routing", "queued"):
+            request = net.ep(path, key).request
+            request.errback = failed
+            await manager.sender(request)
+        await wait_for(lambda: net.counts["busy"] and manager._routing is not None)
+        net.wait["busy"].set()
+        await asyncio.wait_for(manager.wait(), 1)
+        assert [path for path, _ in net.log] == ["busy"]
+        assert len(errors) == 4
+        assert all(isinstance(exc, RetryAfterTooLong) for exc in errors)
+        assert len({exc.until for exc in errors}) == 1
+        assert manager._queue._available == (handlers + 1 if handlers else None)
+        clear(manager._gate)
+    finally:
+        await manager.close()

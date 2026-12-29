@@ -1,6 +1,6 @@
+from collections.abc import AsyncIterable
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Callable
 
 from aiohttp import (
     ClientConnectionError,
@@ -32,7 +32,7 @@ from recadero.exceptions import ClientException, ConnectionFailed, DNSError, Pro
 from recadero.types import Request, Response
 
 from ._errors import classify_tls, client_errors, deadline_for, guard_stream, within_deadline
-from .base import BaseRequestContextManager, BaseSession, resolve_client_ownership
+from .base import BaseRequestContextManager, BaseSession, TransportSignals, resolve_client_ownership
 
 
 def classify(exc: BaseException) -> type[ClientException] | None:
@@ -68,7 +68,7 @@ class _RequestTrace(TraceConfig):
 
     def __init__(self):
         super().__init__()
-        self.pending: ContextVar[tuple[Callable, Callable] | None] = ContextVar("recadero_trace", default=None)
+        self.pending: ContextVar[TransportSignals | None] = ContextVar("recadero_trace", default=None)
         self.on_request_headers_sent.append(self.headers)
         self.on_request_chunk_sent.append(self.chunk)
         self.freeze()
@@ -81,16 +81,27 @@ class _RequestTrace(TraceConfig):
 
     async def headers(self, session, context, params):
         if context.signal and params.method != "CONNECT":
-            before_write, sent = context.signal
-            before_write()
-            # With a body aiohttp may buffer headers until its first write.
-            if not params.headers.get("Transfer-Encoding") and params.headers.get("Content-Length", "0") == "0":
-                sent()
+            context.signal.before_write()
+            # Expect flushes the headers before reading the body. Otherwise
+            # aiohttp can coalesce them with the first chunk, or even EOF.
+            if params.headers.get("Expect", "").lower() == "100-continue" or (
+                not params.headers.get("Transfer-Encoding") and params.headers.get("Content-Length", "0") == "0"
+            ):
+                context.signal.sent()
 
     async def chunk(self, session, context, params):
-        if context.signal and params.chunk:
-            context.signal[0](body_started=True)
-            context.signal[1]()
+        if context.signal:
+            context.signal.before_write(body_started=True)
+            context.signal.sent()
+
+
+async def _watch_eof(body, signal: TransportSignals):
+    # An empty async iterable never triggers on_request_chunk_sent. On
+    # exhaustion the writer immediately flushes its buffered headers.
+    async for chunk in body:
+        yield chunk
+    signal.before_write(body_started=True)
+    signal.sent()
 
 
 class AiohttpRequestContextManager(BaseRequestContextManager):
@@ -108,7 +119,8 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
         self._max_body_size = max_body_size
         self._session_timeout = session_timeout
 
-    signal: tuple[_RequestTrace, Callable, Callable, Callable] | None = None
+    trace: _RequestTrace | None = None
+    signal: TransportSignals | None = None
 
     async def __aenter__(self) -> Response:
         """Send the request and wrap what aiohttp returns in a :class:`Response`."""
@@ -117,8 +129,9 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
             async with within_deadline(deadline, self._request.url, self._request.method):
                 if self.signal is None:
                     return await self._send(deadline)
-                trace, before_write, sent, _ = self.signal
-                token = trace.pending.set((before_write, sent))
+                trace = self.trace
+                assert trace is not None
+                token = trace.pending.set(self.signal)
                 try:
                     return await self._send(deadline)
                 finally:
@@ -128,16 +141,18 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
         # aiohttp catches disconnects outside the middleware chain and can silently
         # replay PUT and DELETE. Translate them here so only Recadero decides on retries.
         try:
-            response = await handler(request)
+            return await handler(request)
         except (ClientOSError, ServerDisconnectedError) as exc:
             if isinstance(exc, ClientConnectorError):
                 # aiohttp already excludes connector errors, including DNS, TLS and proxy failures.
                 raise
             raise ConnectionFailed(self._request.url, self._request.method, str(exc) or type(exc).__name__) from exc
 
-        if self.signal is not None:
-            self.signal[2]()
-            self.signal[3](response.status, response.headers)
+    async def _observe_headers(self, request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+        response = await handler(request)
+        assert self.signal is not None
+        self.signal.sent()
+        self.signal.feedback(response.status, response.headers)
         return response
 
     async def _send(self, deadline: float | None) -> Response:
@@ -154,14 +169,19 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
                 form.add_field(name, file.value, filename=file.name, content_type=file.content_type)
 
             data = form
+        elif self.signal is not None and isinstance(data, AsyncIterable):
+            data = _watch_eof(data, self.signal)
 
+        # Keep disconnect handling outside the borrowed middleware chain.
+        # Observe headers inside it, before a response can be delayed or lost.
+        middlewares = [self._send_once, *self._session._middlewares]
+        if self.signal is not None:
+            middlewares.append(self._observe_headers)
         response = await self._exit_stack.enter_async_context(
             self._session.request(
                 url=self._request.url,
                 method=self._request.method,
-                # Per-request middleware replaces the session chain. Preserve a
-                # borrowed client's middleware without modifying the shared session.
-                middlewares=(self._send_once, *self._session._middlewares),
+                middlewares=middlewares,
                 params=self._request.params,
                 data=data,
                 json=self._request.json_data,
@@ -257,7 +277,8 @@ class AiohttpSession(BaseSession):
         if self._trace is None:
             self._trace = _RequestTrace()
             self._session.trace_configs.append(self._trace)
-        ctx.signal = self._trace, before_write, sent, feedback
+        ctx.trace = self._trace
+        ctx.signal = TransportSignals(before_write, sent, feedback)
 
     async def close(self):
         if self._trace is not None and self._trace in self._session.trace_configs:

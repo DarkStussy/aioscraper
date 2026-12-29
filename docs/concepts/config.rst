@@ -127,14 +127,17 @@ definition raises ``LimitConflict`` with both descriptions, even across IDs.
 The scheduler reserves every place together before rebuilding the endpoint
 and running middleware. A failure before transport returns the reservation.
 Each retry must obtain fresh capacity. A rule must be synchronous and
-may run more than once per attempt.
+may run more than once per attempt. Return additional bindings from the
+rule. Assigning to ``request.limit`` inside it raises ``LimitError``.
 
 Intervals and windows start at the first header write observed by the
 backend. HTTPX and HTTPX2 report completion of the header write. For
 aiohttp, Recadero adds a trace even on borrowed sessions and uses the
-first nonempty body chunk when headers may be buffered. With no signal,
-the reservation lasts until response headers, a transport error or
-cancellation. TCP and server scheduling can change observed arrival times.
+first body write when headers may be buffered. For an empty asynchronous
+stream this can be the end of the stream. With ``Expect: 100-continue``,
+headers go out before the body. With no signal, the reservation lasts
+until response headers, a transport error or cancellation. TCP and server
+scheduling can change observed arrival times.
 Redirects follow the same HTTP policy as other requests. Automatic hops
 share the original charge. To count each hop, disable automatic redirects
 and schedule the next request explicitly.
@@ -299,8 +302,8 @@ Automatic redirects can also repeat a write. When the method is outside
 GET, HEAD, OPTIONS and TRACE and replay is forbidden, Recadero disables
 automatic redirects. A 301, 302, 303, 307 or 308 raises ``HTTPException``
 in this case. Setting ``allow_redirects=False`` explicitly still returns the
-3xx response to the parser or callback. Middleware that calls ``call_next``
-twice or a custom transport can still send multiple requests. Check the
+3xx response to the parser or callback. A custom transport or middleware
+on an unlimited request can still send multiple requests. Check the
 retry settings of any authentication hooks or middleware on a borrowed
 client too. A disconnect can leave the outcome of a write unknown.
 
@@ -384,6 +387,13 @@ SSL, proxy, environment and redirect settings. Recadero still enforces
 the configured concurrency, rate limits, retries and body limits.
 Per-request options such as ``Request.timeout`` still apply.
 
+Recadero observes responses before aiohttp session middleware and HTTPX
+response hooks return. It temporarily adds a trace configuration to aiohttp
+and, when HTTPX request hooks are present, a final request hook to preserve
+both the application's trace and limit accounting. Configure hooks before
+starting the client. A custom transport that omits trace events can delay
+feedback until it returns control to Recadero.
+
 Choose either ``http_client`` or ``sessionmaker_factory``. A custom factory
 manages its own client. The lower-level
 :func:`get_sessionmaker <recadero.core.session.factory.get_sessionmaker>`
@@ -417,8 +427,9 @@ Body buffering
 --------------
 
 By default, Recadero reads the entire body before calling the callback.
-The retry policy covers connection failures during that read, and the
-adaptive limiter measures latency through the final byte.
+The retry policy covers connection failures during that read. The adaptive
+limiter uses the response status before the read starts. A later body
+failure does not change the feedback for that attempt.
 
 Set ``SESSION_BUFFER_BODY=false`` for the session or ``buffer_body=False``
 on a single request to leave the stream open for the callback.

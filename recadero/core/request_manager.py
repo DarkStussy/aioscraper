@@ -73,6 +73,7 @@ class _TransportGuard:
         self.owner = owner
         self.attempt = attempt
         self.lease = lease
+        self.status: int | None = None
         self.observed = False
         self.prevented = False
         self.rejection: LimitError | None = None
@@ -81,6 +82,8 @@ class _TransportGuard:
         if self.lease.sent_at:
             return
         self.prevented = True
+        if self.lease.released:
+            raise LimitError("call_next used outside its limited attempt")
         if self.owner._stopped or self.attempt.cancelled:
             raise asyncio.CancelledError
         try:
@@ -100,6 +103,7 @@ class _TransportGuard:
     def feedback(self, status, headers):
         # Record early, before user response hooks or raise_for_status can fail.
         # Raising inside a trace here would leave a response without an owner.
+        self.status = status
         if not self.observed and status in (429, 503):
             self.observed = True
             try:
@@ -123,14 +127,14 @@ class _TransportGuard:
         # exceptions expose the same headers directly on the exception.
         source = getattr(exc, "response", exc)
         code = getattr(source, "status_code", getattr(source, "status", None))
-        if code in (429, 503):
+        if isinstance(code, int) and code > 0:
             self.feedback(code, getattr(source, "headers", None) or {})
             if self.rejection is not None:
                 raise self.rejection from exc
 
     def finish(self):
         if not self.observed and not self.prevented:
-            self.lease.outcome(None, None)
+            self.lease.outcome(self.status, None)
 
 
 def _check_reservation(attempt: Attempt):
@@ -376,6 +380,8 @@ class RequestManager:
         self._queue = RequestQueue(scheduler_config, config.execution.shutdown_check_interval)
         self._gate = Gate(self._queue, max_live_keys, config.session.retry.max_retry_after)
         self._queue.on_capacity = self._gate.resume
+        self._gate.on_rejection = self._reject_waiting
+        self._routing: Attempt | None = None
         self._rule = rule
         self._admission_slots = _AdmissionSlots(scheduler_config.ready_queue_max_size)
         self._tickets = Tickets(self._admission_slots.release)
@@ -425,9 +431,15 @@ class RequestManager:
         if contract is None and (self._rule is not None or type(request.limit) is not tuple or request.limit):
             contract = resolve(self._rule, request)
             self._gate.register(contract)
-        if contract and ticket is not None and not delay:
+        rejection = None
+        if contract and not delay:
             # Even a full admission queue cannot postpone a known refusal.
-            self._gate.check_pause(contract, monotonic())
+            try:
+                self._gate.check_pause(contract, monotonic())
+            except RetryAfterTooLong as exc:
+                if ticket is not None:
+                    raise
+                rejection = exc
         # Taken before the slot is acquired: waiting for admission must not extend the delay.
         retry_blocked = not self._retry_policy.is_retryable(request)
         slots = self._admission_slots
@@ -445,6 +457,7 @@ class RequestManager:
             request=request,
             contract=contract,
             holds_slot=holds_slot,
+            limit_error=rejection,
             retries=retries,
             retry_blocked=retry_blocked,
             call=call,
@@ -544,6 +557,7 @@ class RequestManager:
             self._queue.put(attempt)
             return
 
+        self._routing = attempt
         try:
             if ticket is not None and self._pending.full():
                 if not await ticket.wait_for(self._pending.put(attempt)):
@@ -553,7 +567,7 @@ class RequestManager:
                 await self._pending.put(attempt)
         except BaseException:
             attempt.release_permit()
-            if ticket is None:
+            if ticket is None and attempt.limit_error is None:
                 # The FIFO never took ownership of the handler reservation.
                 self._queue.release()
             raise
@@ -562,12 +576,51 @@ class RequestManager:
                 # A put can win the race with cancellation of its timeout.
                 attempt.release_permit()
                 self._pending.discard(attempt)
+            elif attempt.limit_error is not None:
+                # The refusal has already taken over the handler reservation.
+                self._pending.discard(attempt)
             elif ticket is not None:
                 ticket.queued(attempt, self._pending.discard)
         finally:
+            self._routing = None
             self._admission_slots.release(attempt)
 
         self._start_next()
+
+    def _reject_waiting(self, binding, until: float):
+        """Latch the refusal before the listener can block behind a full FIFO."""
+        if self._stopped:
+            return
+        remaining = max(0, until - monotonic())
+        waiting = self._queue.take_matching(binding)
+        waiting.extend(self._gate.take_waiting(binding))
+        for attempt in tuple(self._pending):
+            if attempt.contract and binding in attempt.contract.keys:
+                self._pending.discard(attempt)
+                attempt.release_permit()
+                if attempt.ticket is None:
+                    self._queue.release()
+                waiting.append(attempt)
+        routing = self._routing
+        if routing and routing.limit_error is None and routing.contract and binding in routing.contract.keys:
+            # Only the listener can finish its outstanding semaphore acquire.
+            routing.release_permit()
+            routing.limit_error = RetryAfterTooLong(remaining, until)
+            if routing.ticket is None:
+                self._queue.release()
+                self._refuse(routing, routing.limit_error)
+            elif not routing.cancelled:
+                self._stats.request_failed()
+                routing.ticket.abort(routing.limit_error)
+        for attempt in waiting:
+            if attempt.cancelled:
+                continue
+            error = RetryAfterTooLong(remaining, until)
+            if attempt.ticket is None and not self._queue.allows_scheduled:
+                attempt.limit_error = error
+                self._queue.put(attempt)
+            else:
+                self._refuse(attempt, error)
 
     def _refuse(self, attempt: Attempt, error: LimitError):
         """Resolve a known rejection without competing for an HTTP connection."""
@@ -576,8 +629,7 @@ class RequestManager:
         if attempt.ticket is not None:
             attempt.ticket.fail(error)
             return
-        # The listener selected this scheduled head while handler capacity
-        # was available. No await can have consumed that capacity in between.
+        # The caller checked handler capacity in this event-loop turn.
         if not self._queue.reserve(attempt):
             raise RuntimeError("handler capacity changed during admission")
         coro = self._deliver_refusal(attempt, error)
@@ -774,12 +826,15 @@ class RequestManager:
     def _build_handler(self, stack: AsyncExitStack, attempt: Attempt) -> RequestHandler:
         "Compose the middleware chain around the innermost dispatch."
         sent = False
+        reservation = attempt.lease
 
         async def dispatch(request: Request) -> Response | None:
             # The pause can start while a middleware awaits too. An attempt already sent goes on,
             # with whatever its middlewares send again: running the chain anew would repeat it. One
             # held back sends nothing until the chain runs again, for the same reason.
             nonlocal sent
+            if reservation is not None and (reservation.released or attempt.lease is not reservation):
+                raise LimitError("call_next used outside its limited attempt")
             if self._stopped or attempt.cancelled:
                 raise asyncio.CancelledError
             if attempt.held:
@@ -820,8 +875,8 @@ class RequestManager:
 
     def _check_retry_delay(self, response: Response):
         delay = retry_after_seconds(response.status, response.headers)
-        if delay and delay > self._gate.max_retry_after:
-            raise RetryAfterTooLong(delay, monotonic() + delay)
+        if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, monotonic()):
+            raise error
 
     async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
         try:
@@ -1082,7 +1137,7 @@ class RequestManager:
             if attempt is None:
                 await self._queue.wait()
             elif not attempt.cancelled:
-                if admitted is None and attempt.contract and self._gate.park(attempt):
+                if admitted is None and attempt.limit_error is None and attempt.contract and self._gate.park(attempt):
                     del attempt
                     continue
                 del admitted

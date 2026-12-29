@@ -28,7 +28,7 @@ from ._errors import (
     guard_stream,
     within_deadline,
 )
-from .base import BaseRequestContextManager, BaseSession, resolve_client_ownership
+from .base import BaseRequestContextManager, BaseSession, TransportSignals, resolve_client_ownership
 from .factory import HttpxClient
 
 if TYPE_CHECKING:
@@ -141,6 +141,35 @@ def _check_supported(request: Request, backend: str, max_redirects: int):
         )
 
 
+class _Trace:
+    """Observe httpcore events without replacing an application's trace."""
+
+    def __init__(self, signal: TransportSignals, previous):
+        self.signal = signal
+        self.previous = previous
+        self.tunnel = False
+
+    async def __call__(self, event, info):
+        if event.endswith(".send_request_headers.started"):
+            self.tunnel = getattr(info.get("request"), "method", None) == b"CONNECT"
+        elif event.endswith(".send_request_headers.complete") and not self.tunnel:
+            self.signal.sent()
+        elif event.endswith(".receive_response_headers.complete") and not self.tunnel:
+            # HTTP/1 returns (version, status, reason, headers), HTTP/2
+            # returns (status, headers). Read before response hooks.
+            result = info.get("return_value")
+            if isinstance(result, tuple) and len(result) in (2, 4):
+                status = result[0] if event.startswith("http2.") else result[1]
+                headers = {}
+                if status in (429, 503):
+                    headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in result[-1]}
+                self.signal.feedback(status, headers)
+        if self.previous is not None:
+            await self.previous(event, info)
+        if event.endswith(".send_request_headers.started") and not self.tunnel:
+            self.signal.before_write()
+
+
 class BaseHttpxRequestContextManager(BaseRequestContextManager):
     """Sends one request through an httpx-compatible client.
 
@@ -166,7 +195,7 @@ class BaseHttpxRequestContextManager(BaseRequestContextManager):
         self._max_body_size = max_body_size
         self._session_timeout = session_timeout
 
-    signal: tuple[Callable, Callable, Callable] | None = None
+    signal: TransportSignals | None = None
 
     async def __aenter__(self) -> Response:
         """Send the request and wrap what httpx returns in a :class:`Response`."""
@@ -194,30 +223,11 @@ class BaseHttpxRequestContextManager(BaseRequestContextManager):
             timeout=self._request.timeout if self._request.timeout is not None else self._binding.use_client_default,
         )
         if self.signal is not None:
-            before_write, sent, feedback = self.signal
-            previous = request.extensions.get("trace")
-            tunnel = False
-
-            async def trace(event, info):
-                nonlocal tunnel
-                if event.endswith(".send_request_headers.started"):
-                    tunnel = getattr(info.get("request"), "method", None) == b"CONNECT"
-                elif event.endswith(".send_request_headers.complete") and not tunnel:
-                    sent()
-                elif event.endswith(".receive_response_headers.complete") and not tunnel:
-                    # httpcore HTTP/1 returns (version, status, reason, headers),
-                    # HTTP/2 returns (status, headers). Read before response hooks.
-                    result = info.get("return_value")
-                    if isinstance(result, tuple) and len(result) in (2, 4):
-                        status = result[0] if event.startswith("http2.") else result[1]
-                        if status in (429, 503):
-                            feedback(status, {k.decode("latin1").lower(): v.decode("latin1") for k, v in result[-1]})
-                if previous is not None:
-                    await previous(event, info)
-                if event.endswith(".send_request_headers.started") and not tunnel:
-                    before_write()
-
-            request.extensions["trace"] = trace
+            # HTTPX copies extensions across redirects. A borrowed client's
+            # request hooks may install a new trace before each hop.
+            if self._client.event_hooks["request"]:
+                request.extensions["recadero.signals"] = self.signal
+            request.extensions["trace"] = _Trace(self.signal, request.extensions.get("trace"))
         # without stream=True httpx buffers the whole body inside send(), before any limit applies
         response = await self._client.send(
             request,
@@ -315,8 +325,23 @@ class BaseHttpxSession(BaseSession):
             max_redirects=DEFAULT_MAX_REDIRECTS,
         )
 
+    async def _after_request_hooks(self, request):
+        signal = request.extensions.get("recadero.signals")
+        previous = request.extensions.get("trace")
+        if isinstance(signal, TransportSignals) and not isinstance(previous, _Trace):
+            request.extensions["trace"] = _Trace(signal, previous)
+
     def watch(self, ctx, before_write, sent, feedback):
-        ctx.signal = before_write, sent, feedback
+        hooks = self._client.event_hooks["request"]
+        if hooks and self._after_request_hooks not in hooks:
+            hooks.append(self._after_request_hooks)
+        ctx.signal = TransportSignals(before_write, sent, feedback)
+
+    async def close(self):
+        hooks = self._client.event_hooks["request"]
+        if self._after_request_hooks in hooks:
+            hooks.remove(self._after_request_hooks)
+        await super().close()
 
     def make_request(self, request: Request) -> BaseHttpxRequestContextManager:
         """Create a request context manager coupled with the shared client.

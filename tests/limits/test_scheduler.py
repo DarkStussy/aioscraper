@@ -1,12 +1,14 @@
 import asyncio
+import gc
 import random
+import time
 from collections import Counter
 from time import monotonic
 from types import SimpleNamespace
 
 import pytest
 
-from recadero import Call, Client, Limit, LimitCapacity, Request
+from recadero import Call, Client, Limit, LimitCapacity, Request, RetryAfterTooLong
 from recadero.config import Config, SchedulerConfig
 from recadero.core.limits import Gate, resolve
 from recadero.types.session import Attempt
@@ -176,11 +178,25 @@ async def test_random_mix(net, backend, monkeypatch):
     # Independently check the exact trace timestamps with zero slack. The
     # handler observations below include socket and event-loop jitter.
     from recadero.core.limits import Lease
+    from recadero.core.request_manager import _TransportGuard
 
+    # The server and client share the loop. Collect objects from earlier
+    # tests before measuring millisecond gaps between server arrivals.
+    gc.collect()
     sends = []
     sent = Lease.sent
     fallback = Lease.outcome
     missed_trace = []
+    pauses = {}
+    feedback = _TransportGuard.feedback
+
+    def headers(guard, status, response_headers):
+        if status == 429:
+            name = guard.attempt.request.url.rsplit("/", 1)[-1]
+            pauses[name] = monotonic()
+        feedback(guard, status, response_headers)
+
+    monkeypatch.setattr(_TransportGuard, "feedback", headers)
 
     def observe(lease, status, delay):
         if status is not None and not lease.sent_at:
@@ -230,10 +246,17 @@ async def test_random_mix(net, backend, monkeypatch):
                 assert t >= last.get(b, 0) - 0.004, (k, t, last.get(b))
                 last[b] = t + b.spec.seconds
         for k, status in failures.items():
-            if status == 429 and net.counts[k]:
-                start = net.times(k)[0]
-                for b in payloads[k]:
-                    assert all(t - start >= 0.061 for other, t in net.log if t > start and b in payloads[other])
+            if status != 429 or not net.counts[k]:
+                continue
+            # The server logs arrivals before its response delay. Cancellation
+            # in that gap spends the interval but delivers no pause to the client.
+            if k not in pauses:
+                assert isinstance(results[int(k)], asyncio.CancelledError)
+                continue
+            start = pauses[k]
+            for b in payloads[k]:
+                assert all(t >= start + 0.065 for t, keys in sends if t > start and b in keys)
+                assert all(t - start >= 0.061 for other, t in net.log if t > start and b in payloads[other])
         clear(gate_of(c))
 
 
@@ -415,3 +438,158 @@ async def test_window_released_when_indefinite_reservation_becomes_timed(net):
             release.set()
             joint.cancel()
             await asyncio.gather(owner, joint, fast, return_exceptions=True)
+
+
+async def test_shared_chain_spare_window():
+    s = MemorySession()
+    a = Limit.window("A", requests=300, seconds=0.02).by(1)
+    b, d = [Limit.every(n, seconds=60).by(1) for n in ("B", "D")]
+    async with memory(s) as c:
+        await c.fetch(endpoint, "D", d)
+        jobs = [asyncio.create_task(c.fetch(endpoint, "BD", (b, d)))]
+        await wait_for(lambda: len(gate_of(c).waiters) == 1)
+        await asyncio.sleep(0.2)
+        jobs.append(asyncio.create_task(c.fetch(endpoint, "AB", (a, b))))
+        await wait_for(lambda: len(gate_of(c).waiters) == 2)
+        try:
+            await asyncio.wait_for(c.fetch(endpoint, "quick", a), 0.3)
+        finally:
+            for t in jobs:
+                t.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def test_nonhead_gets_deadline_update():
+    s = MemorySession()
+    c = memory(s)
+    a, b, d = [Limit.every(n, seconds=t).by(1) for n, t in [("A", 0.02), ("B", 60), ("D", 60)]]
+    entered, go = asyncio.Event(), asyncio.Event()
+
+    @c.middleware
+    def mw():
+        async def handler(call_next, request):
+            if request.url.endswith("/B"):
+                entered.set()
+                await go.wait()
+            return await call_next(request)
+
+        return handler
+
+    async with c:
+        jobs = []
+
+        def launch(path, *keys):
+            jobs.append(asyncio.create_task(c.fetch(endpoint, path, keys)))
+
+        launch("B", b)
+        await entered.wait()
+        launch("BD", b, d)
+        launch("AB", a, b)
+        await wait_for(lambda: len(gate_of(c).waiters) == 2)
+        await asyncio.sleep(0.2)
+        launch("quick", a)
+        await wait_for(lambda: len(gate_of(c).waiters) == 3)
+        go.set()
+        try:
+            await jobs[0]
+            await asyncio.wait_for(jobs[-1], 0.3)
+        finally:
+            for t in jobs:
+                t.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+
+@pytest.mark.parametrize("places", [1, 4])
+async def test_long_delay_not_lost_behind_full_fifo(places):
+    class Pushback(MemorySession):
+        def _answer(self, r):
+            if r.url.endswith("/push"):
+                return make_response(b"ok", url=r.url, method=r.method, status=429, headers={"Retry-After": "0.2"})
+            return super()._answer(r)
+
+    s = Pushback()
+    c = memory(s, config=cfg("aiohttp", workers=1, cap=0.1))
+    a = Limit.concurrent("key", max_in_flight=places).by(1)
+    push, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    @c.middleware
+    def mw():
+        async def handler(call_next, request):
+            if request.url.endswith("/push"):
+                await push.wait()
+            try:
+                return await call_next(request)
+            except RetryAfterTooLong:
+                entered.set()
+                await release.wait()
+                raise
+
+        return handler
+
+    async with c:
+        # One place parks the peer at the gate. Four put three peers
+        # in the FIFO, in a blocked put and in the ready queue respectively.
+        paths = ["push", "first", "second", "third"]
+        jobs = [asyncio.create_task(c.fetch(endpoint, path, a)) for path in paths]
+        if places == 1:
+            jobs.extend(asyncio.create_task(c.fetch(endpoint, path)) for path in ("one", "two"))
+        manager = c._manager
+        assert manager is not None
+        await wait_for(lambda: manager._routing is not None and manager._pending.full())
+        push.set()
+        await entered.wait()
+        try:
+            async with asyncio.timeout(0.5):
+                for peer in jobs[1:4]:
+                    with pytest.raises(RetryAfterTooLong):
+                        await asyncio.shield(peer)
+        finally:
+            release.set()
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+        assert all(isinstance(exc, RetryAfterTooLong) for exc in results[:4])
+        assert len({exc.until for exc in results if isinstance(exc, RetryAfterTooLong)}) == 1
+        assert results[4:] == (["{}", "{}"] if places == 1 else [])
+        clear(gate_of(c))
+
+
+async def test_expired_key_not_counted():
+    spec = Limit.every("x", seconds=0.01)
+    async with memory(MemorySession(), max_live_keys=1) as c:
+        await c.fetch(endpoint, "first", spec.by(1))
+        time.sleep(0.025)  # noqa: ASYNC251 - simulate an overdue timer
+        await c.fetch(endpoint, "second", spec.by(2))
+
+
+async def test_handler_slot_does_not_rescan_every_method():
+    from tests.manager import make_manager
+
+    n = 5000
+    s = MemorySession()
+    m = make_manager(
+        sessionmaker=lambda: s, scheduler_config=SchedulerConfig(concurrent_requests=1, concurrent_handlers=1)
+    )
+    m.start_listening()
+    gate = m._gate
+    shared = Limit.every("shared", seconds=60).by(1)
+    other = Limit.every("method", seconds=1)
+    stop, entered = asyncio.Event(), asyncio.Event()
+
+    async def hold(response):
+        entered.set()
+        await stop.wait()
+
+    try:
+        await m.sender(Request(API + "/hold", limit=shared, callback=hold))
+        await entered.wait()
+        for i in range(n):
+            await m.sender(Request(API + "/wait", limit=(shared, other.by(i))))
+        await m.sender(Request(API + "/other"))
+        await wait_for(lambda: len(gate.waiters) == n)
+        before = gate.checks
+        stop.set()
+        await wait_for(lambda: len(s.paths) == 2)
+        await asyncio.sleep(0.02)
+        assert gate.checks - before < n
+    finally:
+        stop.set()
+        await m.close()
