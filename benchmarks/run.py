@@ -13,12 +13,10 @@ from time import perf_counter
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from recadero import Pipeline, Recadero, Request, Response, ScheduleRequest, run
+from recadero import Limit, Pipeline, Recadero, Request, Response, ScheduleRequest, run
 from recadero.config import (
-    AdaptiveRateLimitConfig,
     Config,
     HttpBackend,
-    RateLimitConfig,
     SchedulerConfig,
     SessionConfig,
 )
@@ -39,21 +37,20 @@ def peak_rss_mib() -> float | None:
 
 async def collect(url: str, scenario: str, args: argparse.Namespace):
     limited = scenario in {"retry", "adaptive"}
-    limits = RateLimitConfig(
-        per_group=limited,
-        default_interval=0.001 if limited else 0,
-        adaptive=AdaptiveRateLimitConfig() if scenario == "adaptive" else None,
-    )
+    pace = Limit.adaptive("api", initial_seconds=0.001) if scenario == "adaptive" else Limit.every("api", seconds=0.001)
+    limits = pace.by(1) if limited else ()
     config = Config(
-        session=SessionConfig(http_backend=HttpBackend.AIOHTTP, rate_limit=limits),
+        session=SessionConfig(http_backend=HttpBackend.AIOHTTP),
         scheduler=SchedulerConfig(concurrent_requests=args.concurrency, ready_queue_max_size=2 * args.concurrency),
     )
-    app = Recadero(config=config)
+    app = Recadero(config=config, rule=(lambda _: limits) if scenario == "retry" else None)
 
     @app.entrypoint
     async def fetch(schedule_request: ScheduleRequest):
         for i in range(args.requests):
-            await schedule_request(Request(url, params={"page": i}, callback=parse))
+            await schedule_request(
+                Request(url, params={"page": i}, callback=parse, limit=limits if scenario == "adaptive" else ())
+            )
 
     async def parse(response: Response, pipeline: Pipeline):
         for item in await response.json():

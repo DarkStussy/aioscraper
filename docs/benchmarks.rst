@@ -32,11 +32,12 @@ Scenarios
      - The first attempt receives ``429`` with ``Retry-After: 1``. The
        client schedules a retry and continues sending other requests.
    * - ``adaptive``
-     - The same response also pauses the group for one second. The
+     - The same response also pauses the explicit account limit for one second. The
        :ref:`adaptive limiter <adaptive-rate-limiting>` adjusts the interval
        as subsequent responses arrive.
 
-Both ``429`` scenarios start with a 1 ms interval per host. Compare
+Both ``429`` scenarios start with a 1 ms interval. The fixed case uses a client
+rule and the adaptive case binds the limit to each request. Compare
 ``requests_during_retry_after`` to see how many additional attempts reached
 the server during that second. Requests already in flight can arrive after
 the pause begins.

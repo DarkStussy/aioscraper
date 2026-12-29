@@ -6,15 +6,12 @@ errors adjust that host's interval within the configured range.
 
 import asyncio
 
-from recadero import Call, Client, Request, Response, each
-from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SessionConfig
+from yarl import URL
+
+from recadero import Call, Client, Limit, Request, Response, each
 from recadero.exceptions import ClientException
 
-limits = RateLimitConfig(
-    per_group=True,
-    default_interval=0.5,
-    adaptive=AdaptiveRateLimitConfig(min_interval=0.1, max_interval=10.0),
-)
+PACE = Limit.adaptive("host", initial_seconds=0.5, min_seconds=0.1, max_seconds=10)
 
 
 async def status(response: Response) -> int:
@@ -22,13 +19,15 @@ async def status(response: Response) -> int:
 
 
 def get(url: str) -> Call[int]:
-    return Call(Request(url), status)
+    host = URL(url).host
+    if not host:
+        raise ValueError("Expected an absolute URL")
+    return Call(Request(url, limit=PACE.by(host)), status)
 
 
 async def main() -> None:
     urls = ("https://api.github.com/users/octocat", "https://pypi.org/pypi/recadero/json")
-    config = Config(session=SessionConfig(rate_limit=limits))
-    async with Client(config=config) as client:
+    async with Client() as client:
 
         async def check(url: str) -> None:
             try:

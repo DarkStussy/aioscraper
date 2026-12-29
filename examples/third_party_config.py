@@ -2,7 +2,7 @@
 Build the whole Config with a third-party loader instead of load_config().
 
 Any loader that fills dataclasses from their annotations works, because Config holds only data -
-group_by and should_retry are Recadero arguments, not config fields. The fields that name their
+rule and should_retry are Recadero arguments, not config fields. The fields that name their
 object indirectly need a converter: session.ssl takes a CA bundle path, and the exception tuples
 take dotted paths.
 
@@ -26,13 +26,6 @@ Write recadero.toml next to this file:
         "recadero.exceptions.ConnectionFailed",
     ]
 
-    [session.rate_limit]
-    per_group = true
-    default_interval = 0.25
-
-    [session.rate_limit.adaptive]
-    max_interval = 3.0
-
     [scheduler]
     concurrent_requests = 128
 
@@ -46,22 +39,23 @@ import ssl
 
 import dature
 
-from recadero import Recadero, Request, Response, ScheduleRequest, run
+from recadero import Limit, Recadero, Request, Response, ScheduleRequest, run
 from recadero.config import Config
 from recadero.config.converters import parse_exception, parse_ssl
-from recadero.types import GroupPolicy
+from recadero.limits import Limits
 
 # the two fields a file can only name, not hold
 TYPE_LOADERS = {ssl.SSLContext: parse_ssl, type[BaseException]: parse_exception}
 TEAPOT = 418
 
 
-def group_by(request: Request) -> GroupPolicy:
-    "Pace the API twice as fast as everything else, and keep it to 8 requests at a time."
-    if "/api/" in request.url:
-        return GroupPolicy(key="api", interval=0.1, concurrency=8)
+API_GAP = Limit.every("api", seconds=0.1).by("all")
+API_SLOTS = Limit.concurrent("api-slots", max_in_flight=8).by("all")
+WEB_GAP = Limit.every("web", seconds=0.25).by("all")
 
-    return GroupPolicy(key="web", interval=0.25)
+
+def rule(request: Request) -> Limits:
+    return (API_GAP, API_SLOTS) if "/api/" in request.url else WEB_GAP
 
 
 def should_retry(request: Request, exc: Exception, retries: int) -> bool | None:
@@ -97,7 +91,7 @@ async def main():
     print(f"timeout={config.session.timeout} attempts={config.session.retry.attempts}")
     print(f"exceptions={[exc.__name__ for exc in config.session.retry.exceptions]}")
 
-    app = Recadero(entrypoint, config=config, group_by=group_by, should_retry=should_retry)
+    app = Recadero(entrypoint, config=config, rule=rule, should_retry=should_retry)
     result = await run(app)
     print(f"ok={result.ok} requests={result.requests_started}")
 
