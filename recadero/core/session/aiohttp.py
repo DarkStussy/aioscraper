@@ -1,3 +1,7 @@
+from contextvars import ContextVar
+from types import SimpleNamespace
+from typing import Callable
+
 from aiohttp import (
     ClientConnectionError,
     ClientConnectorDNSError,
@@ -19,6 +23,7 @@ from aiohttp import (
     ServerFingerprintMismatch,
     TCPConnector,
     TooManyRedirects,
+    TraceConfig,
 )
 from aiohttp.helpers import BasicAuth
 
@@ -58,6 +63,36 @@ def classify(exc: BaseException) -> type[ClientException] | None:
     return classify_tls(exc)
 
 
+class _RequestTrace(TraceConfig):
+    """Bind one request at trace construction, leaving trace_request_ctx untouched."""
+
+    def __init__(self):
+        super().__init__()
+        self.pending: ContextVar[tuple[Callable, Callable] | None] = ContextVar("recadero_trace", default=None)
+        self.on_request_headers_sent.append(self.headers)
+        self.on_request_chunk_sent.append(self.chunk)
+        self.freeze()
+
+    def trace_config_ctx(self, trace_request_ctx=None):
+        signal = self.pending.get()
+        if signal is not None:
+            self.pending.set(None)
+        return SimpleNamespace(signal=signal)
+
+    async def headers(self, session, context, params):
+        if context.signal and params.method != "CONNECT":
+            before_write, sent = context.signal
+            before_write()
+            # With a body aiohttp may buffer headers until its first write.
+            if not params.headers.get("Transfer-Encoding") and params.headers.get("Content-Length", "0") == "0":
+                sent()
+
+    async def chunk(self, session, context, params):
+        if context.signal and params.chunk:
+            context.signal[0](body_started=True)
+            context.signal[1]()
+
+
 class AiohttpRequestContextManager(BaseRequestContextManager):
     "Sends one request with ``aiohttp``, translating its failures on the way out."
 
@@ -73,23 +108,37 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
         self._max_body_size = max_body_size
         self._session_timeout = session_timeout
 
+    signal: tuple[_RequestTrace, Callable, Callable, Callable] | None = None
+
     async def __aenter__(self) -> Response:
         """Send the request and wrap what aiohttp returns in a :class:`Response`."""
         deadline = deadline_for(self._request.timeout, self._session_timeout)
         with client_errors(classify, self._request.url, self._request.method):
             async with within_deadline(deadline, self._request.url, self._request.method):
-                return await self._send(deadline)
+                if self.signal is None:
+                    return await self._send(deadline)
+                trace, before_write, sent, _ = self.signal
+                token = trace.pending.set((before_write, sent))
+                try:
+                    return await self._send(deadline)
+                finally:
+                    trace.pending.reset(token)
 
     async def _send_once(self, request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
         # aiohttp catches disconnects outside the middleware chain and can silently
         # replay PUT and DELETE. Translate them here so only Recadero decides on retries.
         try:
-            return await handler(request)
+            response = await handler(request)
         except (ClientOSError, ServerDisconnectedError) as exc:
             if isinstance(exc, ClientConnectorError):
                 # aiohttp already excludes connector errors, including DNS, TLS and proxy failures.
                 raise
             raise ConnectionFailed(self._request.url, self._request.method, str(exc) or type(exc).__name__) from exc
+
+        if self.signal is not None:
+            self.signal[2]()
+            self.signal[3](response.status, response.headers)
+        return response
 
     async def _send(self, deadline: float | None) -> Response:
         data = self._request.data
@@ -201,6 +250,19 @@ class AiohttpSession(BaseSession):
             if client is not None
             else ClientSession(timeout=timeout, connector=connector, proxy=proxy, trust_env=trust_env)
         )
+
+        self._trace = None
+
+    def watch(self, ctx, before_write, sent, feedback):
+        if self._trace is None:
+            self._trace = _RequestTrace()
+            self._session.trace_configs.append(self._trace)
+        ctx.signal = self._trace, before_write, sent, feedback
+
+    async def close(self):
+        if self._trace is not None and self._trace in self._session.trace_configs:
+            self._session.trace_configs.remove(self._trace)
+        await super().close()
 
     def make_request(self, request: Request) -> AiohttpRequestContextManager:
         # aiohttp starts no timer for a non-positive total, which is how a client says "no budget"

@@ -166,6 +166,8 @@ class BaseHttpxRequestContextManager(BaseRequestContextManager):
         self._max_body_size = max_body_size
         self._session_timeout = session_timeout
 
+    signal: tuple[Callable, Callable, Callable] | None = None
+
     async def __aenter__(self) -> Response:
         """Send the request and wrap what httpx returns in a :class:`Response`."""
         deadline = deadline_for(self._request.timeout, self._session_timeout)
@@ -191,6 +193,31 @@ class BaseHttpxRequestContextManager(BaseRequestContextManager):
             # not truthiness: only the absence of a timeout falls back to the client
             timeout=self._request.timeout if self._request.timeout is not None else self._binding.use_client_default,
         )
+        if self.signal is not None:
+            before_write, sent, feedback = self.signal
+            previous = request.extensions.get("trace")
+            tunnel = False
+
+            async def trace(event, info):
+                nonlocal tunnel
+                if event.endswith(".send_request_headers.started"):
+                    tunnel = getattr(info.get("request"), "method", None) == b"CONNECT"
+                elif event.endswith(".send_request_headers.complete") and not tunnel:
+                    sent()
+                elif event.endswith(".receive_response_headers.complete") and not tunnel:
+                    # httpcore HTTP/1 returns (version, status, reason, headers),
+                    # HTTP/2 returns (status, headers). Read before response hooks.
+                    result = info.get("return_value")
+                    if isinstance(result, tuple) and len(result) in (2, 4):
+                        status = result[0] if event.startswith("http2.") else result[1]
+                        if status in (429, 503):
+                            feedback(status, {k.decode("latin1").lower(): v.decode("latin1") for k, v in result[-1]})
+                if previous is not None:
+                    await previous(event, info)
+                if event.endswith(".send_request_headers.started") and not tunnel:
+                    before_write()
+
+            request.extensions["trace"] = trace
         # without stream=True httpx buffers the whole body inside send(), before any limit applies
         response = await self._client.send(
             request,
@@ -287,6 +314,9 @@ class BaseHttpxSession(BaseSession):
             trust_env=trust_env,
             max_redirects=DEFAULT_MAX_REDIRECTS,
         )
+
+    def watch(self, ctx, before_write, sent, feedback):
+        ctx.signal = before_write, sent, feedback
 
     def make_request(self, request: Request) -> BaseHttpxRequestContextManager:
         """Create a request context manager coupled with the shared client.
