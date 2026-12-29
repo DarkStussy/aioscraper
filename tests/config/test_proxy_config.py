@@ -22,9 +22,10 @@ def test_httpx_session_uses_proxy_string(monkeypatch, session_cls: type[BaseHttp
     captured: dict[str, object] = {}
 
     class DummyClient:
-        def __init__(self, *, timeout, verify, proxy=None, mounts=None, max_redirects=None, trust_env=True):
+        def __init__(self, *, timeout, verify, limits, proxy=None, mounts=None, max_redirects=None, trust_env=True):
             captured["timeout"] = timeout
             captured["verify"] = verify
+            captured["limit"] = limits.max_connections
             captured["proxy"] = proxy
             captured["mounts"] = mounts
             captured["max_redirects"] = max_redirects
@@ -32,8 +33,9 @@ def test_httpx_session_uses_proxy_string(monkeypatch, session_cls: type[BaseHttp
 
     monkeypatch.setattr(session_cls, "_binding", session_cls._binding._replace(async_client=DummyClient))
 
-    session_cls(timeout=5, verify=True, proxy="http://proxy:8080")
+    session_cls(timeout=5, verify=True, proxy="http://proxy:8080", max_connections=256)
 
+    assert captured["limit"] == 256
     assert captured["proxy"] == "http://proxy:8080"
     assert captured["mounts"] is None
     assert captured["timeout"] == 5
@@ -49,11 +51,13 @@ def test_httpx_session_builds_mounts_for_proxy_dict(monkeypatch, session_cls: ty
     transports: list[dict[str, object]] = []
 
     class DummyTransport:
-        def __init__(self, *, proxy, verify, trust_env):
+        def __init__(self, *, proxy, verify, trust_env, limits):
+            assert limits.max_connections == 256
             transports.append({"proxy": proxy, "verify": verify, "trust_env": trust_env})
 
     class DummyClient:
-        def __init__(self, *, timeout, verify, proxy=None, mounts=None, max_redirects=None, trust_env=True):
+        def __init__(self, *, timeout, verify, limits, proxy=None, mounts=None, max_redirects=None, trust_env=True):
+            captured["limit"] = limits.max_connections
             captured["proxy"] = proxy
             captured["mounts"] = mounts
 
@@ -65,8 +69,9 @@ def test_httpx_session_builds_mounts_for_proxy_dict(monkeypatch, session_cls: ty
 
     proxy_map: dict[str, str | None] = {"http://": "http://proxy:8080", "https://": "http://proxy:8443"}
 
-    session_cls(timeout=None, verify=False, proxy=proxy_map, trust_env=True)
+    session_cls(timeout=None, verify=False, proxy=proxy_map, trust_env=True, max_connections=256)
 
+    assert captured["limit"] == 256
     assert captured["proxy"] is None  # moved into mounts
     assert isinstance(captured["mounts"], dict)
     assert set(captured["mounts"].keys()) == set(proxy_map.keys())

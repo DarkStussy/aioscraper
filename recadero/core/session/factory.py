@@ -1,8 +1,7 @@
 import logging
-from functools import partial
 from typing import Any, Callable, Protocol
 
-from recadero.config import HttpBackend, SessionConfig
+from recadero.config import Config, HttpBackend, SessionConfig
 from recadero.exceptions import RecaderoError
 
 from .base import BaseSession
@@ -109,9 +108,12 @@ def _log_session(backend: HttpBackend, config: SessionConfig):
     )
 
 
-def _httpx_sessionmaker(config: SessionConfig, session_cls: Callable[..., BaseSession]) -> SessionMaker:
+def _httpx_sessionmaker(
+    config: SessionConfig, session_cls: Callable[..., BaseSession], max_connections: int
+) -> SessionMaker:
     "Build the maker of an httpx-compatible session, whose constructors take the same arguments."
     return lambda: session_cls(
+        max_connections=max_connections,
         timeout=config.timeout,
         verify=config.ssl,
         proxy=config.proxy,
@@ -120,16 +122,22 @@ def _httpx_sessionmaker(config: SessionConfig, session_cls: Callable[..., BaseSe
     )
 
 
-def resolve_sessionmaker_factory(client: HttpClient | None, factory: SessionMakerFactory | None) -> SessionMakerFactory:
+def resolve_sessionmaker_factory(
+    client: HttpClient | None, factory: SessionMakerFactory | None
+) -> Callable[[Config], SessionMaker]:
     """Choose the session factory without freezing settings before the application starts."""
     if factory is not None:
         if client is not None:
             raise ValueError("http_client and sessionmaker_factory are mutually exclusive")
-        return factory
-    return partial(get_sessionmaker, client=client)
+        return lambda config: factory(config.session)
+    return lambda config: get_sessionmaker(
+        config.session, client=client, concurrent_requests=config.scheduler.concurrent_requests
+    )
 
 
-def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) -> SessionMaker:
+def get_sessionmaker(
+    config: SessionConfig, client: HttpClient | None = None, *, concurrent_requests: int = 100
+) -> SessionMaker:
     """Return a factory that builds a session using the chosen or available HTTP backend.
 
     Args:
@@ -137,6 +145,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
         client (ClientSession | AsyncClient | None): An ``aiohttp``, ``httpx`` or ``httpx2`` client
             to send through instead of creating one. It selects the backend, is used as configured,
             and stays open when the run ends.
+        concurrent_requests (int): Minimum pool capacity for sessions created here.
 
     Raises:
         RecaderoError: No backend is installed, ``client`` is of an unsupported type or contradicts
@@ -145,6 +154,8 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
     if client is not None:
         return _sessionmaker_for_client(config, client)
 
+    # Preserve the backend defaults for smaller schedulers.
+    max_connections = max(100, concurrent_requests)
     if config.http_backend in (None, HttpBackend.AIOHTTP):
         try:
             from .aiohttp import AiohttpSession, ClientTimeout, TCPConnector
@@ -153,7 +164,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             _log_session(HttpBackend.AIOHTTP, config)
             return lambda: AiohttpSession(
                 timeout=ClientTimeout(total=config.timeout),
-                connector=TCPConnector(ssl=ssl) if (ssl := config.ssl) is not None else None,
+                connector=TCPConnector(limit=max_connections, ssl=config.ssl if config.ssl is not None else True),
                 proxy=config.proxy if isinstance(config.proxy, str) else None,
                 trust_env=config.trust_env,
                 max_body_size=config.max_response_body_size,
@@ -166,7 +177,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             from .httpx import HttpxSession
 
             _log_session(HttpBackend.HTTPX, config)
-            return _httpx_sessionmaker(config, HttpxSession)
+            return _httpx_sessionmaker(config, HttpxSession, max_connections)
         except ModuleNotFoundError:  # pragma: no cover
             logger.debug("httpx not available, trying httpx2")
 
@@ -175,7 +186,7 @@ def get_sessionmaker(config: SessionConfig, client: HttpClient | None = None) ->
             from .httpx2 import Httpx2Session
 
             _log_session(HttpBackend.HTTPX2, config)
-            return _httpx_sessionmaker(config, Httpx2Session)
+            return _httpx_sessionmaker(config, Httpx2Session, max_connections)
         except ModuleNotFoundError:  # pragma: no cover
             logger.debug("httpx2 not available")
 

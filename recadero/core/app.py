@@ -245,7 +245,7 @@ class Recadero(Router):
                     error_collector=self._error_collector,
                     stats=self._stats,
                 ),
-                sessionmaker=self._sessionmaker_factory(self.config.session),
+                sessionmaker=self._sessionmaker_factory(self.config),
                 error_collector=self._error_collector,
                 stats=self._stats,
                 rule=self.rule,

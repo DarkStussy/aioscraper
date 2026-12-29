@@ -64,6 +64,12 @@ Concurrency and queue size
   This includes a handler's own ``fetch``. To bound the number of tasks
   created by the caller, use :ref:`each <bounded-each>` on the input.
 
+For sessions created by Recadero, each connection pool allows at least
+``concurrent_requests`` connections. This includes aiohttp connectors with
+custom SSL settings and separate HTTPX and HTTPX2 proxy transports.
+Connections open on demand. The scheduler still limits attempts across
+all hosts and transports together.
+
 With separate handlers, at most ``concurrent_requests + concurrent_handlers``
 scheduled attempts can occupy the network and handler stages together.
 When full, the scheduler holds further requests in priority order before
@@ -404,6 +410,14 @@ The caller closes the client and controls its pool size, timeout,
 SSL, proxy, environment and redirect settings. Recadero still enforces
 the configured concurrency, rate limits, retries and body limits.
 Per-request options such as ``Request.timeout`` still apply.
+
+A borrowed client's pool can impose a lower concurrency limit. Attempts
+waiting for a connection already occupy scheduler slots and can hold
+rate-limit reservations. To allow 256 concurrent HTTP/1.1 requests,
+configure ``aiohttp.TCPConnector(limit=256)`` or the corresponding
+``httpx.Limits(max_connections=256)`` or ``httpx2.Limits(max_connections=256)``
+on the client and any separate transports. Check per-host limits as well.
+Recadero leaves these settings unchanged.
 
 Recadero observes responses before aiohttp session middleware and HTTPX
 response hooks return. It temporarily adds a trace configuration to aiohttp

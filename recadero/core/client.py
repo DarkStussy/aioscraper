@@ -71,7 +71,7 @@ class Client:
         self._entered = True
         manager = RequestManager(
             self._config,
-            sessionmaker=self._sessionmaker_factory(self._config.session),
+            sessionmaker=self._sessionmaker_factory(self._config),
             dependencies={"config": self._config},
             middleware_holder=self._middleware,
             rule=self._rule,
