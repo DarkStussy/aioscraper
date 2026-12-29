@@ -162,3 +162,42 @@ async def test_server_pause_keeps_priority_across_overlapping_keys(monkeypatch, 
         normal.release_permit()
     finally:
         gate.close()
+
+
+def test_joint_protection_yields_only_to_higher_priority(monkeypatch):
+    from recadero.core import limits
+    from recadero.types.session import Attempt
+
+    now = 10.0
+    monkeypatch.setattr(limits, "time", SimpleNamespace(perf_counter=lambda: now))
+    gate = Gate(SimpleNamespace(allows_scheduled=True, wake=lambda: None), 2, 10)
+    a, b = (Limit.concurrent(name, max_in_flight=1).by(1) for name in ("A", "B"))
+
+    def attempt(keys, priority=0):
+        request = Request("https://example.org/", limit=keys)
+        return Attempt(priority, request, contract=resolve(None, request))
+
+    owner, joint = attempt(b), attempt((a, b))
+    try:
+        assert not gate.park(owner)
+        assert gate.park(joint)
+        now += 0.5
+        # The joint waiter protects A while B is occupied.
+        low, equal, urgent = attempt(a, 1), attempt(a), attempt(a, -10)
+        assert gate.park(low)
+        assert gate.park(equal)
+        assert not gate.park(urgent)
+        assert urgent.lease
+        urgent.release_permit()
+        owner.release_permit()
+
+        # Both keys are now free. Compare with the ready queue before dispatch.
+        ready = attempt(a, -10)
+        assert gate.pop(before=ready) is None
+        assert not gate.park(ready)
+        ready.release_permit()
+        for expected in (joint, equal, low):
+            assert gate.pop() is expected
+            expected.release_permit()
+    finally:
+        gate.close()

@@ -75,14 +75,14 @@ async def test_exact_build_count(net):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("width", [2, 3])
 async def test_shifted_flood(net, backend, width):
-    # Keep every single-key queue full. New singles have *higher* priority.
+    # Keep every single-key queue full. Singles and joint requests have equal priority.
     period = 0.1
     keys = [Limit.every(str(i), seconds=period).by("a") for i in range(width)]
     async with Client(config=cfg(backend)) as c:
 
         async def singles(i):
             while True:
-                await c.fetch(net.ep, str(i), keys[i], 0.001, priority=-1)
+                await c.fetch(net.ep, str(i), keys[i], 0.001)
 
         floods = []
         try:
@@ -364,6 +364,28 @@ async def test_cached_parser_does_not_hold_lease(net):
         finally:
             finish.set()
             await first
+
+
+@pytest.mark.parametrize("period", [0.05, 1.0])
+async def test_urgent_request_passes_aged_backlog(net, period):
+    key = Limit.every("reports", seconds=period).by(1)
+    async with Client(config=cfg("aiohttp")) as client:
+        gate = gate_of(client)
+        backlog = [asyncio.create_task(client.fetch(net.ep, "regular", key)) for _ in range(40)]
+        try:
+            await wait_for(lambda: net.counts["regular"] > 0 and len(gate.waiters) >= 30)
+            await wait_for(lambda: perf_counter() >= net.log[0][1] + 0.5)
+            before = len(net.log)
+            async with asyncio.timeout(period + 0.5):
+                await client.fetch(net.ep, "urgent", key, priority=-10)
+            order = [path for path, _ in net.log]
+            # One request may already have left the limiter at the boundary.
+            assert before <= order.index("urgent") <= before + 1, order
+            assert gate.waiters
+        finally:
+            for task in backlog:
+                task.cancel()
+            await asyncio.gather(*backlog, return_exceptions=True)
 
 
 async def test_priority_between_ready_and_parked():

@@ -81,14 +81,19 @@ priorities follow scheduling order. A delayed request or retry joins the
 ready queue with its original priority when its delay expires. Rate limits
 and response times can still change the order in which requests finish.
 
-After 150 ms in the limiter, an older waiter takes precedence over new
-competitors for the same key. If it needs several keys, the scheduler
-protects one place on each as their release times approach. A pause on
-one key releases this protection for the others. Waiters on a paused key
-start the 150 ms period together when the server pause ends. Priority
-breaks ties between waiters of the same age. A long-running request,
-a busy handler or new server pauses can still extend the wait. Use an
-overall timeout around ``fetch`` if the caller has a deadline.
+The limiter compares priority first, however long a request has waited.
+A request with priority ``-10`` can take the next available place ahead of
+waiters with priority ``0``. It cannot displace an attempt that already holds
+a place. A continuous stream of higher-priority requests can keep a
+lower-priority request waiting indefinitely.
+
+After 150 ms, a request waiting for several keys can protect the last
+place on each key as their release times approach. This keeps later
+requests of equal or lower priority from repeatedly taking turns on
+different keys and blocking the joint request. A server pause on any
+key releases this protection and restarts the 150 ms wait when the
+pause ends. Use an overall timeout around ``fetch`` if the caller has a
+deadline.
 
 .. _rate-limit-config:
 

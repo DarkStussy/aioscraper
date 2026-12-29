@@ -152,54 +152,35 @@ class Lease:
             self.gate.refresh(binding, state, now)
 
 
-# Each key orders its direct and scheduled callers independently.
-GRACE = 0.15
+# Allow short work to pass a blocked multi-key waiter before reserving a place.
+PROTECT_AFTER = 0.15
 
 
 class Lane:
-    """A cancellable queue for one key, ordered by priority until the oldest entry ages."""
+    """One key's direct or scheduled waiters in priority and admission order."""
 
     def __init__(self):
         self.items: dict[int, tuple[Attempt, float]] = {}
-        self.priority: list[tuple[float, int]] = []
-        self.age: list[tuple[float, int, int]] = []
+        self.priority: list[tuple[int, int]] = []
 
     def add(self, attempt, now):
         self.items[attempt.seq] = (attempt, now)
         heapq.heappush(self.priority, (attempt.priority, attempt.seq))
-        heapq.heappush(self.age, (now, attempt.priority, attempt.seq))
 
     def postpone(self, attempt, until):
-        # A later pause supersedes the old timestamp. Leave its heap entry
-        # for lazy removal so a shared lane needs no rebuild per waiter.
         if self.items[attempt.seq][1] < until:
             self.items[attempt.seq] = (attempt, until)
-            heapq.heappush(self.age, (until, attempt.priority, attempt.seq))
-            self._compact()
 
     def remove(self, attempt):
         self.items.pop(attempt.seq)
-        self._compact()
-
-    def _compact(self):
-        if max(len(self.priority), len(self.age)) > 2 * len(self.items) + 8:
-            self.priority = [(x.priority, x.seq) for x, t in self.items.values()]
-            self.age = [(t, x.priority, x.seq) for x, t in self.items.values()]
+        if len(self.priority) > 2 * len(self.items) + 8:
+            self.priority = [(x.priority, x.seq) for x, _ in self.items.values()]
             heapq.heapify(self.priority)
-            heapq.heapify(self.age)
 
-    def head(self, now):
+    def head(self) -> Attempt:
         while self.priority[0][1] not in self.items:
             heapq.heappop(self.priority)
-        while True:
-            t, p, seq = self.age[0]
-            if seq in self.items and self.items[seq][1] == t:
-                break
-            heapq.heappop(self.age)
-        if now >= t + GRACE:
-            return (0, t, p, seq), self.items[seq][0]
-        p, seq = self.priority[0]
-        return (1, p, seq), self.items[seq][0]
+        return self.items[self.priority[0][1]][0]
 
     @staticmethod
     def _ordered(heap):
@@ -214,15 +195,10 @@ class Lane:
                 if child < len(heap):
                     heapq.heappush(fringe, (heap[child], child))
 
-    def candidates(self, now):
-        for t, priority, seq in self._ordered(self.age):
-            if t + GRACE > now:
-                break
-            if seq in self.items and self.items[seq][1] == t:
-                yield (0, t, priority, seq), self.items[seq][0]
-        for priority, seq in self._ordered(self.priority):
-            if seq in self.items and self.items[seq][1] + GRACE > now:
-                yield (1, priority, seq), self.items[seq][0]
+    def candidates(self):
+        for _, seq in self._ordered(self.priority):
+            if seq in self.items:
+                yield self.items[seq][0]
 
 
 class Gate:
@@ -269,8 +245,7 @@ class Gate:
         self.deferred.clear()
 
     def unprotect(self, binding, until):
-        # Existing waiters and attempts held back in the FIFO resume ageing
-        # together. Keep each attempt's rank identical across all its keys.
+        # A pause resets protection on all keys without changing queue order.
         for scheduled, lane in self.index.get(binding, {}).items():
             for seq, (attempt, _) in lane.items.items():
                 self.targets.pop(seq, None)
@@ -293,8 +268,8 @@ class Gate:
             if not scheduled or self.queue.allows_scheduled:
                 yield lane
 
-    def _head(self, binding, now):
-        return min((lane.head(now) for lane in self._eligible(binding)), default=None)
+    def _head(self, binding):
+        return min((lane.head() for lane in self._eligible(binding)), default=None)
 
     def refresh(self, binding: Bound, state: State, now: float):
         state.prune(now)
@@ -363,7 +338,7 @@ class Gate:
                     due = max(due, state.expires[0])
         return due
 
-    def _protects(self, key, other, head, now):
+    def _protects(self, key, head, now):
         keys = head.contract.keys
         if any(self.states[k].pause > now for k in keys if k in self.states):
             return False
@@ -374,11 +349,12 @@ class Gate:
             return False
         when = self._due(keys, now)
         if when > now:
-            if other[0] != 0:
+            _, waiting_since = self.lanes[key, head.ticket is None].items[head.seq]
+            if now < waiting_since + PROTECT_AFTER:
                 return False
             if when != float("inf"):
                 target = self.targets.setdefault(head.seq, when)
-                cost = GRACE if key.spec.kind == "parallel" else (state.interval if state else key.spec.seconds)
+                cost = PROTECT_AFTER if key.spec.kind == "parallel" else (state.interval if state else key.spec.seconds)
                 if now + cost < target:
                     return False
         for source in keys:
@@ -394,7 +370,7 @@ class Gate:
         if len(self.states) + sum(binding not in self.states for binding in keys) > self.cap:
             raise LimitCapacity(f"max_live_keys={self.cap} reached")
 
-    def _can_enter(self, attempt: Attempt, rank, now: float) -> bool:
+    def _can_enter(self, attempt: Attempt, now: float) -> bool:
         assert attempt.contract
         self.checks += 1
         keys = attempt.contract.keys
@@ -404,10 +380,11 @@ class Gate:
         if self._due(keys, now) > now:
             return False
         for binding in keys:
-            if binding in self.index and (leader := self._head(binding, now)):
-                other, head = leader
-                if head is not attempt and other < rank and self._protects(binding, other, head, now):
-                    return False
+            if binding not in self.index:
+                continue
+            head = self._head(binding)
+            if head is not None and head < attempt and self._protects(binding, head, now):
+                return False
         return True
 
     def _acquire(self, attempt: Attempt):
@@ -427,15 +404,14 @@ class Gate:
         assert attempt.contract
         now = time.perf_counter()
         try:
-            if self._can_enter(attempt, (1, attempt.priority, attempt.seq), now):
+            if self._can_enter(attempt, now):
                 self._acquire(attempt)
                 return False
         except LimitError as exc:
             attempt.limit_error = exc
             return False
         scheduled = attempt.ticket is None
-        # A server pause can send several pending attempts back in a different
-        # order. Give them the same starting time for priority ageing.
+        # Time spent paused does not count towards multi-key protection.
         waiting_since = max(
             (self.states[binding].pause for binding in attempt.contract.keys if binding in self.states),
             default=0,
@@ -464,14 +440,13 @@ class Gate:
         self.targets.pop(attempt.seq, None)
         assert attempt.contract
         scheduled = attempt.ticket is None
-        now = time.perf_counter()
         for key in attempt.contract.keys:
             if dependencies := self.dependencies.get(key):
                 dependencies.pop(attempt.seq, None)
                 if not dependencies:
                     del self.dependencies[key]
             lane = self.lanes[key, scheduled]
-            first = lane.head(now)[1] is attempt
+            first = lane.head() is attempt
             lane.remove(attempt)
             if not lane.items:
                 del self.lanes[key, scheduled]
@@ -495,17 +470,17 @@ class Gate:
                 continue
             if not self.queue.allows_scheduled and True in self.index[key]:
                 self.deferred.add(key)
-            candidates = heapq.merge(*(lane.candidates(now) for lane in self._eligible(key)))
-            for rank, attempt in candidates:
+            candidates = heapq.merge(*(lane.candidates() for lane in self._eligible(key)))
+            for attempt in candidates:
                 if attempt.cancelled:
                     self.withdraw(attempt)
                     break
-                if before is not None and rank > (1, before.priority, before.seq):
+                if before is not None and before < attempt:
                     self._notify(key)
                     return None
                 try:
-                    if not self._can_enter(attempt, rank, now):
-                        if self._protects(key, rank, attempt, now):
+                    if not self._can_enter(attempt, now):
+                        if self._protects(key, attempt, now):
                             break
                         continue
                     self._acquire(attempt)
