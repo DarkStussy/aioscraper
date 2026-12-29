@@ -1,8 +1,7 @@
 import asyncio
-import gc
 import random
 import time
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -175,14 +174,20 @@ async def test_cancel_three_stages(net, backend):
 
 @pytest.mark.parametrize("backend", ["aiohttp", "httpx"])
 async def test_random_mix(net, backend, monkeypatch):
-    # Independently check the exact trace timestamps with zero slack. The
-    # handler observations below include socket and event-loop jitter.
     from recadero.core.limits import Lease
     from recadero.core.request_manager import _TransportGuard
 
-    # The server and client share the loop. Collect objects from earlier
-    # tests before measuring millisecond gaps between server arrivals.
-    gc.collect()
+    # Pair each arrival with the transport's write boundary, independently
+    # of the limiter's own timestamps. Retries of one URL are sequential.
+    writes = defaultdict(deque)
+    before_write = _TransportGuard.before_write
+
+    def writing(guard, **kwargs):
+        before_write(guard, **kwargs)
+        name = guard.attempt.request.url.rsplit("/", 1)[-1]
+        writes[name].append(perf_counter())
+
+    monkeypatch.setattr(_TransportGuard, "before_write", writing)
     sends = []
     sent = Lease.sent
     fallback = Lease.outcome
@@ -240,11 +245,17 @@ async def test_random_mix(net, backend, monkeypatch):
             for b in keys:
                 assert t >= exact.get(b, 0)
                 exact[b] = t + b.spec.seconds
-        last = {}
-        for k, t in net.log:
+        # A late server callback can compress two observed arrivals. Check
+        # each arrival against the previous write plus the full interval.
+        arrivals = []
+        deadlines = {}
+        for k, arrival in net.log:
+            start = writes[k].popleft()
+            assert arrival >= start
+            arrivals.append((k, start, arrival))
             for b in payloads[k]:
-                assert t >= last.get(b, 0) - 0.004, (k, t, last.get(b))
-                last[b] = t + b.spec.seconds
+                assert arrival >= deadlines.get(b, 0), (k, start, arrival, deadlines.get(b))
+                deadlines[b] = start + b.spec.seconds
         for k, status in failures.items():
             if status != 429 or not net.counts[k]:
                 continue
@@ -256,7 +267,11 @@ async def test_random_mix(net, backend, monkeypatch):
             start = pauses[k]
             for b in payloads[k]:
                 assert all(t >= start + 0.065 for t, keys in sends if t > start and b in keys)
-                assert all(t - start >= 0.061 for other, t in net.log if t > start and b in payloads[other])
+                assert all(
+                    arrival >= start + 0.065
+                    for other, write, arrival in arrivals
+                    if write > start and b in payloads[other]
+                )
         clear(gate_of(c))
 
 
