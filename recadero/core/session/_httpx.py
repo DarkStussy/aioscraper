@@ -56,6 +56,7 @@ class HttpxBinding(NamedTuple):
         async_client (Callable[..., Any]): ``AsyncClient`` of the package.
         async_http_transport (Callable[..., Any]): ``AsyncHTTPTransport``, mounted per scheme for
             a proxy mapping.
+        limits (Callable[..., Any]): Pool settings for the client and mounted transports.
         basic_auth (Callable[..., Any]): ``BasicAuth``, built for a request that carries
             credentials.
         use_client_default (Any): ``USE_CLIENT_DEFAULT`` sentinel, sent when it does not.
@@ -65,6 +66,7 @@ class HttpxBinding(NamedTuple):
     backend: str
     async_client: Callable[..., Any]
     async_http_transport: Callable[..., Any]
+    limits: Callable[..., Any]
     basic_auth: Callable[..., Any]
     use_client_default: Any
     classify: Classifier
@@ -271,6 +273,7 @@ class BaseHttpxSession(BaseSession):
         trust_env (bool): Passed to the client and the mounted transports: proxy environment
             variables, ``SSL_CERT_FILE`` and ``SSL_CERT_DIR``.
         max_body_size (int | None): Cap on a response body in bytes; ``None`` disables the cap.
+        max_connections (int): Capacity of each pool created here.
         client (HttpxClient | None): Send through this client instead of creating one. Its own
             configuration is used as it is, which makes ``timeout``, ``verify``, ``proxy``,
             ``trust_env`` and the redirect limit inapplicable.
@@ -292,6 +295,7 @@ class BaseHttpxSession(BaseSession):
         proxy: str | dict[str, str | None] | None = None,
         trust_env: bool = False,
         max_body_size: int | None = None,
+        max_connections: int = 100,
         client: HttpxClient | None = None,
         owns_client: bool | None = None,
     ):
@@ -303,10 +307,13 @@ class BaseHttpxSession(BaseSession):
             self._client = cast("AsyncClient", client)
             return
 
+        limits = self._binding.limits(max_connections=max_connections, max_keepalive_connections=20)
         if isinstance(proxy, dict):
             # a mounted transport takes none of the client's settings
             mounts = {
-                scheme: self._binding.async_http_transport(proxy=proxy, verify=verify, trust_env=trust_env)
+                scheme: self._binding.async_http_transport(
+                    proxy=proxy, verify=verify, trust_env=trust_env, limits=limits
+                )
                 for scheme, proxy in proxy.items()
                 if proxy
             } or None
@@ -320,6 +327,7 @@ class BaseHttpxSession(BaseSession):
             timeout=timeout,
             verify=verify,
             proxy=proxy,
+            limits=limits,
             mounts=mounts,
             trust_env=trust_env,
             max_redirects=DEFAULT_MAX_REDIRECTS,

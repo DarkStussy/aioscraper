@@ -7,6 +7,7 @@ _BINDING = HttpxBinding(
     backend="httpx2",
     async_client=AsyncClient,
     async_http_transport=AsyncHTTPTransport,
+    limits=httpx2.Limits,
     basic_auth=BasicAuth,
     use_client_default=USE_CLIENT_DEFAULT,
     classify=make_classifier(httpx2),
