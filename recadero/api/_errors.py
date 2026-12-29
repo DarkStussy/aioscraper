@@ -3,7 +3,8 @@
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
+from functools import cached_property
 from typing import Any
 from urllib.parse import quote, quote_plus
 
@@ -56,29 +57,32 @@ def tokens(data: Any) -> Iterable[str]:
 
 @dataclass(frozen=True, repr=False)
 class Secrets:
-    values: tuple[str, ...] = ()
-    names: frozenset[str] = frozenset()
+    auth: Mapping[str, str] = field(default_factory=dict)
+    segment: str = ""
+    hidden: tuple[tuple[str, Any], ...] = ()
+    payloads: tuple[Any, ...] = ()
 
-    @classmethod
-    def collect(
-        cls, headers: Mapping[str, str], segment: str, hidden: Iterable[tuple[str, Any]], body: Any
-    ) -> "Secrets":
-        values = {segment, segment.partition(":")[-1]}
-        names = set()
-        for key, value in headers.items():
+    @cached_property
+    def names(self) -> frozenset[str]:
+        return frozenset(key for key, _ in self.hidden)
+
+    @cached_property
+    def values(self) -> tuple[str, ...]:
+        # Only diagnostics need a traversal. Reuse it for the body, headers and cause.
+        values = {self.segment, self.segment.partition(":")[-1]}
+        for key, value in self.auth.items():
             if secret_key(key) or "token" in key.lower() or "key" in key.lower():
                 values.update((value, value.partition(" ")[-1]))
-        for key, v in hidden:
-            names.add(key)
+        for _, v in self.hidden:
             # yarl normalizes an already quoted query before the backend sends it.
             values.update((str(v), URL().with_query(x=str(v)).raw_query_string.removeprefix("x=")))
-        values.update(tokens(body))
+        for payload in self.payloads:
+            values.update(tokens(payload))
         encoded = {item for value in values if value for item in (value, quote(value, safe=""), quote_plus(value))}
-        return cls(tuple(sorted(encoded, key=len, reverse=True)), frozenset(names))
+        return tuple(sorted(encoded, key=len, reverse=True))
 
     def with_payload(self, data: Any) -> "Secrets":
-        extra = self.collect({}, "", (), data)
-        return Secrets(self.values + extra.values, self.names)
+        return replace(self, payloads=(*self.payloads, data))
 
     def text(self, value: str) -> str:
         for secret in self.values:
@@ -106,15 +110,20 @@ class Secrets:
         return CIMultiDict((key, "[redacted]" if secret_key(key) else self.text(v)) for key, v in headers.items())
 
     def _sensitive_chain(self, exc: BaseException) -> bool:
-        seen = set()
-        while id(exc) not in seen:
-            seen.add(id(exc))
-            nested = exc.__cause__ or exc.__context__
-            if nested is None:
-                break
-            if self.text(str(nested)) != str(nested) or self.text(repr(nested)) != repr(nested):
+        seen: set[int] = set()
+        pending = [exc]
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            parts = (str(current), repr(current), *getattr(current, "__notes__", ()))
+            if any(self.text(str(part)) != str(part) for part in parts):
                 return True
-            exc = nested
+            if isinstance(current, BaseExceptionGroup):
+                pending.extend(current.exceptions)
+            if nested := current.__cause__ or current.__context__:
+                pending.append(nested)
         return False
 
     def cause(self, exc: Exception) -> Exception:
@@ -131,23 +140,48 @@ class Secrets:
             url, headers = self.text(exc.url), self.headers(exc.headers)
             if url != exc.url or message != exc.message or headers != exc.headers:
                 return HTTPException(url, exc.method, exc.status_code, headers, message)
-        message = str(exc)
-        safe = self.text(message)
-        if safe != message or self.text(repr(exc)) != repr(exc) or self._sensitive_chain(exc):
-            return ValueError(f"{type(exc).__name__}: {safe}")
+        if self._sensitive_chain(exc):
+            return ValueError(f"{type(exc).__name__}: {self.text(str(exc))}")
         return exc
 
 
-def error_field(exc: Exception) -> str:
+def _location(exc: BaseException) -> tuple[str, ...]:
     if isinstance(exc, KeyError) and exc.args:
-        return str(exc.args[0])
+        return (str(exc.args[0]),)
     errors: Any = getattr(exc, "errors", None)
     if callable(errors):
         try:
             details: Any = errors()
-            path = details[0]["loc"]
-            if path:
-                return ".".join(map(str, path))
+            return tuple(map(str, details[0]["loc"]))
         except (IndexError, KeyError, TypeError):
             pass
-    return str(getattr(exc, "field", "response"))
+    if field_name := getattr(exc, "field", None):
+        return (str(field_name),)
+    # A missing required field has no input value to carry a trail.
+    missing = getattr(exc, "fields", None)
+    if isinstance(missing, (set, frozenset)) and missing:
+        return (min(map(str, missing)),)
+    return ()
+
+
+def error_field(exc: Exception) -> str:
+    """Return the first located error, assembling a path across nested groups."""
+    seen: set[int] = set()
+    pending: list[tuple[BaseException, tuple[str, ...]]] = [(exc, ())]
+    while pending:
+        current, prefix = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        # Adaptix adds one structured trail per exception, including group nodes.
+        trail = getattr(current, "_adaptix_struct_trail", ())
+        path = prefix + tuple(str(getattr(part, "name", part)) for part in trail)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend((child, path) for child in reversed(current.exceptions))
+            continue
+        location = path + _location(current)
+        if location:
+            return ".".join(location)
+        if current.__cause__ is not None:
+            pending.append((current.__cause__, path))
+    return "response"

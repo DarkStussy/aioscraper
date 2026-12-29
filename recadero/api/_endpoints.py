@@ -27,7 +27,7 @@ from recadero import Call, Client, Limit, LimitError, Response
 from ._dispatch import SafeRequest, _Attempt, parse_response
 from ._errors import Secrets
 from ._models import ApiError, Settings, check_account, validate_settings, validate_url
-from ._parameters import _FORBID, _Parts, compile_fields, result_type
+from ._parameters import _FORBID, ArgumentError, _Parts, compile_fields, result_type
 from ._renew import Flight, flight
 
 A = TypeVar("A")
@@ -82,7 +82,7 @@ class Api(Generic[A], metaclass=_ApiMeta):
         if any(isinstance(v, Settings) and k != "__api__" for k, v in vars(cls).items()):
             raise TypeError(f"{name}: expected __api__")
         if not isinstance(spec, Settings):
-            raise TypeError(f"{name}: __api__")
+            raise TypeError(f"{name}: __api__: declare api.Settings in the class body")
         declared = next(
             (
                 get_args(b)[0]
@@ -93,7 +93,7 @@ class Api(Generic[A], metaclass=_ApiMeta):
             None,
         )
         if not isinstance(declared, type) or declared is Any:
-            raise TypeError(f"{name}: account")
+            raise TypeError(f"{name}: account: declare a concrete account type in Api[Account]")
         cls.__api_account__ = declared
         validate_settings(name, spec, declared)
         cls.__api_endpoints__ = {}
@@ -123,7 +123,7 @@ def _auth(spec: Settings[Any], account: Any, headers: Mapping[str, str]) -> dict
             for h, v in {**auth, **headers}.items()
         )
     ):
-        raise ValueError
+        raise ArgumentError("invalid, duplicate or reserved header name or invalid header value")
     return auth
 
 
@@ -145,7 +145,7 @@ def _target(spec: Settings[Any], account: Any, path: str, parts: _Parts, base_ur
     if spec.auth_segment:
         segment = spec.auth_segment(account)
         if not re.fullmatch(r"[a-zA-Z0-9_:-]+", segment):
-            raise ValueError
+            raise ArgumentError("expected one nonempty URL segment containing letters, digits or _:-")
         target = base + "/" + segment + path
     if parts.hidden:
         target += "?" + urlencode(list(parts.hidden.items()))
@@ -161,7 +161,16 @@ def _hints(fn: Callable[..., Any], name: str) -> dict[str, Any]:
             (k for k, v in fn.__annotations__.items() if missing and missing in str(v)),
             "annotations",
         )
-        raise TypeError(f"{name}: {arg}") from exc
+        raise TypeError(f"{name}: {arg}: cannot resolve type annotation") from exc
+
+
+def _build_reason(exc: Exception, operation: str) -> str:
+    # Never interpolate arbitrary codec or user hook exceptions into the public error.
+    if isinstance(exc, ArgumentError) or operation == "bind":
+        return str(exc)
+    if isinstance(exc, LimitError):
+        return "expected a nonempty string or integer limit key"
+    return f"{operation} failed ({type(exc).__name__})"
 
 
 class Endpoint(Generic[P, T]):
@@ -177,7 +186,7 @@ class Endpoint(Generic[P, T]):
             raise TypeError(f"{name}: {arg}") from None
 
         if self.limit is not None and (not isinstance(self.limit, Limit) or not spec.limit_by):
-            bad("limit / limit_by")
+            bad("limit: expected a Limit and a limit_by account key function")
         sig = inspect.signature(self.fn)
         if (
             not inspect.iscoroutinefunction(self.fn)
@@ -185,7 +194,7 @@ class Endpoint(Generic[P, T]):
             or sig.parameters["self"].kind
             not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         ):
-            bad("self / async")
+            bad("self / async: declare an async method with self as its first parameter")
         hints = _hints(self.fn, name)
         params = list(sig.parameters.values())[1:]
         fields = compile_fields(name, self.verb, self.path, params, hints, spec.codec)
@@ -196,22 +205,24 @@ class Endpoint(Generic[P, T]):
             k = "arguments"
             pieces = _Parts()
             value: Any = None
+            operation = "bind"
             try:
                 bound = sig.bind(None, *args, **kw)
                 bound.apply_defaults()
+                operation = "codec.dump"
                 for param in fields:
                     k = param.name
                     value = bound.arguments[k]
                     param.apply(pieces, value)
                 headers = pieces.headers
-                k = "headers"
+                k = operation = "headers"
                 auth = _auth(spec, account, headers)
-                k = "limit_by"
+                k = operation = "limit_by"
                 limits = _limits(spec, account, self.limit)
-                k = "auth_segment"
+                k = operation = "auth_segment"
                 url, target, segment = _target(spec, account, "/" + self.path.format_map(pieces.path), pieces, base_url)
                 pieces.secret_items.extend(pieces.hidden.items())
-                secrets = Secrets.collect(auth, segment, pieces.secret_items, pieces.form or pieces.body)
+                secrets = Secrets(auth, segment, tuple(pieces.secret_items), (pieces.form or pieces.body,))
                 req = SafeRequest(
                     url,
                     params=pieces.params,
@@ -228,15 +239,16 @@ class Endpoint(Generic[P, T]):
                 )
             except Exception as exc:
                 error = LimitError if isinstance(exc, LimitError) else ValueError
-                secrets = Secrets.collect({}, "", pieces.secret_items, value)
-                cause = secrets.with_payload(account).cause(exc)
+                secrets = Secrets(hidden=tuple(pieces.secret_items), payloads=(value, account))
+                cause = secrets.cause(exc)
+                reason = _build_reason(exc, operation)
             else:
 
                 async def parse(response: Response) -> Any:
                     return await parse_response(response, name, self.verb, spec, inner, secrets, with_meta=with_meta)
 
                 return Call(req, parse)
-            raise error(f"{name}: {k}") from cause
+            raise error(f"{name}: {k}: {reason}") from cause
 
         def build(account: Any, /, *args: Any, **kw: Any) -> Call[T]:
             return build_at(spec.base_url, account, *args, **kw)

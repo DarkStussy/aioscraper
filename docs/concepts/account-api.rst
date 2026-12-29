@@ -1,6 +1,10 @@
 Account-bound APIs
 ==================
 
+.. warning::
+
+   **Experimental.** The ``recadero.api`` interface may change before version 1.0.
+
 Use one :doc:`Client <client>` per application. Bind a separate API instance to
 each account. Decorators compile a signature when the class is created. The
 instance method awaits the result. The same attribute on the class is an
@@ -43,8 +47,10 @@ Arguments and results
   For credentials use ``api.Query("pageToken", secret=True)``. Only public
   parameters appear in ``request.params`` and Recadero's URL log.
 * Paths and queries accept ``str``, ``int``, ``float``, ``bool``,
-  ``date``, ``datetime``, ``UUID`` and enums. Each value, including each
-  list item, passes through ``codec.dump(value, declared_type)``. If the
+  ``date``, ``datetime``, ``UUID``, enums and ``Literal`` choices.
+  Use ``state: Literal["open", "closed"]`` for a filter or a path placeholder.
+  A list such as ``list[Literal["open", "closed"]]`` validates each element.
+  Each value, including each list item, passes through ``codec.dump(value, declared_type)``. If the
   codec leaves the Python value intact the builder uses lowercase booleans,
   ISO dates and times, UUID strings and enum values.
 * ``Annotated[str, api.Header("If-None-Match")]`` adds a header. Headers accept
@@ -126,8 +132,10 @@ Only credentials and secret query values are redacted. Treat business data
 in these exceptions as sensitive.
 
 ``api.DecodeError`` names the ``method`` and ``field``. The field comes
-from a missing key, a validation error location or the codec exception's
-``field`` attribute. The fallback is ``response``. Exceptions retain a
+from a missing key, the first located error in a nested exception group,
+a validation error location or the codec exception's
+``field`` attribute. A nested list item can produce
+``rows.1.count``. The fallback is ``response``. Exceptions retain a
 cause, sanitized when it contains credentials. A body-provided retry delay
 affects this call only. The scheduler applies a shared pause from HTTP
 headers. Reading errors retain transport timeout and size-limit semantics.

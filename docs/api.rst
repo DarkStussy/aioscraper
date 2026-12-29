@@ -168,6 +168,8 @@ Exceptions
 Account-bound APIs
 ------------------
 
+**Experimental.** The interface may change before version 1.0.
+
 The public names in ``recadero.api`` are ``Api``, ``PublicApi``, ``Settings``,
 ``Codec``, ``get``, ``post``, ``put``, ``patch``, ``delete``, ``Endpoint``, ``Bound``, ``Query``,
 ``Header``, ``Body``, ``Form``, ``Reply``, ``Problem``, ``ApiError``,

@@ -12,6 +12,7 @@ from types import UnionType
 from typing import (
     Annotated,
     Any,
+    Literal,
     TypeVar,
     Union,
     get_args,
@@ -41,7 +42,14 @@ def optional_type(tp: Any) -> Any:
     return tp
 
 
+class ArgumentError(ValueError):
+    """A validation reason that can be shown without exposing argument values."""
+
+
 def scalar(tp: Any) -> bool:
+    if get_origin(tp) is Literal:
+        choices = get_args(tp)
+        return bool(choices) and all(isinstance(choice, (str, int, Enum)) for choice in choices)
     return tp in (str, int, bool, float, date, datetime, UUID) or (isinstance(tp, type) and issubclass(tp, Enum))
 
 
@@ -63,16 +71,28 @@ def wire_value(raw: Any) -> str | int | float:
         return str(raw)
     if isinstance(raw, (str, int, float)):
         return raw
-    raise TypeError("expected a scalar from codec.dump")
+    raise ArgumentError("codec.dump must return a scalar")
 
 
-def matches(value: Any, tp: Any) -> bool:
-    if value is None:
-        return optional_type(tp) is not tp
-    if get_origin(optional_type(tp)) is list:
-        return isinstance(value, list) and all(matches(v, value_type(tp)) for v in value)
+def check_value(value: Any, tp: Any) -> None:
     expected = optional_type(tp)
-    return type(value) is expected or (type(value) is int and expected is float)
+    if value is None and expected is not tp:
+        return
+    if get_origin(expected) is Literal:
+        if not any(type(value) is type(choice) and value == choice for choice in get_args(expected)):
+            raise ArgumentError("expected one of the declared Literal choices")
+        return
+    if get_origin(expected) is list:
+        if not isinstance(value, list):
+            raise ArgumentError(f"expected list, got {type(value).__name__}")
+        for index, item in enumerate(value):
+            try:
+                check_value(item, value_type(expected))
+            except ArgumentError as exc:
+                raise ArgumentError(f"element {index}: {exc}") from exc
+        return
+    if type(value) is not expected and not (type(value) is int and expected is float):
+        raise ArgumentError(f"expected {expected.__name__}, got {type(value).__name__}")
 
 
 def concrete(tp: Any) -> bool:
@@ -103,11 +123,12 @@ class _Parts:
     form: dict[str, str] | None = None
 
     def segment(self, f: _Field, value: Any) -> None:
-        if not matches(value, f.tp) or value in ("", ".", ".."):
-            raise ValueError
+        check_value(value, f.tp)
+        if value in ("", ".", ".."):
+            raise ArgumentError("path segment cannot be empty, '.' or '..'")
         text = str(wire_value(f.codec.dump(value, f.tp)))
         if text in ("", ".", ".."):
-            raise ValueError
+            raise ArgumentError("codec.dump produced an empty or dot path segment")
         self.path[f.name] = quote(text, safe="")
 
     def json(self, f: _Field, value: Any) -> None:
@@ -118,12 +139,12 @@ class _Parts:
         if not isinstance(data, Mapping) or any(
             type(a) is not str or (b is not None and not scalar(type(b))) for a, b in data.items()
         ):
-            raise ValueError
+            raise ArgumentError("codec.dump must return a flat mapping with string keys and scalar values")
         self.form = {a: str(wire_value(b)) for a, b in data.items() if b is not None}
 
     def file(self, f: _Field, value: Any) -> None:
         if not isinstance(value, File) or type(value.value) is not bytes:
-            raise ValueError
+            raise ArgumentError("expected a File with a bytes payload")
         self.files[f.name] = value
 
     def header(self, f: _Field, value: Any) -> None:
@@ -156,8 +177,7 @@ class _Field:
 
     def apply(self, parts: _Parts, value: Any) -> None:
         if self.is_scalar:
-            if not matches(value, self.tp):
-                raise ValueError
+            check_value(value, self.tp)
             if value is None:
                 return
         self.write(parts, self, value)
@@ -167,24 +187,36 @@ def _validate_field(
     name: str, p: inspect.Parameter, hints: dict[str, Any], path: set[str], codec: Codec
 ) -> tuple[str, _Field]:
     k = p.name
-    if k not in hints or k in _RESERVED or p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL):
-        raise TypeError(f"{name}: {k}")
+    if k not in hints:
+        raise TypeError(f"{name}: {k}: missing type annotation")
+    if k in _RESERVED:
+        raise TypeError(f"{name}: {k}: reserved for callback injection")
+    if p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL):
+        raise TypeError(f"{name}: {k}: variadic arguments are not supported")
     tp = hints[k]
     marks: list[Any] = []
     if get_origin(tp) is Annotated:
         tp, *marks = get_args(tp)
-    if len(marks) > 1 or not concrete(tp):
-        raise TypeError(f"{name}: {k}")
+    if len(marks) > 1:
+        raise TypeError(f"{name}: {k}: use only one parameter marker")
+    if not concrete(tp):
+        raise TypeError(f"{name}: {k}: expected a concrete type without type variables")
     mark = marks[0] if marks else None
     if k in path:
-        if marks or not scalar(tp) or p.default in (None, "", ".", ".."):
-            raise TypeError(f"{name}: {k}")
+        if marks or not scalar(tp):
+            raise TypeError(f"{name}: {k}: path parameters require an unmarked, non-nullable scalar")
+        if p.default in (None, "", ".", ".."):
+            raise TypeError(f"{name}: {k}: invalid default for a path segment")
         return "path", _Field(k, k, tp, codec, _Parts.segment, is_scalar=False)
     if tp is File and not marks:
         return "file", _Field(k, k, tp, codec, _Parts.file, is_scalar=False)
-    if isinstance(mark, _Body) and tp is not File and tp is not Any:
+    if isinstance(mark, _Body):
+        if tp in (File, Any):
+            raise TypeError(f"{name}: {k}: Body requires a concrete JSON type")
         return "json", _Field(k, k, tp, codec, _Parts.json, is_scalar=False)
-    if isinstance(mark, _Form) and flat_form(tp):
+    if isinstance(mark, _Form):
+        if not flat_form(tp):
+            raise TypeError(f"{name}: {k}: Form requires a flat model with annotated scalar fields")
         return "form", _Field(k, k, tp, codec, _Parts.form_fields, is_scalar=False)
     return _scalar_field(name, k, tp, mark, codec)
 
@@ -192,41 +224,40 @@ def _validate_field(
 def _scalar_field(name: str, k: str, tp: Any, mark: Any, codec: Codec) -> tuple[str, _Field]:
     if isinstance(mark, Header):
         wire = mark.name
-        if (
-            optional_type(tp) not in (str, int)
-            or not isinstance(wire, str)
-            or not re.fullmatch("[a-zA-Z0-9-]+", wire)
-            or wire.lower() in _FORBID
-        ):
-            raise TypeError(f"{name}: {k}")
+        if optional_type(tp) not in (str, int):
+            raise TypeError(f"{name}: {k}: a header requires str or int, optionally nullable")
+        if not isinstance(wire, str) or not re.fullmatch("[a-zA-Z0-9-]+", wire) or wire.lower() in _FORBID:
+            raise TypeError(f"{name}: {k}: invalid or reserved header name")
         return "header", _Field(k, wire, tp, codec, _Parts.header, is_scalar=True)
     if mark is None:
         mark = Query()
+    if not isinstance(mark, Query):
+        raise TypeError(f"{name}: {k}: unknown parameter marker")
+    if not scalar(value_type(tp)):
+        raise TypeError(f"{name}: {k}: this type is not supported in a query")
     if (
-        not isinstance(mark, Query)
-        or not scalar(value_type(tp))
-        or type(mark.secret) is not bool
+        type(mark.secret) is not bool
         or type(mark.csv) is not bool
         or (mark.name is not None and not isinstance(mark.name, str))
     ):
-        raise TypeError(f"{name}: {k}")
+        raise TypeError(f"{name}: {k}: Query expects a string name and boolean secret and csv flags")
     wire = k if mark.name is None else mark.name
     return "query", _Field(k, wire, tp, codec, _Parts.query, is_scalar=True, query=mark)
 
 
 def _check_path(name: str, template: str, params: list[inspect.Parameter]) -> set[str]:
     if not isinstance(template, str):
-        raise TypeError(f"{name}: path")
+        raise TypeError(f"{name}: path: expected a relative path string")
     path = set()
     for segment in template.removesuffix("/").split("/"):
         if re.fullmatch(_LIT, segment):
             continue
         match = re.fullmatch(r"\{(" + _NAME + r")\}(?:\." + _LIT + r")?", segment)
         if not match:
-            raise TypeError(f"{name}: path")
+            raise TypeError(f"{name}: path: invalid segment or placeholder in relative path")
         key = match[1]
         if key not in {p.name for p in params}:
-            raise TypeError(f"{name}: {key}")
+            raise TypeError(f"{name}: {key}: path placeholder has no matching argument")
         path.add(key)
     return path
 
@@ -241,20 +272,22 @@ def compile_fields(
     for p in params:
         kind, plan = _validate_field(name, p, hints, path, codec)
         if kind in {"file", "form", "json"}:
-            if (
-                verb not in {"POST", "PUT", "PATCH"}
-                or "json" in prior
-                or (kind == "json" and prior & {"file", "form"})
-                or (kind == "form" and "form" in prior)
-            ):
-                raise TypeError(f"{name}: {p.name}")
+            if verb not in {"POST", "PUT", "PATCH"}:
+                raise TypeError(f"{name}: {p.name}: {verb} cannot send a body, form or file")
+            if "json" in prior or (kind == "json" and prior & {"file", "form"}):
+                raise TypeError(f"{name}: {p.name}: Body cannot be combined with another body, form or file")
+            if kind == "form" and "form" in prior:
+                raise TypeError(f"{name}: {p.name}: only one Form parameter is allowed")
             if kind != "file":
                 prepare(name, p.name, codec, plan.tp)
-        elif p.default is not p.empty and not matches(p.default, plan.tp):
-            raise TypeError(f"{name}: {p.name}")
+        elif p.default is not p.empty:
+            try:
+                check_value(p.default, plan.tp)
+            except ArgumentError as exc:
+                raise TypeError(f"{name}: {p.name}: invalid default, {exc}") from exc
         ident = (kind, plan.wire.lower() if kind == "header" else plan.wire)
         if ident in seen:
-            raise TypeError(f"{name}: {p.name}")
+            raise TypeError(f"{name}: {p.name}: duplicate {kind} name")
         seen.add(ident)
         prior.add(kind)
         fields.append(plan)
@@ -267,7 +300,7 @@ def prepare(name: str, label: str, codec: Codec, tp: Any) -> None:
         try:
             hook(tp)
         except Exception as exc:
-            raise TypeError(f"{name}: {label}") from exc
+            raise TypeError(f"{name}: {label}: codec.prepare rejected the declared type") from exc
 
 
 def result_type(name: str, hints: dict[str, Any], codec: Codec) -> tuple[Any, bool]:
@@ -275,7 +308,7 @@ def result_type(name: str, hints: dict[str, Any], codec: Codec) -> tuple[Any, bo
     with_meta = get_origin(result) is Reply
     inner = get_args(result)[0] if with_meta else result
     if not concrete(inner) or inner in (Any, File, Reply) or get_origin(inner) in (Annotated, Reply):
-        raise TypeError(f"{name}: return")
+        raise TypeError(f"{name}: return: expected a concrete result type or Reply[T]")
     if inner not in (bytes, type(None)):
         prepare(name, "return", codec, inner)
     return inner, with_meta

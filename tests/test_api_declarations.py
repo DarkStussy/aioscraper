@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from enum import Enum
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 from uuid import UUID
 
 import pytest
@@ -213,6 +213,10 @@ T = TypeVar("T")
         ("a", {"x": "api.Body[list[T]]"}, "x"),
         ("a", {"x": Annotated[str, api.Header("Cookie")]}, "x"),
         ("a", {"x": api.Form[dict[str, int]]}, "x"),
+        ("a", {"x": api.Body[Any]}, "x: Body requires"),
+        ("a", {"x": Annotated[float, api.Header("Rate")]}, "x: a header requires"),
+        ("a", {"x": Annotated[int, "unknown"]}, "x: unknown parameter marker"),
+        ("a", {"x": Annotated[int, api.Query(unchecked(1))]}, "x: Query expects"),
         ("a", {"x": list[Fields]}, "x"),
         ("a", {"x": int, "return": api.Reply[api.Reply[int]]}, "return"),
     ],
@@ -267,3 +271,112 @@ def test_prepare_validates_schema_at_import():
                 raise NotImplementedError
 
     assert isinstance(error.value.__cause__, ValueError)
+
+
+State = Literal["open", "closed"]
+
+
+def test_literal_validation_and_conversion():
+    dumped = []
+
+    class Upper(Codec):
+        def dump(self, data, tp):
+            dumped.append((data, tp))
+            return data.upper()
+
+    class Shop(Seller):
+        __api__ = replace(Seller.__api__, codec=Upper())
+
+        @api.get("shops/{state}.json")
+        async def items(self, state: State, status: State = "open", extra: list[State] | None = None) -> int:
+            raise NotImplementedError
+
+    user = Account("auth")
+    req = Shop.items(user, "closed", extra=["open", "closed"]).request
+    assert req.url == API + "/shops/CLOSED.json"
+    assert req.params
+    assert list(req.params.items()) == [("status", "OPEN"), ("extra", "OPEN"), ("extra", "CLOSED")]
+    assert dumped == [(v, State) for v in ("closed", "open", "open", "closed")]
+    with pytest.raises(ValueError, match=r"Shop\.items: state: expected one of"):
+        Shop.items(user, unchecked("invalid"))
+    with pytest.raises(ValueError, match=r"Shop\.items: status: expected one of"):
+        Shop.items(user, "closed", unchecked("invalid"))
+    with pytest.raises(ValueError, match=r"extra: element 1: expected one of"):
+        Shop.items(user, "open", extra=unchecked(["closed", "invalid"]))
+
+
+def test_value_errors_describe_the_constraint_without_showing_input():
+    class Shop(Seller):
+        @api.get("items/{item_id}")
+        async def item(
+            self,
+            item_id: int,
+            mode: Annotated[State, api.Query(secret=True)] = "open",
+            page: Literal[1, 2] = 1,
+            ids: list[int] | None = None,
+        ) -> int:
+            raise NotImplementedError
+
+    user = Account("auth")
+    with pytest.raises(ValueError, match=r"Shop\.item: item_id: expected int, got str"):
+        Shop.item(user, unchecked("1"))
+    with pytest.raises(ValueError, match=r"Shop\.item: mode: expected one of") as err:
+        Shop.item(user, 1, unchecked("private-value"))
+    assert "private-value" not in repr(err.value) + repr(err.value.__cause__)
+    with pytest.raises(ValueError, match="page: expected one of"):
+        Shop.item(user, 1, page=unchecked(value=True))
+    with pytest.raises(ValueError, match="ids: expected list, got str"):
+        Shop.item(user, 1, ids=unchecked("one"))
+    with pytest.raises(ValueError, match="missing a required argument"):
+        unchecked(Shop.item)(user)
+    with pytest.raises(ValueError, match="path segment cannot be empty"):
+        Seller.get(user, "..")
+
+
+def test_declaration_errors_explain_unsupported_queries_and_literal_defaults():
+    with pytest.raises(TypeError, match=r"X\.m: v: this type is not supported in a query"):
+
+        class X(Seller):
+            @api.get("items")
+            async def m(self, v: dict[str, int]) -> int:
+                raise NotImplementedError
+
+    invalid: Any = "private-default"
+    with pytest.raises(TypeError, match=r"Bad\.items: state: invalid default, expected one of") as error:
+
+        class Bad(Seller):
+            @api.get("items")
+            async def items(self, state: Annotated[State, api.Query(secret=True)] = invalid) -> int:
+                raise NotImplementedError
+
+    assert "private-default" not in repr(error.value) + repr(error.value.__cause__)
+
+
+def test_declaration_errors_for_ambiguous_signatures():
+    with pytest.raises(TypeError, match=r"BadQuery\.read: request: reserved"):
+
+        class BadQuery(Seller):
+            @api.get("shops")
+            async def read(self, request: str) -> int:
+                raise NotImplementedError
+
+    with pytest.raises(TypeError, match=r"Variadic\.read: args: variadic"):
+
+        class Variadic(Seller):
+            @api.get("shops")
+            async def read(self, *args: str) -> int:
+                raise NotImplementedError
+
+    with pytest.raises(TypeError, match=r"BadPath\.read: ref: invalid default"):
+
+        class BadPath(Seller):
+            @api.get("shops/{ref}")
+            async def read(self, ref: str = "..") -> int:
+                raise NotImplementedError
+
+    with pytest.raises(TypeError, match=r"BadBody\.read: payload: GET cannot send"):
+
+        class BadBody(Seller):
+            @api.get("shops")
+            async def read(self, payload: api.Body[Fields]) -> int:
+                raise NotImplementedError

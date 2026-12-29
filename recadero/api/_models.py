@@ -78,7 +78,7 @@ class ApiError(HTTPException):
 class DecodeError(ValueError):
     def __init__(self, method: str, field: str):
         self.method, self.field = method, field
-        super().__init__(f"{method}: {field}")
+        super().__init__(f"{method}: {field}: could not decode response")
 
 
 @dataclass(frozen=True, repr=False)
@@ -98,7 +98,7 @@ class Settings(Generic[A]):
 
 def check_account(expected: type, account: Any, name: str) -> None:
     if not isinstance(account, expected):
-        raise TypeError(f"{name}: account")
+        raise TypeError(f"{name}: account: expected {expected.__name__}, got {type(account).__name__}")
 
 
 def valid_hook(expected: type, key: str, fn: Any, n: int) -> bool:
@@ -132,7 +132,7 @@ def validate_url(name: str, base_url: str) -> None:
     except (TypeError, ValueError):
         valid = False
     if not valid:
-        raise TypeError(f"{name}: base_url")
+        raise TypeError(f"{name}: base_url: expected an HTTP(S) URL without credentials, query or fragment")
 
 
 def validate_settings(name: str, spec: Settings[Any], expected: type) -> None:
@@ -150,6 +150,6 @@ def validate_settings(name: str, spec: Settings[Any], expected: type) -> None:
         if fn is None and not key.startswith("codec"):
             continue
         if not valid_hook(expected, key, fn, n):
-            raise TypeError(f"{name}: {key} argument")
+            raise TypeError(f"{name}: {key}: incompatible hook signature, account type or async mode")
     if spec.limit is not None and (not isinstance(spec.limit, Limit) or not spec.limit_by):
-        raise TypeError(f"{name}: limit / limit_by")
+        raise TypeError(f"{name}: limit: expected a Limit and a limit_by account key function")

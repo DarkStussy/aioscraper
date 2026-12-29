@@ -57,7 +57,7 @@ class _Attempt:
             raise ValueError(f"{self.name}: changed request")
         headers = CIMultiDict(request.headers or {})
         if any(h.lower() in _FORBID for h in headers) or any(h in headers for h in self.auth):
-            raise ValueError(f"{self.name}: headers")
+            raise ValueError(f"{self.name}: headers: middleware added a reserved or conflicting header")
         headers.update(self.auth)
         outgoing = replace(
             request, url=self.target, headers=headers, stateless=True, same_origin_redirects=self.verb == "GET"

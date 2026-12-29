@@ -132,6 +132,10 @@ class Invalid(ValueError):
         return [{"loc": ("items", 0, "id")}]
 
 
+class FieldError(ValueError):
+    field = "document.name"
+
+
 class Unknown(ValueError):
     def errors(self):
         return []
@@ -139,7 +143,12 @@ class Unknown(ValueError):
 
 @pytest.mark.parametrize(
     ("failure", "field"),
-    [(Invalid("expected int"), "items.0.id"), (KeyError("title"), "title"), (Unknown(), "response")],
+    [
+        (Invalid("expected int"), "items.0.id"),
+        (KeyError("title"), "title"),
+        (Unknown(), "response"),
+        (FieldError(), "document.name"),
+    ],
 )
 async def test_decode_error_keeps_field_and_original_cause(failure, field):
     class Broken(Codec):
@@ -291,3 +300,58 @@ async def test_http_cause_redacts_normalized_secret_query():
     assert isinstance(err.value.__cause__, HTTPException)
     assert "abc" not in repr(err.value.__cause__)
     assert "denied" in repr(err.value.__cause__)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_nested_exception_groups_locate_first_invalid_field(missing):
+    class Missing(ValueError):
+        fields = frozenset({"count"})
+
+    class WrongType(ValueError):
+        _adaptix_struct_trail = ("count",)
+
+    class Row(ExceptionGroup):
+        _adaptix_struct_trail = (1,)
+
+    class Rows(ExceptionGroup):
+        _adaptix_struct_trail = ("rows",)
+
+    leaf = Missing() if missing else WrongType()
+    group = ExceptionGroup("page", [ValueError(), Rows("list", [Row("row", [leaf, KeyError("other")])])])
+
+    class Nested(Codec):
+        def load(self, data, tp):
+            raise ValueError("load failed") from group
+
+    class Shop(Seller):
+        __api__ = replace(Seller.__api__, codec=Nested())
+
+    with pytest.raises(api.DecodeError, match=r"Shop\.get: rows\.1\.count") as err:
+        await Shop.get(Account("test"), "x").parse(make_response(b"{}"))
+    assert err.value.field == "rows.1.count"
+    assert err.value.__cause__ is not None
+    assert err.value.__cause__.__cause__ is group
+
+
+async def test_body_is_scanned_only_on_failure_and_once_for_diagnostics():
+    scans = []
+
+    class Payload(dict):
+        def items(self):
+            scans.append(1)
+            return super().items()
+
+    class Shop(Seller):
+        @api.put("items")
+        async def update(self, body: api.Body[list[dict[str, str]]]) -> int:
+            raise NotImplementedError
+
+    payload: list[dict[str, str]] = [Payload({"access_token": "sensitive"}) for _ in range(1000)]
+    call = Shop.update(Account("auth"), payload)
+    assert not scans
+    assert await call.parse(make_response(b"7")) == 7
+    assert not scans
+    with pytest.raises(api.DecodeError) as err:
+        await call.parse(make_response(b'"bad"'))
+    assert err.value.field == "response"
+    assert len(scans) == len(payload)
