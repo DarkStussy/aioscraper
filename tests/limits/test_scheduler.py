@@ -299,12 +299,21 @@ async def test_server_34_cancel_concurrent_priority(net, backend):
         assert net.counts["batch"] == 26
         check_spacing(net.times("batch"), 0.02)
         clear(g)
-        await asyncio.gather(
-            *(c.fetch(net.ep, "cap", cap, 0.06) for _ in range(12)),
-            *(c.fetch(net.ep, "free", (), 0.04) for _ in range(5)),
+        # A reused connection can finish before the other TCP connections open.
+        # Hold both groups until the free requests arrive alongside a full quota.
+        release = net.wait["cap"] = net.wait["free"] = asyncio.Event()
+        requests = asyncio.gather(
+            *(c.fetch(net.ep, "cap", cap) for _ in range(12)),
+            *(c.fetch(net.ep, "free") for _ in range(5)),
         )
+        try:
+            await wait_for(lambda: net.busy["cap"] >= 3 and net.busy["free"] == 5)
+            assert net.counts["cap"] == 3
+        finally:
+            release.set()
+            await requests
+        assert net.counts["cap"] == 12
         assert (net.peak["cap"], net.peak["free"]) == (3, 5)
-        assert max(net.times("free")) < min(net.times("cap")[3:])
         clear(g)
 
 
