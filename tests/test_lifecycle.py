@@ -436,3 +436,26 @@ async def test_close_waits_for_entrypoint_cleanup(caplog: pytest.LogCaptureFixtu
     assert cleaned == [True]
     await asyncio.sleep(0)
     assert "never retrieved" not in caplog.text
+
+
+async def test_lifespan_can_configure_limits_before_the_scheduler_starts():
+    from recadero import Limit, LimitCapacity
+    from tests.test_calls import MemorySession
+
+    session = MemorySession()
+    quota = Limit.every("account", seconds=60)
+
+    async def lifespan(app: Recadero):
+        app.rule = lambda request: quota.by(request.state["account"])
+        app.max_live_keys = 1
+        yield
+
+    async def entrypoint(schedule_request: ScheduleRequest):
+        for account in (1, 2):
+            await schedule_request(Request(f"https://api.test.com/{account}", state={"account": account}))
+
+    app = Recadero(entrypoint, lifespan=lifespan, sessionmaker_factory=lambda _: lambda: session)
+    async with app:
+        result = await app.wait(timeout=2)
+    assert session.paths == ["1"]
+    assert isinstance(result.errors[0].exception, LimitCapacity)

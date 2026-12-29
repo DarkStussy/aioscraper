@@ -88,8 +88,8 @@ class Recadero(Router):
         super().__init__()
         self.entrypoints = [*entrypoints]
         self.config = config or load_config()
-        self._rule = rule
-        self._max_live_keys = max_live_keys
+        self.rule = rule
+        self.max_live_keys = max_live_keys
         self.should_retry = should_retry
         self.dependencies: dict[str, Any] = {}
         self._error_collector = ErrorCollector()
@@ -248,8 +248,8 @@ class Recadero(Router):
                 sessionmaker=self._sessionmaker_factory(self.config.session),
                 error_collector=self._error_collector,
                 stats=self._stats,
-                rule=self._rule,
-                max_live_keys=self._max_live_keys,
+                rule=self.rule,
+                max_live_keys=self.max_live_keys,
                 should_retry=self.should_retry,
                 handler_holder=self._handler_holder,
             )
