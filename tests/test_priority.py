@@ -2,7 +2,8 @@ import asyncio
 
 import pytest
 
-from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recadero.config import Config, SchedulerConfig
+from recadero.limits import Limit
 from recadero.types import Request, Response, ScheduleRequest
 from tests.mocks import MockRecadero, MockResponse
 
@@ -39,8 +40,8 @@ async def test_request_priority_order(mock_app: MockRecadero):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecadero, per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecadero, limited: bool):
     order: list[int] = []
 
     async def parse(index: int):
@@ -53,6 +54,7 @@ async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecadero, p
                 Request(
                     url="https://api.test.com/v1",
                     callback=parse,
+                    limit=Limit.concurrent("fifo", max_in_flight=1).by(1) if limited else (),
                     cb_kwargs={"index": index},
                     priority=-1 if index == 11 else 0,
                 ),
@@ -61,7 +63,6 @@ async def test_equal_priorities_are_first_in_first_out(mock_app: MockRecadero, p
     mock_app.server.add("https://api.test.com/v1", handler=lambda _: MockResponse(text="OK"), repeat=12)
     mock_app.config = Config(
         scheduler=SchedulerConfig(concurrent_requests=1),
-        session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group)),
     )
 
     async with mock_app:

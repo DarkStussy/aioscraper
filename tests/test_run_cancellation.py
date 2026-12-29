@@ -9,15 +9,16 @@ from recadero import Recadero
 from recadero.config import (
     Config,
     ExecutionConfig,
-    RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
     SessionConfig,
 )
 from recadero.core.session import BaseRequestContextManager, BaseSession
 from recadero.exceptions import ConnectionFailed
+from recadero.limits import Limit, Rule
 from recadero.types import Request, Response, ScheduleRequest
 from tests.helpers import wait_for
+from tests.manager import by_host
 from tests.mocks import make_response
 
 REQUESTS = 100
@@ -54,7 +55,7 @@ class SlowSession(BaseSession):
 
 def _app(
     session: SlowSession,
-    rate_limit: RateLimitConfig,
+    rule: Rule | None,
     *,
     concurrent_requests: int = 1,
     timeout: float | None = None,
@@ -68,9 +69,10 @@ def _app(
                 pending_requests=pending_requests,
                 ready_queue_max_size=ready_queue_max_size,
             ),
-            session=SessionConfig(rate_limit=rate_limit, retry=RequestRetryConfig(enabled=False)),
+            session=SessionConfig(retry=RequestRetryConfig(enabled=False)),
             execution=ExecutionConfig(timeout=timeout),
         ),
+        rule=rule,
         sessionmaker_factory=lambda _: lambda: session,
     )
 
@@ -81,21 +83,21 @@ async def _schedule_all(schedule_request: ScheduleRequest):
 
 
 @pytest.mark.parametrize(
-    ("rate_limit", "concurrent_requests"),
+    ("rule", "concurrent_requests"),
     [
-        (RateLimitConfig(), 1),
-        (RateLimitConfig(default_interval=LATENCY), 64),
-        (RateLimitConfig(per_group=True), 1),
-        (RateLimitConfig(per_group=True, group_concurrency=1), 64),
+        (None, 1),
+        (lambda _: Limit.every("slow", seconds=LATENCY).by(1), 64),
+        (by_host(Limit.concurrent("test", max_in_flight=64)), 1),
+        (by_host(Limit.concurrent("test", max_in_flight=1)), 64),
     ],
     ids=["ungrouped", "paced", "per-group", "group-ceiling"],
 )
 @pytest.mark.parametrize("stop", ["timeout", "close", "shutdown"])
-async def test_a_stopped_run_does_not_drain_the_queue(stop: str, rate_limit: RateLimitConfig, concurrent_requests: int):
+async def test_a_stopped_run_does_not_drain_the_queue(stop: str, rule: Rule | None, concurrent_requests: int):
     session = SlowSession()
     app = _app(
         session,
-        rate_limit,
+        rule,
         concurrent_requests=concurrent_requests,
         timeout=0.2 if stop == "timeout" else None,
     )
@@ -122,7 +124,7 @@ async def test_a_stopped_run_does_not_drain_the_queue(stop: str, rate_limit: Rat
 
 async def test_a_failed_entrypoint_does_not_drop_what_was_queued():
     session = SlowSession()
-    app = _app(session, RateLimitConfig(), concurrent_requests=64)
+    app = _app(session, None, concurrent_requests=64)
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -142,7 +144,7 @@ async def test_a_failed_entrypoint_does_not_drop_what_was_queued():
 async def test_a_request_to_stub_does_not_stop_its_group():
     """The group's stop sentinel used to be recognized by this URL."""
     session = SlowSession()
-    app = _app(session, RateLimitConfig(per_group=True))
+    app = _app(session, by_host(Limit.concurrent("test", max_in_flight=64)))
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -156,10 +158,12 @@ async def test_a_request_to_stub_does_not_stop_its_group():
     assert result.requests_succeeded == 2
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_nothing_new_is_sent_while_an_entrypoint_cleans_up(per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_nothing_new_is_sent_while_an_entrypoint_cleans_up(limited: bool):
     session = SlowSession()
-    app = _app(session, RateLimitConfig(per_group=per_group), concurrent_requests=10)
+    app = _app(
+        session, by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None, concurrent_requests=10
+    )
     sent_at_cancel = 0
 
     @app.entrypoint
@@ -182,7 +186,7 @@ async def test_nothing_new_is_sent_while_an_entrypoint_cleans_up(per_group: bool
 async def test_a_cleanup_that_schedules_is_not_blocked_on_admission():
     """What a stopped run drops still gives its slot back."""
     session = SlowSession()
-    app = _app(session, RateLimitConfig(), ready_queue_max_size=1)
+    app = _app(session, None, ready_queue_max_size=1)
     cleaned = False
 
     @app.entrypoint
@@ -206,7 +210,7 @@ async def test_a_cleanup_that_schedules_is_not_blocked_on_admission():
 
 async def test_a_run_that_canceled_itself_is_not_ok():
     session = SlowSession()
-    app = _app(session, RateLimitConfig())
+    app = _app(session, None)
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -229,7 +233,7 @@ async def test_a_close_during_teardown_does_not_mark_a_complete_run_canceled():
             await asyncio.sleep(30)
 
     session = SlowClosingSession()
-    app = _app(session, RateLimitConfig())
+    app = _app(session, None)
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -244,8 +248,8 @@ async def test_a_close_during_teardown_does_not_mark_a_complete_run_canceled():
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks are new in Python 3.12")
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_closing_runs_no_pending_request_under_eager_tasks(per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_closing_runs_no_pending_request_under_eager_tasks(limited: bool):
     """Creating a task for a pending request during close would run it under an eager task factory."""
 
     class InstantSession(SlowSession):
@@ -261,7 +265,9 @@ async def test_closing_runs_no_pending_request_under_eager_tasks(per_group: bool
         await asyncio.sleep(30)
 
     session = InstantSession()
-    app = _app(session, RateLimitConfig(per_group=per_group), pending_requests=REQUESTS)
+    app = _app(
+        session, by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None, pending_requests=REQUESTS
+    )
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -282,8 +288,8 @@ async def test_closing_runs_no_pending_request_under_eager_tasks(per_group: bool
     assert len(session.sent) == 1
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(limited: bool):
     """The request in flight is canceled only after the cleanup, so it cannot be what frees the slot."""
 
     class StuckSession(SlowSession):
@@ -292,7 +298,9 @@ async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(per_gr
             return _StuckRequestContextManager(request)
 
     session = StuckSession()
-    app = _app(session, RateLimitConfig(per_group=per_group), ready_queue_max_size=1)
+    app = _app(
+        session, by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None, ready_queue_max_size=1
+    )
     cleaned = False
 
     @app.entrypoint
@@ -320,7 +328,7 @@ async def test_a_cleanup_that_schedules_does_not_wait_for_a_stuck_request(per_gr
 @pytest.mark.parametrize("stop", ["close", "self-cancel", "failure"])
 async def test_no_entrypoint_outlives_the_run(stop: str):
     session = SlowSession()
-    app = _app(session, RateLimitConfig())
+    app = _app(session, None)
     started = asyncio.Event()
     cleaned = False
     tasks = asyncio.all_tasks()
@@ -362,7 +370,7 @@ async def test_no_entrypoint_outlives_the_run(stop: str):
 async def test_a_second_cancellation_interrupts_the_cleanup_and_still_waits_for_it():
     """What a second SIGINT does."""
     session = SlowSession()
-    app = _app(session, RateLimitConfig())
+    app = _app(session, None)
     cleaning = asyncio.Event()
     tasks = asyncio.all_tasks()
 
@@ -385,16 +393,16 @@ async def test_a_second_cancellation_interrupts_the_cleanup_and_still_waits_for_
     assert asyncio.all_tasks() == tasks
 
 
-@pytest.mark.parametrize("per_group", [False, True])
+@pytest.mark.parametrize("limited", [False, True])
 @pytest.mark.parametrize("ready_queue_max_size", [0, 1])
 async def test_a_failure_is_not_held_back_by_an_entrypoint_that_keeps_producing(
-    per_group: bool,
+    limited: bool,
     ready_queue_max_size: int,
 ):
     session = SlowSession()
     app = _app(
         session,
-        RateLimitConfig(per_group=per_group),
+        by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None,
         concurrent_requests=10,
         ready_queue_max_size=ready_queue_max_size,
     )
@@ -455,7 +463,7 @@ async def test_a_failure_keeps_the_retries_and_follow_ups_of_accepted_requests()
 async def test_a_timeout_during_the_cleanup_after_a_failure_stops_the_queue():
     """The cleanup is already under way: it is not interrupted, and nothing new is sent under it."""
     session = SlowSession()
-    app = _app(session, RateLimitConfig(), concurrent_requests=2)
+    app = _app(session, None, concurrent_requests=2)
     cleaned = False
 
     @app.entrypoint
@@ -482,12 +490,12 @@ async def test_a_timeout_during_the_cleanup_after_a_failure_stops_the_queue():
     assert len(session.sent) < 20
 
 
-@pytest.mark.parametrize("per_group", [False, True])
+@pytest.mark.parametrize("limited", [False, True])
 @pytest.mark.parametrize("stop", ["timeout", "close"])
-async def test_stopping_the_drain_after_a_failure_does_not_depend_on_grouping(stop: str, per_group: bool):
+async def test_stopping_the_drain_after_a_failure_does_not_depend_on_grouping(stop: str, limited: bool):
     """Ungrouped, the listener is canceled mid hand-off and used to swallow the cancellation."""
     session = SlowSession()
-    app = _app(session, RateLimitConfig(per_group=per_group))
+    app = _app(session, by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None)
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
@@ -522,7 +530,7 @@ async def test_close_timeout_interrupts_stalled_callback_cleanup():
                 interrupted.set()
                 raise
 
-    app = _app(SlowSession(), RateLimitConfig())
+    app = _app(SlowSession(), None)
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):

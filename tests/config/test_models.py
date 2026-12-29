@@ -4,13 +4,11 @@ from dataclasses import fields
 import pytest
 
 from recadero.config.models import (
-    AdaptiveRateLimitConfig,
     BackoffStrategy,
     Config,
     ExecutionConfig,
     HttpBackend,
     PipelineConfig,
-    RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
     SessionConfig,
@@ -162,97 +160,6 @@ class TestRequestRetryConfig:
             delay = factory(attempt)
             expected_base = min(10.0, 1.0 * (2**attempt))
             assert expected_base / 2 <= delay <= expected_base
-
-
-class TestAdaptiveRateLimitConfig:
-    def test_creates_with_defaults(self):
-        config = AdaptiveRateLimitConfig()
-
-        assert config.min_interval == 0.001
-        assert config.max_interval == 5.0
-        assert config.increase_factor == 2.0
-        assert config.decrease_step == 0.01
-        assert config.success_threshold == 5
-        assert config.ewma_alpha == 0.3
-        assert config.respect_retry_after is True
-        assert config.inherit_retry_triggers is True
-
-    def test_validates_min_interval(self):
-        with pytest.raises(ConfigValidationError, match=r"min_interval.*minimum is 0.001"):
-            AdaptiveRateLimitConfig(min_interval=0.0)
-
-    def test_validates_max_interval(self):
-        with pytest.raises(ConfigValidationError, match=r"max_interval.*minimum is 0.001"):
-            AdaptiveRateLimitConfig(max_interval=0.0)
-
-    def test_rejects_min_interval_above_max_interval(self):
-        with pytest.raises(ConfigValidationError, match="exceeds max_interval"):
-            AdaptiveRateLimitConfig(min_interval=10.0, max_interval=1.0)
-
-    def test_validates_increase_factor(self):
-        with pytest.raises(ConfigValidationError, match=r"increase_factor.*minimum is 1.0"):
-            AdaptiveRateLimitConfig(increase_factor=0.5)
-
-    def test_validates_decrease_step(self):
-        with pytest.raises(ConfigValidationError, match=r"decrease_step.*minimum is 0.001"):
-            AdaptiveRateLimitConfig(decrease_step=0.0)
-
-    def test_validates_success_threshold(self):
-        with pytest.raises(ConfigValidationError, match=r"success_threshold.*minimum is 1"):
-            AdaptiveRateLimitConfig(success_threshold=0)
-
-    def test_validates_ewma_alpha_range(self):
-        with pytest.raises(ConfigValidationError, match=r"ewma_alpha.*minimum is 0.0"):
-            AdaptiveRateLimitConfig(ewma_alpha=-0.1)
-
-        with pytest.raises(ConfigValidationError, match=r"ewma_alpha.*maximum is 1.0"):
-            AdaptiveRateLimitConfig(ewma_alpha=1.5)
-
-    def test_accepts_valid_values(self):
-        config = AdaptiveRateLimitConfig(
-            min_interval=0.1,
-            max_interval=10.0,
-            increase_factor=1.5,
-            decrease_step=0.05,
-            success_threshold=3,
-            ewma_alpha=0.5,
-        )
-
-        assert config.min_interval == 0.1
-        assert config.max_interval == 10.0
-        assert config.increase_factor == 1.5
-        assert config.decrease_step == 0.05
-        assert config.success_threshold == 3
-        assert config.ewma_alpha == 0.5
-
-
-class TestRateLimitConfig:
-    def test_creates_with_defaults(self):
-        config = RateLimitConfig()
-
-        assert config.per_group is False
-        assert config.default_interval == 0.0
-        assert config.cleanup_timeout == 60.0
-        assert config.adaptive is None
-
-    def test_validates_default_interval(self):
-        with pytest.raises(ConfigValidationError, match=r"default_interval.*minimum is 0.0"):
-            RateLimitConfig(default_interval=-1.0)
-
-    def test_validates_cleanup_timeout(self):
-        with pytest.raises(ConfigValidationError, match=r"cleanup_timeout.*minimum is 0.1"):
-            RateLimitConfig(cleanup_timeout=0.01)
-
-    def test_accepts_adaptive_config(self):
-        adaptive = AdaptiveRateLimitConfig(min_interval=0.1)
-        config = RateLimitConfig(per_group=True, adaptive=adaptive)
-
-        assert config.adaptive == adaptive
-
-    def test_rejects_adaptive_without_per_group(self):
-        """Without grouping there is nothing for it to pace, and it was ignored silently."""
-        with pytest.raises(ConfigValidationError, match="adaptive: needs per_group"):
-            RateLimitConfig(adaptive=AdaptiveRateLimitConfig())
 
 
 class TestSchedulerConfig:
@@ -410,8 +317,6 @@ class TestConfig:
 
 
 CONFIG_TYPES = (
-    AdaptiveRateLimitConfig,
-    RateLimitConfig,
     RequestRetryConfig,
     SessionConfig,
     SchedulerConfig,
@@ -428,8 +333,3 @@ def test_every_config_is_keyword_only(config_type: type):
 
     with pytest.raises(TypeError, match="positional argument"):
         config_type(object())
-
-
-def test_fixed_group_pause_requires_grouping():
-    with pytest.raises(ConfigValidationError, match="respect_retry_after: needs per_group"):
-        RateLimitConfig(respect_retry_after=True)

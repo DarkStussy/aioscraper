@@ -4,23 +4,31 @@ import weakref
 from contextvars import Context
 from dataclasses import replace
 from itertools import pairwise
+from time import monotonic
 
 import pytest
 
-from recadero import Call, Client, Fetch, Request, Response, Schedule, ScheduleRequest
-from recadero.config import AdaptiveRateLimitConfig, Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recadero import Call, Client, Fetch, LimitConflict, Request, Response, Schedule, ScheduleRequest
+from recadero.config import Config, SchedulerConfig, SessionConfig
 from recadero.core.request_queue import AttemptHeap
 from recadero.core.session import BaseRequestContextManager
 from recadero.exceptions import HTTPException, InvalidRequestData, RecaderoError
-from recadero.types import GroupPolicy, RequestHandler, RequestMiddleware
+from recadero.limits import Bound, Limit, LimitError, RetryAfterTooLong, Rule
+from recadero.types import RequestHandler, RequestMiddleware
 from recadero.types.session import Attempt
 from tests.helpers import wait_for
+from tests.manager import by_host
 from tests.mocks import make_response
 from tests.test_calls import API, NO_RETRIES, RETRIES, MemorySession, _app, _run, parse_text
 from tests.test_group_pause import PushbackSession
 from tests.test_ticket import text
 
 pytestmark = pytest.mark.timeout(5)
+
+
+def pace(seconds: float, per_host: bool) -> Rule:
+    limit = Limit.every("test", seconds=seconds)
+    return by_host(limit) if per_host else lambda _: limit.by("all")
 
 
 async def test_cancel_between_task_creation_and_dispatch_prevents_post():
@@ -98,7 +106,7 @@ async def test_retry_hook_cannot_override_a_changed_endpoint(change: str):
 
     async with Client(
         config=Config(session=SessionConfig(retry=RETRIES)),
-        group_by=lambda request: GroupPolicy(key=request.url, interval=0),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(request.url),
         should_retry=lambda *_: True,
         sessionmaker_factory=lambda _: lambda: session,
     ) as client:
@@ -111,7 +119,7 @@ async def test_retry_cannot_silently_change_group_after_503():
     session = MemorySession(statuses={"x": [503]})
     async with Client(
         config=Config(session=SessionConfig(retry=RETRIES)),
-        group_by=lambda request: GroupPolicy(key=bool(session.paths), interval=0),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(int(bool(session.paths))),
         sessionmaker_factory=lambda _: lambda: session,
     ) as client:
         with pytest.raises(RecaderoError, match="changed"):
@@ -119,7 +127,7 @@ async def test_retry_cannot_silently_change_group_after_503():
     assert session.paths == ["x"]
 
 
-async def test_failed_listener_interrupts_work_and_isolates_consumer_tracebacks():
+async def test_failed_rule_does_not_interrupt_another_consumer():
     started = asyncio.Event()
     cleaned = asyncio.Event()
 
@@ -130,22 +138,27 @@ async def test_failed_listener_interrupts_work_and_isolates_consumer_tracebacks(
         finally:
             cleaned.set()
 
-    def group(request: Request) -> GroupPolicy:
+    def group(request: Request) -> Bound:
         if request.url.endswith("bad"):
             raise ValueError("invalid group")
-        return GroupPolicy(key="ok", interval=0)
+        return Limit.concurrent("test", max_in_flight=2).by("ok")
 
-    async with Client(group_by=group, sessionmaker_factory=lambda _: MemorySession) as client:
+    async with Client(rule=group, sessionmaker_factory=lambda _: MemorySession) as client:
         first = asyncio.create_task(client.fetch(lambda: Call(Request(API), parse)))
         await started.wait()
-        errors = await asyncio.gather(first, client.fetch(text, "bad"), return_exceptions=True)
-        assert all(isinstance(exc, RecaderoError) for exc in errors)
-        assert errors[0] is not errors[1]
+        with pytest.raises(LimitError) as caught:
+            await client.fetch(text, "bad")
+        assert isinstance(caught.value.__cause__, ValueError)
+        assert not first.done()
+        assert await client.fetch(text, "ok") == "{}"
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
         await wait_for(cleaned.is_set, timeout=1)
 
 
-@pytest.mark.parametrize("per_group", [True, False])
-async def test_idle_group_releases_parsed_result(per_group: bool):
+@pytest.mark.parametrize("per_host", [True, False])
+async def test_idle_group_releases_parsed_result(per_host: bool):
     class Payload:
         pass
 
@@ -153,7 +166,7 @@ async def test_idle_group_releases_parsed_result(per_group: bool):
         return Payload()
 
     async with Client(
-        config=Config(session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group, default_interval=30))),
+        rule=pace(30, per_host),
         sessionmaker_factory=lambda _: MemorySession,
     ) as client:
         result = weakref.ref(await client.fetch(lambda: Call(Request(API), parse)))
@@ -164,26 +177,24 @@ async def test_idle_group_releases_parsed_result(per_group: bool):
 
 async def test_cancelled_transport_does_not_speed_up_group():
     session = PushbackSession(wait="60")
-    limits = RateLimitConfig(
-        per_group=True, default_interval=0.25, adaptive=AdaptiveRateLimitConfig(success_threshold=1)
-    )
     async with Client(
-        config=Config(session=SessionConfig(rate_limit=limits)), sessionmaker_factory=lambda _: lambda: session
+        rule=by_host(Limit.adaptive("test", initial_seconds=0.25, success_threshold=1)),
+        sessionmaker_factory=lambda _: lambda: session,
     ) as client:
         task = asyncio.create_task(client.fetch(text, "wait"))
         await wait_for(lambda: bool(session.sent))
         manager = client._manager
         assert manager is not None
-        (group,) = manager._rate_limiter_manager._groups.values()
+        (group,) = manager._gate.states.values()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         await wait_for(lambda: not manager._running)
-        assert group.interval == 0.25
+        assert group.interval == 0.5
 
 
-@pytest.mark.parametrize("per_group", [True, False])
-async def test_interval_starts_at_transport_after_network_backlog(per_group: bool):
+@pytest.mark.parametrize("per_host", [True, False])
+async def test_interval_starts_at_transport_after_network_backlog(per_host: bool):
     gate = asyncio.Event()
     session = PushbackSession()
 
@@ -191,10 +202,9 @@ async def test_interval_starts_at_transport_after_network_backlog(per_group: boo
         await gate.wait()
 
     cfg = Config(
-        session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group, default_interval=0.05)),
         scheduler=SchedulerConfig(concurrent_requests=1),
     )
-    async with Client(config=cfg, sessionmaker_factory=lambda _: lambda: session) as client:
+    async with Client(config=cfg, rule=pace(0.05, per_host), sessionmaker_factory=lambda _: lambda: session) as client:
         first = asyncio.create_task(client.fetch(lambda: Call(Request("https://other.test/hold"), hold)))
         await wait_for(lambda: bool(session.sent))
         rest = [asyncio.create_task(client.fetch(text, f"x{i}")) for i in range(2)]
@@ -252,14 +262,13 @@ async def test_shutdown_allows_handler_waiting_on_fetch_to_finish_cleanup():
     assert cleaned.is_set()
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_cached_parser_does_not_block_paced_peer(per_group: bool):
+@pytest.mark.parametrize("per_host", [False, True])
+async def test_cached_parser_does_not_block_paced_peer(per_host: bool):
     session = MemorySession()
     config = Config(
-        session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group, default_interval=0.01)),
         scheduler=SchedulerConfig(concurrent_requests=2),
     )
-    client = Client(config=config, sessionmaker_factory=lambda _: lambda: session)
+    client = Client(config=config, rule=pace(0.01, per_host), sessionmaker_factory=lambda _: lambda: session)
     parsing, release = asyncio.Event(), asyncio.Event()
 
     @client.middleware
@@ -287,11 +296,10 @@ async def test_cached_parser_does_not_block_paced_peer(per_group: bool):
         assert session.paths == ["live"]
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_cancelling_a_started_request_still_consumes_its_interval(per_group: bool):
+@pytest.mark.parametrize("per_host", [False, True])
+async def test_cancelling_a_started_request_still_consumes_its_interval(per_host: bool):
     session = PushbackSession(wait="60")
-    cfg = Config(session=SessionConfig(rate_limit=RateLimitConfig(per_group=per_group, default_interval=0.05)))
-    async with Client(config=cfg, sessionmaker_factory=lambda _: lambda: session) as client:
+    async with Client(rule=pace(0.05, per_host), sessionmaker_factory=lambda _: lambda: session) as client:
         first = asyncio.create_task(client.fetch(text, "wait"))
         second = asyncio.create_task(client.fetch(text, "next"))
         # Cancel immediately after dispatch, before the producer can resume.
@@ -467,7 +475,7 @@ async def test_schedule_request_cannot_lose_retry_veto_in_place():
 async def test_fetch_rejects_middleware_switching_accounts(replace_request: bool):
     session = MemorySession()
     client = Client(
-        group_by=lambda request: GroupPolicy(key=request.state["account"], interval=0, concurrency=1),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(request.state["account"]),
         should_retry=lambda *_: True,
         sessionmaker_factory=lambda _: lambda: session,
     )
@@ -484,28 +492,29 @@ async def test_fetch_rejects_middleware_switching_accounts(replace_request: bool
         return middleware
 
     async with client:
-        with pytest.raises(RecaderoError, match="group"):
+        with pytest.raises(RecaderoError, match="limits"):
             await client.fetch(lambda: Call(Request(API, state={"account": "A"}), parse_text))
         assert not session.paths
         await client.fetch(lambda: Call(Request(API + "/b", state={"account": "B"}), parse_text))
         assert session.paths == ["b"]
 
 
-@pytest.mark.parametrize("pause", [True, False])
-async def test_fixed_group_retry_after_is_optional_and_capped(pause: bool):
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_long_delay_refuses_only_explicit_peers(explicit: bool):
     session = PushbackSession(first="60")
     session.answer("first")
-    limits = RateLimitConfig(per_group=True, respect_retry_after=pause, group_concurrency=1)
-    cfg = Config(session=SessionConfig(rate_limit=limits, retry=replace(RETRIES, enabled=False, max_retry_after=0.1)))
-    async with Client(config=cfg, sessionmaker_factory=lambda _: lambda: session) as client:
-        with pytest.raises(HTTPException):
-            await client.fetch(text, "first")
-        manager = client._manager
-        assert manager is not None
-        assert manager._rate_limiter_manager._groups["api.test.com"].paused is pause
-        await client.fetch(text, "next")
-        if pause:
-            assert session.sent[1][1] - session.pushed_back_at >= 0.095
+    quota = Limit.concurrent("test", max_in_flight=1).by(1)
+    cfg = Config(session=SessionConfig(retry=replace(RETRIES, enabled=False, max_retry_after=0.1)))
+    async with Client(config=cfg, rule=lambda _: quota, sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(RetryAfterTooLong):
+            await client.fetch(text, "first", limit=quota if explicit else ())
+        if explicit:
+            with pytest.raises(RetryAfterTooLong):
+                await client.fetch(text, "next")
+            assert session.paths == ["first"]
+        else:
+            await client.fetch(text, "next")
+            assert session.paths == ["first", "next"]
 
 
 async def test_rebuilt_post_can_revoke_permission_before_replay():
@@ -526,7 +535,7 @@ async def test_rebuilt_post_can_revoke_permission_before_replay():
 async def test_group_violation_wrapped_by_task_group_cannot_retry():
     session = MemorySession()
     client = Client(
-        group_by=lambda request: GroupPolicy(key=request.url, interval=0),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(request.url),
         should_retry=lambda *_: True,
         sessionmaker_factory=lambda _: lambda: session,
         config=Config(session=SessionConfig(retry=RETRIES)),
@@ -574,24 +583,22 @@ async def test_group_pauses_on_headers_before_a_broken_error_body(adaptive: bool
         def make_request(self, request: Request):
             return Context(request)
 
-    limits = RateLimitConfig(
-        per_group=True,
-        respect_retry_after=not adaptive,
-        adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)) if adaptive else None,
-    )
-    cfg = Config(session=SessionConfig(rate_limit=limits, retry=replace(RETRIES, enabled=False)))
+    quota = (
+        Limit.adaptive("test", initial_seconds=0.01) if adaptive else Limit.concurrent("test", max_in_flight=1)
+    ).by(1)
+    cfg = Config(session=SessionConfig(retry=NO_RETRIES))
     async with Client(config=cfg, sessionmaker_factory=lambda _: Session) as client:
-        task = asyncio.create_task(client.fetch(text, "first"))
+        task = asyncio.create_task(client.fetch(text, "first", limit=quota))
         await reading.wait()
         manager = client._manager
         assert manager
-        group = manager._rate_limiter_manager._groups["api.test.com"]
-        paused = group.paused
+        group = manager._gate.states[quota]
+        paused = group.pause > monotonic()
         finish.set()
         with pytest.raises(OSError, match="broken body"):
             await task
         assert paused
-        assert group.paused
+        assert group.pause > monotonic()
 
 
 @pytest.mark.parametrize("delay", [0, 0.01])
@@ -687,20 +694,16 @@ async def test_task_factory_failure_closes_session(enter: bool, close: bool):
     assert session.closed
 
 
-@pytest.mark.parametrize("initial", [0.0, 0.02])
+@pytest.mark.parametrize("initial", [0.02, 0.04])
 async def test_adaptive_increase_reaches_waiting_attempts(initial: float):
-    session = PushbackSession(first="0")
-    limits = RateLimitConfig(
-        per_group=True,
-        default_interval=initial,
-        adaptive=AdaptiveRateLimitConfig(min_interval=0.08, increase_factor=4),
-    )
+    session = PushbackSession(first="0.01")
+    quota = Limit.adaptive("test", initial_seconds=initial, increase_factor=4).by(1)
     config = Config(
         scheduler=SchedulerConfig(concurrent_requests=1, pending_requests=4),
-        session=SessionConfig(rate_limit=limits, retry=NO_RETRIES),
+        session=SessionConfig(retry=NO_RETRIES),
     )
     async with Client(config=config, sessionmaker_factory=lambda _: lambda: session) as client:
-        tasks = [asyncio.create_task(client.fetch(text, path)) for path in ("first", "a", "b", "c")]
+        tasks = [asyncio.create_task(client.fetch(text, path, limit=quota)) for path in ("first", "a", "b", "c")]
         await wait_for(lambda: bool(session.sent))
         await asyncio.sleep(0.03)
         session.answer("first")
@@ -713,7 +716,7 @@ async def test_adaptive_increase_reaches_waiting_attempts(initial: float):
 
 async def test_global_interval_only_delays_the_next_attempt():
     session = MemorySession()
-    app = _app(session, rate_limit=RateLimitConfig(default_interval=30))
+    app = _app(session, rule=pace(30, per_host=False))
 
     @app.entrypoint
     async def start(fetch: Fetch):
@@ -725,40 +728,38 @@ async def test_global_interval_only_delays_the_next_attempt():
     assert session.paths == ["only"]
 
 
-async def test_falsy_group_by_is_used_and_conflicting_interval_is_reported(caplog):
+async def test_falsy_rule_is_used_and_conflicting_interval_is_reported():
     class Limits:
         def __bool__(self):
             return False
 
-        def __call__(self, request: Request) -> GroupPolicy:
-            return GroupPolicy(key="account", interval=0 if request.url.endswith("a") else 1)
+        def __call__(self, request: Request) -> Bound:
+            return Limit.every("account", seconds=0.01 if request.url.endswith("a") else 1).by(1)
 
-    async with Client(group_by=Limits(), sessionmaker_factory=lambda _: MemorySession) as client:
+    async with Client(rule=Limits(), sessionmaker_factory=lambda _: MemorySession) as client:
         await client.fetch(text, "a")
-        await client.fetch(text, "b")
-        assert client._manager is not None
-        group = client._manager._rate_limiter_manager._groups["account"]
-        assert group.interval == 0
-    assert "runs with interval=" in caplog.text
+        with pytest.raises(LimitConflict):
+            await client.fetch(text, "b")
+        assert await client.fetch(text, "a") == "{}"
 
 
 @pytest.mark.parametrize("fail_at", [2, 3])
-async def test_group_by_failure_after_admission_cannot_be_retried(fail_at: int):
+async def test_rule_failure_after_admission_cannot_be_retried(fail_at: int):
     session = MemorySession()
     calls = 0
 
-    def group_by(request: Request) -> GroupPolicy:
+    def rule(request: Request) -> Bound:
         nonlocal calls
         calls += 1
         if calls == fail_at:
             raise ValueError("invalid key")
-        return GroupPolicy(key="key", interval=0)
+        return Limit.concurrent("test", max_in_flight=1).by("key")
 
     client = Client(
         config=Config(session=SessionConfig(retry=RETRIES)),
         sessionmaker_factory=lambda _: lambda: session,
         should_retry=lambda *_: True,
-        group_by=group_by,
+        rule=rule,
     )
 
     @client.middleware
@@ -769,7 +770,7 @@ async def test_group_by_failure_after_admission_cannot_be_retried(fail_at: int):
         return middleware
 
     async with client:
-        with pytest.raises(RecaderoError, match="group_by failed") as raised:
+        with pytest.raises(RecaderoError, match="client rule failed") as raised:
             await client.fetch(text, "bad")
         assert isinstance(raised.value.__cause__, ValueError)
         assert not session.paths
@@ -844,30 +845,26 @@ async def test_string_retry_flag_cannot_enable_post_replay(in_middleware: bool):
     assert not session.paths
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_retry_uses_the_original_priority_after_rebuild(per_group: bool):
+@pytest.mark.parametrize("per_host", [False, True])
+async def test_retry_uses_the_original_priority_after_rebuild(per_host: bool):
     session = MemorySession(statuses={"target": [503]})
     priorities = iter((-1, 100, -1))
-    limits = RateLimitConfig(per_group=per_group, default_interval=0.08)
-    config = Config(session=SessionConfig(rate_limit=limits, retry=RETRIES))
+    config = Config(session=SessionConfig(retry=RETRIES))
 
     def target() -> Call[str]:
         return Call(Request(API + "/target", priority=next(priorities)), parse_text)
 
-    async with Client(config=config, sessionmaker_factory=lambda _: lambda: session) as client:
+    async with Client(
+        config=config, rule=pace(0.08, per_host), sessionmaker_factory=lambda _: lambda: session
+    ) as client:
         await asyncio.gather(client.fetch(target), client.fetch(text, "peer"))
     assert session.paths == ["target", "target", "peer"]
 
 
 async def test_synchronous_success_does_not_shorten_current_deadline():
     session = PushbackSession()
-    limits = RateLimitConfig(
-        per_group=True,
-        default_interval=0.1,
-        adaptive=AdaptiveRateLimitConfig(success_threshold=1, decrease_step=0.09),
-    )
-    config = Config(session=SessionConfig(rate_limit=limits))
-    async with Client(config=config, sessionmaker_factory=lambda _: lambda: session) as client:
+    limits = Limit.adaptive("test", initial_seconds=0.1, success_threshold=1, decrease_factor=10)
+    async with Client(rule=by_host(limits), sessionmaker_factory=lambda _: lambda: session) as client:
         await asyncio.gather(client.fetch(text, "a"), client.fetch(text, "b"))
     assert session.sent[1][1] - session.sent[0][1] >= 0.095
 
@@ -878,8 +875,7 @@ async def test_rebuilt_retry_veto_survives_rerouting_or_invalid_request(invalid:
     app = _app(
         session,
         retry=RETRIES,
-        rate_limit=RateLimitConfig(per_group=True),
-        group_by=lambda request: GroupPolicy(key=request.state["account"], interval=0),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(request.state["account"]),
         should_retry=lambda *_: True,
     )
     builds = 0
@@ -927,11 +923,11 @@ async def test_invalid_rebuild_cannot_hide_a_group_change_from_fetch():
 
     async with Client(
         config=Config(session=SessionConfig(retry=RETRIES)),
-        group_by=lambda request: GroupPolicy(key=request.state["account"], interval=0),
+        rule=lambda request: Limit.concurrent("test", max_in_flight=1).by(request.state["account"]),
         should_retry=lambda *_: True,
         sessionmaker_factory=lambda _: lambda: session,
     ) as client:
-        with pytest.raises(RecaderoError, match="changed rate limit group"):
+        with pytest.raises(RecaderoError, match="limits changed"):
             await client.fetch(pay)
     assert session.paths == ["pay"]
 

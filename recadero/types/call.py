@@ -16,9 +16,8 @@ class Call(Generic[T_co]):
     """What an endpoint returns: one request and how to read its response.
 
     An endpoint is a regular function or method. It runs when the call is scheduled and again for
-    every attempt, so a retry gets the current token or signature. With ``per_group``, if the
-    endpoint keeps changing groups, ``schedule`` sends the request that waited for its turn.
-    A ``fetch`` call fails if the endpoint changes the group key or HTTP method.
+    every attempt, so a retry gets the current token or signature. Keep the same
+    limits on every build. Changing the HTTP method also fails a fetch call.
 
     Args:
         request (Request): The request to send. Handlers belong to the endpoint, so it cannot carry

@@ -4,16 +4,13 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from yarl import URL
 
 from recadero.config import (
-    AdaptiveRateLimitConfig,
     BackoffStrategy,
-    RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
 )
-from recadero.core.rate_limiter import RequestOutcome
+from recadero.core.limits import resolve
 from recadero.core.request_manager import RequestManager
 from recadero.core.retry import RetryPolicy
 from recadero.core.session import BaseRequestContextManager, BaseSession
@@ -26,7 +23,8 @@ from recadero.exceptions import (
     UnsupportedRequestOption,
 )
 from recadero.holders import MiddlewareHolder
-from recadero.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
+from recadero.limits import Limit, LimitError
+from recadero.types import File, Request, RequestHandler, RequestMiddleware, Response
 from recadero.types.session import Attempt
 from tests.manager import make_manager
 from tests.mocks import make_response
@@ -42,7 +40,6 @@ def attempt(request: Request, *, retries: int = 0) -> Attempt:
         priority=request.priority,
         request=request,
         retries=retries,
-        group_key=URL(request.url).host,
     )
 
 
@@ -104,7 +101,7 @@ def middleware_holder() -> MiddlewareHolder:
 def base_manager_factory(middleware_holder: MiddlewareHolder):
     def factory(*, session_factory, default_interval=0.0):
         manager = make_manager(
-            rate_limit_config=RateLimitConfig(default_interval=default_interval),
+            rule=(lambda _: Limit.every("all", seconds=default_interval).by(1)) if default_interval else None,
             sessionmaker=session_factory,
             middleware_holder=middleware_holder,
         )
@@ -391,7 +388,7 @@ async def test_schedule_request_available_in_dependencies():
 async def test_queue_processes_requests():
     """Test that queue processes requests correctly."""
     manager = make_manager(
-        rate_limit_config=RateLimitConfig(per_group=False, default_interval=0.05),
+        rule=lambda _: Limit.every("all", seconds=0.05).by(1),
         sessionmaker=FakeSession,
     )
     manager.start_listening()
@@ -455,24 +452,15 @@ async def test_url_with_params_is_parsed():
     await manager.close()
 
 
-def _adaptive_rate_limit_config() -> RateLimitConfig:
-    return RateLimitConfig(
-        per_group=True,
-        default_interval=0.05,
-        adaptive=AdaptiveRateLimitConfig(min_interval=0.001, max_interval=1.0, increase_factor=2.0),
-    )
+ADAPTIVE = Limit.adaptive("test", initial_seconds=0.05).by("api.test.com")
 
 
-def _spy_on_outcomes(manager: RequestManager) -> list[RequestOutcome]:
-    outcomes: list[RequestOutcome] = []
-    on_request_outcome = manager._rate_limiter_manager.on_request_outcome
-
-    def spy(outcome: RequestOutcome):
-        outcomes.append(outcome)
-        on_request_outcome(outcome)
-
-    manager._rate_limiter_manager.on_request_outcome = spy  # type: ignore[reportAttributeAccessIssue]
-    return outcomes
+async def _limited_send(manager: RequestManager, request: Request):
+    request.limit = ADAPTIVE
+    item = attempt(request)
+    item.contract = resolve(None, request)
+    assert not manager._gate.park(item)
+    await manager._send_request(item)
 
 
 def _spy_on_retries(manager: RequestManager) -> asyncio.Event:
@@ -500,25 +488,18 @@ async def test_retried_request_is_reported_to_adaptive_limiter():
     )
 
     manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
         retry_config=retry_config,
         sessionmaker=lambda: FixedStatusSession(status=503, body="unavailable"),
     )
     manager.start_listening()
-    outcomes = _spy_on_outcomes(manager)
     retried = _spy_on_retries(manager)
 
     try:
         # base_delay=10s keeps the retry parked in the heap: exactly one attempt runs.
-        await manager.sender(Request(url="https://api.test.com/flaky"))
+        await manager.sender(Request(url="https://api.test.com/flaky", limit=ADAPTIVE))
         await asyncio.wait_for(retried.wait(), timeout=5.0)
 
-        assert len(outcomes) == 1
-        assert outcomes[0].status_code == 503
-        assert outcomes[0].exception_type is HTTPException
-
-        # default_interval * increase_factor
-        group = manager._rate_limiter_manager._groups["api.test.com"]
+        group = manager._gate.states[ADAPTIVE]
         assert group.interval == pytest.approx(0.1)
     finally:
         # Drop the parked retry so the listener drains instead of waiting 10s.
@@ -541,15 +522,11 @@ async def test_unsupported_option_reaches_errback_without_an_outcome():
         captured["request"] = request
 
     manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
         sessionmaker=lambda: HttpxSession(timeout=1.0, verify=True, proxy=None),
     )
-    outcomes = _spy_on_outcomes(manager)
 
-    await manager._send_request(
-        attempt(
-            Request(url="https://api.test.com/resource", proxy="http://proxy:8080", errback=errback),
-        )
+    await _limited_send(
+        manager, Request(url="https://api.test.com/resource", proxy="http://proxy:8080", errback=errback)
     )
 
     assert isinstance(captured["exc"], UnsupportedRequestOption)
@@ -557,7 +534,7 @@ async def test_unsupported_option_reaches_errback_without_an_outcome():
     assert captured["request"].url == "https://api.test.com/resource"
 
     # Recording it would count as a success and shrink the interval for a request never sent.
-    assert outcomes == []
+    assert not manager._gate.states
 
     await manager.close()
 
@@ -576,34 +553,11 @@ async def test_outcome_goes_to_the_group_that_paced_the_request():
     middleware_holder.add(rewrite_host)
 
     manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
         sessionmaker=FakeSession,
         middleware_holder=middleware_holder,
     )
-    outcomes = _spy_on_outcomes(manager)
-
-    await manager._send_request(attempt(Request(url="https://api.test.com/ok")))
-
-    assert [outcome.group_key for outcome in outcomes] == ["api.test.com"]
-
-    await manager.close()
-
-
-@pytest.mark.asyncio
-async def test_none_is_a_group_key_like_any_other():
-    """None is Hashable, so a group_by may return it and its outcomes must still arrive."""
-    manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
-        sessionmaker=FakeSession,
-        group_by=lambda request: GroupPolicy(key=None, interval=0.001),
-    )
-    outcomes = _spy_on_outcomes(manager)
-    manager.start_listening()
-
-    await manager.sender(Request(url="https://api.test.com/ok"))
-    await asyncio.wait_for(manager.wait(), timeout=5.0)
-
-    assert [outcome.group_key for outcome in outcomes] == [None]
+    await _limited_send(manager, Request(url="https://api.test.com/ok"))
+    assert manager._gate.states[ADAPTIVE].successes == 1
 
     await manager.close()
 
@@ -617,19 +571,10 @@ async def test_callback_failure_is_not_reported_as_transport_failure():
         raise TransportTimeout("https://api.test.com/ok", "GET", "callback boom")
 
     manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
         sessionmaker=FakeSession,
     )
-    outcomes = _spy_on_outcomes(manager)
-
-    assert manager._rate_limiter_manager.adaptive_strategy is not None
-    assert TransportTimeout in manager._rate_limiter_manager.adaptive_strategy.trigger_exceptions
-
-    await manager._send_request(attempt(Request(url="https://api.test.com/ok", callback=callback)))
-
-    assert len(outcomes) == 1
-    assert outcomes[0].status_code == 200
-    assert outcomes[0].exception_type is None
+    await _limited_send(manager, Request(url="https://api.test.com/ok", callback=callback))
+    assert manager._gate.states[ADAPTIVE].successes == 1
 
     await manager.close()
 
@@ -645,20 +590,16 @@ async def test_errback_failure_is_not_reported_as_transport_failure():
         raise ValueError("errback boom")
 
     manager = make_manager(
-        rate_limit_config=_adaptive_rate_limit_config(),
         sessionmaker=FakeSession,
     )
-    outcomes = _spy_on_outcomes(manager)
 
     with pytest.raises(ExceptionGroup) as excinfo:
-        await manager._send_request(attempt(Request(url="https://api.test.com/ok", callback=callback, errback=errback)))
+        await _limited_send(manager, Request(url="https://api.test.com/ok", callback=callback, errback=errback))
 
     assert isinstance(excinfo.value.exceptions[0], TimeoutError)
     assert isinstance(excinfo.value.exceptions[1], ValueError)
 
-    assert len(outcomes) == 1
-    assert outcomes[0].status_code == 200
-    assert outcomes[0].exception_type is None
+    assert manager._gate.states[ADAPTIVE].successes == 1
 
     await manager.close()
 
@@ -729,7 +670,7 @@ async def test_a_retry_that_never_reached_the_queue_is_not_counted(base_manager_
     monkeypatch.setattr(manager, "_admit", failing_admit)
 
     with pytest.raises(asyncio.CancelledError):
-        await manager._retry(attempt(Request(url="https://api.test.com/flaky")), _http_error())
+        await manager._retry(attempt(Request(url="https://api.test.com/flaky", limit=ADAPTIVE)), _http_error())
 
     assert manager._stats.requests_retried == 0
 
@@ -856,81 +797,18 @@ async def test_a_zero_delay_queues_the_request_ready():
     await manager.close()
 
 
-def _broken_group_by(request: Request) -> GroupPolicy:
-    raise ValueError("broken grouping")
-
-
-def _policy(**overrides: Any) -> GroupPolicy:
-    return GroupPolicy(**{"key": "key", "interval": 0.1, **overrides})
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("group_by", "message"),
-    [
-        (_broken_group_by, "group_by failed"),
-        (lambda request: ("key", 0.1, None), "must return a GroupPolicy"),
-        (lambda request: None, "must return a GroupPolicy"),
-        (lambda request: _policy(key=[]), "unhashable key"),
-        (lambda request: _policy(interval=math.nan), "invalid interval"),
-        (lambda request: _policy(interval=math.inf), "invalid interval"),
-        (lambda request: _policy(interval="0.1"), "invalid interval"),
-        (lambda request: _policy(interval=True), "invalid interval"),
-        (lambda request: _policy(interval=-1.0), "invalid interval"),
-        (lambda request: _policy(concurrency="3"), "invalid concurrency"),
-        (lambda request: _policy(concurrency=2.5), "invalid concurrency"),
-        (lambda request: _policy(concurrency=-5), "invalid concurrency"),
-    ],
-    ids=[
-        "raises",
-        "tuple",
-        "none",
-        "unhashable-key",
-        "nan",
-        "inf",
-        "str-interval",
-        "bool-interval",
-        "negative-interval",
-        "str-ceiling",
-        "float-ceiling",
-        "negative-ceiling",
-    ],
-)
-async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any, message: str):
-    manager = make_manager(
-        scheduler_config=SchedulerConfig(ready_queue_max_size=1),
-        rate_limit_config=RateLimitConfig(per_group=True),
-        sessionmaker=FakeSession,
-        group_by=group_by,
-    )
+@pytest.mark.parametrize("bad", [None, 1, [], (None,), Limit.every("missing-key", seconds=1)])
+async def test_bad_rule_only_fails_admission(bad: Any):
+    manager = make_manager(sessionmaker=FakeSession, rule=lambda r: bad if r.state else ())
     manager.start_listening()
-
     try:
-        await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(RecaderoError, match=message):
-            await asyncio.wait_for(manager.wait(), timeout=5.0)
-        assert manager._admission_slots.count == 0
+        with pytest.raises(LimitError):
+            await manager.sender(Request("https://api.test.com", state={"bad": True}))
+        await manager.sender(Request("https://api.test.com/ok"))
+        await asyncio.wait_for(manager.wait(), timeout=2)
+        assert not manager._admission_slots.count
     finally:
         await manager.close()
-
-
-@pytest.mark.asyncio
-async def test_a_failing_group_by_keeps_its_cause():
-    manager = make_manager(
-        rate_limit_config=RateLimitConfig(per_group=True),
-        sessionmaker=FakeSession,
-        group_by=_broken_group_by,
-    )
-    manager.start_listening()
-
-    try:
-        await manager.sender(Request(url="https://api.test.com/x"))
-        with pytest.raises(RecaderoError) as exc_info:
-            await asyncio.wait_for(manager.wait(), timeout=5.0)
-    finally:
-        await manager.close()
-
-    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_a_failing_middleware_factory_leaves_no_session():

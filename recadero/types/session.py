@@ -9,7 +9,6 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
-    Hashable,
     MutableMapping,
     NamedTuple,
     NotRequired,
@@ -23,15 +22,10 @@ from recadero.exceptions import ResponseTooLarge, StreamConsumed
 from recadero.limits import LimitError, Limits
 
 if TYPE_CHECKING:
-    from asyncio import Future
-
     from recadero.core.calls import ScheduledCall
     from recadero.core.limits import Contract, Lease
     from recadero.core.ticket import Ticket
-    from recadero.exceptions import RecaderoError
 
-    from .app import GroupPolicy
-    from .call import Call
 
 QueryParams = MutableMapping[str, str | int | float]
 RequestCookies = MutableMapping[str, str | BaseCookie[str] | Morsel[Any]]
@@ -109,6 +103,7 @@ class Request:
             reading it inside the retry policy; ``None`` uses :attr:`SessionConfig.buffer_body
             <recadero.config.models.SessionConfig>`, on by default. ``False`` leaves the body on
             the connection, for a callback that streams it with :meth:`Response.iter_bytes`
+        limit (Limits): One bound limit or a tuple of limits. All must admit the attempt.
         delay (float | None): Seconds to hold the request back before it becomes ready to send,
             finite and non-negative, or :class:`~recadero.exceptions.InvalidRequestData` is raised
         retryable (bool | None): Overrides the retry policy's method check; ``None`` defers to
@@ -176,20 +171,10 @@ class Attempt:
         holds_slot (bool): Whether this entry reserved a scheduler admission slot.
         retries (int): How many times this request was already re-admitted by the retry policy.
         retry_blocked (bool): Admission, a rebuild or a dispatch forbids automatic replay.
-        dispatch_ready (Future[bool] | None): Notify a paced producer on transport start or withdrawal.
-        permit_release (Callable[[], None] | None): Gives back the concurrency permit of the rate
-            limit group that admitted this attempt, when the group has a ceiling.
-        group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
-            a middleware can change the request it came from.
-        policy (GroupPolicy | None): What ``group_by`` returned when this attempt was routed; ``None`` without
-            grouping.
-        held (bool): Whether the last run through the middleware chain met a paused group, and so sent
-            nothing, or ended before it with a ``reroute``. Excludes having sent something in that run.
-        reroute (GroupPolicy | RecaderoError | None): What to route this attempt by instead of asking
-            ``group_by``: the policy of another group its new request belongs to, the failure of the hook on
-            that request, or the policy of the failed attempt when a retry starts from a broken request.
-        rerouted (Call[Any] | None): What was built when the attempt moved to its current group, sent when the
-            endpoint builds something for yet another one.
+        contract (Contract | None): Immutable bindings captured at admission.
+        lease (Lease | None): Reservation for this attempt across all its keys.
+        limit_error (LimitError | None): A refusal to deliver without entering the transport.
+        held (bool): An unsent attempt that must wait again after a pause.
         built (Request | None): A copy of the last request handed to the middlewares, as the endpoint built it.
             They change ``request`` in place, and an endpoint failing after that is reported with this one.
         ticket (Ticket[Any] | None): The awaiting caller, shared across attempts of a submitted call.
@@ -205,13 +190,7 @@ class Attempt:
     holds_slot: bool = field(default=False, compare=False)
     retries: int = field(default=0, compare=False)
     retry_blocked: bool = field(default=False, compare=False)
-    dispatch_ready: "Future[bool] | None" = field(default=None, compare=False)
-    permit_release: Callable[[], None] | None = field(default=None, compare=False)
-    group_key: Hashable | None = field(default=None, compare=False)
-    policy: "GroupPolicy | None" = field(default=None, compare=False)
     held: bool = field(default=False, compare=False)
-    reroute: "GroupPolicy | RecaderoError | None" = field(default=None, compare=False)
-    rerouted: "Call[Any] | None" = field(default=None, compare=False)
     built: Request | None = field(default=None, compare=False)
     call: "ScheduledCall | None" = field(default=None, compare=False)
     ticket: "Ticket[Any] | None" = field(default=None, compare=False)
@@ -222,20 +201,10 @@ class Attempt:
         "A waiting caller can cancel before its worker gets to dispatch."
         return self.ticket is not None and self.ticket.done
 
-    def notify_dispatch(self, *, sent: bool):
-        ready, self.dispatch_ready = self.dispatch_ready, None
-        if ready is not None and not ready.done():
-            ready.set_result(sent)
-
     def release_permit(self):
-        "Give the group's permit back, at most once for this attempt."
-        # Cancellation, a pause or a middleware can finish the attempt without a send.
-        self.notify_dispatch(sent=False)
-        if self.permit_release is None:
-            return
-
-        release, self.permit_release = self.permit_release, None
-        release()
+        lease, self.lease = self.lease, None
+        if lease is not None:
+            lease.release()
 
 
 class Response:

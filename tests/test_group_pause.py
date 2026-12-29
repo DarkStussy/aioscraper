@@ -6,27 +6,28 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 import pytest
 
 from recadero.config import (
-    AdaptiveRateLimitConfig,
     Config,
-    RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
     SessionConfig,
 )
+from recadero.core.limits import resolve
 from recadero.core.request_manager import RequestManager
 from recadero.core.session import BaseRequestContextManager, BaseSession
 from recadero.core.stats import RunStats
 from recadero.exceptions import HTTPException
 from recadero.holders import MiddlewareHolder
+from recadero.limits import Limit
 from recadero.types import Request, RequestHandler, Response, ScheduleRequest
 from recadero.types.session import Attempt
 from tests.helpers import wait_and_settle, wait_for
-from tests.manager import make_manager
+from tests.manager import by_host, make_manager
 from tests.mocks import MockRecadero, MockResponse, make_response
 
 # never over within a test: whatever is sent under it was let through
 FOREVER = "60"
 API = "https://api.test.com"
+PAUSE = Limit.concurrent("account", max_in_flight=64).by(1)
 NO_RETRIES = RequestRetryConfig(enabled=False)
 
 MiddlewareBody = Callable[[RequestHandler, Request], Awaitable[Response | None]]
@@ -77,7 +78,7 @@ def _manager(
     session: PushbackSession,
     *middlewares: Any,
     concurrent_requests: int = 1,
-    group_concurrency: int = 0,
+    ceiling: int = 0,
     stats: RunStats | None = None,
     retry: RequestRetryConfig = NO_RETRIES,
 ) -> RequestManager:
@@ -91,12 +92,7 @@ def _manager(
             pending_requests=1,
             ready_queue_max_size=100,
         ),
-        rate_limit_config=RateLimitConfig(
-            per_group=True,
-            group_concurrency=group_concurrency,
-            # whatever the retry policy of the test makes of it
-            adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)),
-        ),
+        rule=by_host(Limit.concurrent("host", max_in_flight=ceiling or 64)),
         retry_config=retry,
         sessionmaker=lambda: session,
         middleware_holder=holder,
@@ -107,7 +103,7 @@ def _manager(
 
 
 async def _send(manager: RequestManager, path: str, *, priority: int = 0):
-    await manager.sender(Request(f"{API}/{path}", priority=priority))
+    await manager.sender(Request(f"{API}/{path}", priority=priority, limit=PAUSE))
 
 
 async def test_a_pause_reaches_attempts_already_handed_to_the_scheduler():
@@ -128,13 +124,13 @@ async def test_a_pause_reaches_attempts_already_handed_to_the_scheduler():
     await wait_for(lambda: manager._pending.qsize() == 1)
     session.answer("first")
 
-    group = manager._rate_limiter_manager._groups["api.test.com"]
-    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(group._queue) == 4)
+    group = manager._gate.states[PAUSE]
+    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(manager._gate.waiters) == 4)
 
     assert session.paths == ["first"]
     # held before their middlewares, which have nothing to do for them yet
     assert entered == ["first"]
-    assert group.in_flight == 0
+    assert group.active == 0
     # held back, they count against the admission limit again
     assert manager._admission_slots.count == 4
 
@@ -146,11 +142,11 @@ async def test_a_pause_reaches_attempts_already_handed_to_the_scheduler():
     assert session.paths == ["first", "other"]
 
 
-@pytest.mark.parametrize("group_concurrency", [0, 2])
-async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(group_concurrency: int):
+@pytest.mark.parametrize("ceiling", [0, 2])
+async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(ceiling: int):
     session = PushbackSession(first="0.2")
     stats = RunStats()
-    manager = _manager(session, group_concurrency=group_concurrency, stats=stats)
+    manager = _manager(session, ceiling=ceiling, stats=stats)
     await _send(manager, "first")
     await wait_for(lambda: session.paths == ["first"])
 
@@ -160,7 +156,7 @@ async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(group_co
     for path, priority in (("urgent-1", 1), ("middle", 2), ("urgent-2", 1)):
         await _send(manager, path, priority=priority)
 
-    group = manager._rate_limiter_manager._groups["api.test.com"]
+    group = manager._gate.states[PAUSE]
     session.answer("first")
     await asyncio.wait_for(manager.wait(), timeout=5.0)
 
@@ -168,7 +164,7 @@ async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(group_co
     # the timers and the clock may disagree by a tick
     assert session.sent[1][1] - session.pushed_back_at >= 0.18
     assert (stats.requests_started, stats.requests_succeeded, stats.requests_failed) == (5, 4, 1)
-    assert group.in_flight == 0
+    assert group.active == 0
     assert manager._admission_slots.count == 0
     await manager.close()
 
@@ -193,27 +189,27 @@ async def _hold_inside_a_middleware(
         await resume.wait()
         return await body(call_next, request)
 
-    manager = _manager(session, middleware, concurrent_requests=2, group_concurrency=2, stats=stats, retry=retry)
+    manager = _manager(session, middleware, concurrent_requests=2, ceiling=2, stats=stats, retry=retry)
     await _send(manager, "first")
-    await manager.sender(Request(f"{API}/second", errback=errback))
+    await manager.sender(Request(f"{API}/second", errback=errback, limit=PAUSE))
     await asyncio.wait_for(inside.wait(), timeout=2.0)
-    group = manager._rate_limiter_manager._groups["api.test.com"]
+    group = manager._gate.states[PAUSE]
     session.answer("first")
-    await wait_for(lambda: group.paused)
+    await wait_for(lambda: group.pause > monotonic())
     resume.set()
     return session, manager, group
 
 
 async def _close(manager: RequestManager, session: PushbackSession):
     "Close the manager, which has to get as far as the session, with nothing left in flight or counted."
-    groups = tuple(manager._rate_limiter_manager._groups.values())
+    groups = tuple(manager._gate.states.values())
     await asyncio.wait_for(manager.close(), timeout=2.0)
 
     assert not manager._running
     assert manager._pending.empty()
     assert session.closed
     for group in groups:
-        assert group.in_flight == 0
+        assert group.active == 0
 
 
 async def _plain(call_next: RequestHandler, request: Request) -> Response | None:
@@ -253,10 +249,10 @@ HOLDING = pytest.mark.parametrize("body", [_plain, _swallowing, _in_a_task_group
 async def test_a_pause_reaches_an_attempt_inside_a_middleware(body: MiddlewareBody):
     session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
 
-    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(group._queue) == 1)
+    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(manager._gate.waiters) == 1)
 
     assert session.paths == ["first"]
-    assert group.in_flight == 0
+    assert group.active == 0
     await _close(manager, session)
 
 
@@ -388,7 +384,7 @@ async def test_a_cancellation_as_the_middlewares_unwind_is_not_taken_for_the_pau
                 canceled.append(True)
                 raise
 
-    session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
+    session, manager, _ = await _hold_inside_a_middleware(body, FOREVER)
     await asyncio.wait_for(unwinding.wait(), timeout=2.0)
 
     if by == "task":
@@ -399,7 +395,7 @@ async def test_a_cancellation_as_the_middlewares_unwind_is_not_taken_for_the_pau
     await _close(manager, session)
 
     assert canceled == [True]
-    assert not group._queue
+    assert not manager._gate.waiters
     assert session.paths == ["first"]
 
 
@@ -415,14 +411,25 @@ async def test_an_interruption_as_the_middlewares_unwind_is_raised(interruption:
             raise interruption
 
     session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
-    await wait_for(lambda: len(group._queue) == 1)
+    await wait_for(lambda: len(manager._gate.waiters) == 1)
 
     # called directly: raised from a task, the first two would stop the event loop of the tests
-    attempt = Attempt(priority=0, request=Request(f"{API}/third"), group_key="api.test.com")
+    attempt = Attempt(priority=0, request=Request(f"{API}/third", limit=PAUSE))
+    attempt.contract = resolve(manager._rule, attempt.request)
+    manager._gate._acquire(attempt)
+    # Force the pause to land inside middleware, after the initial check.
+    group.pause = 0
+    original = manager._middlewares[0]
+
+    async def pause_before_dispatch(call_next: RequestHandler, request: Request) -> Response | None:
+        group.pause = monotonic() + 60
+        return await original(call_next, request)
+
+    manager._middlewares[0] = pause_before_dispatch
     with pytest.raises(interruption):
         await manager._send_request(attempt)
 
-    assert len(group._queue) == 1
+    assert len(manager._gate.waiters) == 1
     await _close(manager, session)
 
 
@@ -447,7 +454,7 @@ async def test_a_base_exception_beside_the_signal_is_raised_without_it_once_ever
 
     assert _leaves(raised.value) == [_Interruption]
     assert session.closed
-    assert group.in_flight == 0
+    assert group.active == 0
 
 
 async def test_a_group_without_the_signal_is_passed_on_as_it_is():
@@ -478,7 +485,7 @@ async def test_a_held_attempt_sends_nothing_even_if_its_middleware_asks_again():
         try:
             return await call_next(request)
         except BaseException:
-            await wait_for(lambda: not group.paused)
+            await wait_for(lambda: not (group.pause > monotonic()))
             return await call_next(request)
 
     session, manager, group = await _hold_inside_a_middleware(body, "0.2")
@@ -506,7 +513,7 @@ async def test_an_attempt_already_sent_is_not_run_through_the_middlewares_again(
     await _send(manager, "first")
     await asyncio.wait_for(manager.wait(), timeout=2.0)
 
-    assert session.paths == ["first", "first"]
+    assert session.paths == ["first"]
     assert entered == 1
     await manager.close()
 
@@ -520,7 +527,7 @@ async def test_a_later_retry_after_extends_the_pause():
     await _send(manager, "third")
 
     session.answer("first")
-    await wait_for(lambda: manager._rate_limiter_manager._groups["api.test.com"].paused)
+    await wait_for(lambda: manager._gate.states[PAUSE].pause > monotonic())
     # in flight already, so the pause leaves it alone
     session.answer("second")
     await asyncio.wait_for(manager.wait(), timeout=5.0)
@@ -532,9 +539,8 @@ async def test_a_later_retry_after_extends_the_pause():
 
 def _configure(app: MockRecadero, *, retry: RequestRetryConfig):
     # Exercise shutdown with an outstanding dispatch interval and a server pause.
-    rate_limit = RateLimitConfig(per_group=True, default_interval=0.05, adaptive=AdaptiveRateLimitConfig())
     app.config = Config(
-        session=SessionConfig(retry=retry, rate_limit=rate_limit),
+        session=SessionConfig(retry=retry),
         scheduler=SchedulerConfig(concurrent_requests=1),
     )
 
@@ -547,7 +553,7 @@ async def test_wait_does_not_sit_out_a_pause_with_nothing_left_to_send(mock_app:
 
     @mock_app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(Request(f"{API}/only"))
+        await schedule_request(Request(f"{API}/only", limit=PAUSE))
 
     _configure(mock_app, retry=RequestRetryConfig(enabled=False))
     # not wait_for: on Python 3.11 it starts wait() a tick late, and that is what picks the mocked backend
@@ -567,7 +573,7 @@ async def test_wait_sits_out_a_pause_while_a_retry_is_due(mock_app: MockRecadero
 
     @mock_app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(Request(f"{API}/only"))
+        await schedule_request(Request(f"{API}/only", limit=PAUSE))
 
     _configure(mock_app, retry=RequestRetryConfig(attempts=1))
     async with mock_app, asyncio.timeout(5.0):
@@ -587,7 +593,7 @@ async def test_a_timeout_cuts_a_pause_short(mock_app: MockRecadero):
     @mock_app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
         for _ in range(3):
-            await schedule_request(Request(f"{API}/item"))
+            await schedule_request(Request(f"{API}/item", limit=Limit.concurrent("item", max_in_flight=1).by(1)))
 
     _configure(mock_app, retry=RequestRetryConfig(enabled=False))
     async with mock_app, asyncio.timeout(5.0):

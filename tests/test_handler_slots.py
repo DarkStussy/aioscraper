@@ -5,10 +5,12 @@ from contextvars import Context, ContextVar
 import pytest
 
 from recadero import Call, Fetch, Pipeline, Request, Response, Schedule, ScheduleRequest
-from recadero.config import RateLimitConfig, SchedulerConfig
+from recadero.config import SchedulerConfig
 from recadero.core.session import BaseRequestContextManager
 from recadero.exceptions import HTTPException, RecaderoError
+from recadero.limits import Limit
 from tests.helpers import wait_and_settle, wait_for
+from tests.manager import by_host
 from tests.mocks import make_response
 from tests.test_calls import API, RETRIES, Api, MemorySession, _app, _run
 from tests.test_group_pause import PushbackSession
@@ -17,14 +19,14 @@ from tests.test_ticket import text
 
 pytestmark = pytest.mark.timeout(5)
 ONE = SchedulerConfig(concurrent_requests=1, concurrent_handlers=1, pending_requests=1, ready_queue_max_size=1)
-GROUP = RateLimitConfig(per_group=True, group_concurrency=1)
+GROUP = by_host(Limit.concurrent("test", max_in_flight=1))
 
 
-@pytest.mark.parametrize("per_group", [False, True])
+@pytest.mark.parametrize("limited", [False, True])
 @pytest.mark.parametrize("isolated", [False, True])
-async def test_nested_fetch_with_a_full_backlog_and_one_slot(per_group: bool, isolated: bool):
+async def test_nested_fetch_with_a_full_backlog_and_one_slot(limited: bool, isolated: bool):
     session = MemorySession(statuses={"child": [503]})
-    app = _app(session, scheduler=ONE, rate_limit=GROUP if per_group else None, retry=RETRIES)
+    app = _app(session, scheduler=ONE, rule=GROUP if limited else None, retry=RETRIES)
     items = CollectPipeline()
     app.pipeline.add(Item, items)
     handled: list[str] = []
@@ -72,7 +74,7 @@ async def test_raw_callback_releases_the_connection_and_can_fetch():
                 return Context(request)
             return super().make_request(request)
 
-    app = _app(Session(), scheduler=ONE, rate_limit=GROUP)
+    app = _app(Session(), scheduler=ONE, rule=GROUP)
     seen: list[str] = []
 
     async def callback(fetch: Fetch, response: Response):
@@ -101,7 +103,7 @@ async def test_streaming_handler_keeps_connection_and_rejects_fetch(typed: bool)
         def make_request(self, request: Request) -> BaseRequestContextManager:
             return Context(request)
 
-    app = _app(Session(), scheduler=ONE, rate_limit=GROUP)
+    app = _app(Session(), scheduler=ONE, rule=GROUP)
     seen: list[bytes] = []
 
     async def consume(response: Response, fetch: Fetch):
@@ -124,7 +126,7 @@ async def test_streaming_handler_keeps_connection_and_rejects_fetch(typed: bool)
 
 async def test_handler_failure_after_fetch_goes_to_on_error_once_and_can_recover():
     session = MemorySession(statuses={"child": [503] * 3})
-    app = _app(session, scheduler=ONE, rate_limit=GROUP, retry=RETRIES)
+    app = _app(session, scheduler=ONE, rule=GROUP, retry=RETRIES)
     errors: list[int] = []
 
     @app.entrypoint
@@ -150,7 +152,7 @@ async def test_handler_failure_after_fetch_goes_to_on_error_once_and_can_recover
 
 async def test_final_http_failure_releases_slots_before_errback_and_records_double_failure():
     session = MemorySession(statuses={"auth": [401]})
-    app = _app(session, scheduler=ONE, rate_limit=GROUP)
+    app = _app(session, scheduler=ONE, rule=GROUP)
 
     async def failed(exc: HTTPException, fetch: Fetch):
         await fetch(text, "report")
@@ -199,7 +201,7 @@ async def test_awaiting_handlers_are_limited_and_stop_with_the_run():
 
 async def test_active_nested_fetch_is_cancelled_with_the_run():
     session = PushbackSession(child="60")
-    app = _app(session, scheduler=ONE, rate_limit=GROUP)
+    app = _app(session, scheduler=ONE, rule=GROUP)
     finished = asyncio.Event()
 
     @app.entrypoint
@@ -224,7 +226,7 @@ async def test_active_nested_fetch_is_cancelled_with_the_run():
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12")
 async def test_eager_handler_is_tracked_until_follow_ups_finish():
     session = MemorySession()
-    app = _app(session, scheduler=ONE, rate_limit=GROUP)
+    app = _app(session, scheduler=ONE, rule=GROUP)
 
     @app.entrypoint
     async def start(schedule: Schedule):
@@ -248,7 +250,7 @@ async def test_eager_handler_is_tracked_until_follow_ups_finish():
 
 async def test_entrypoint_failure_drains_accepted_handler_and_its_nested_fetch():
     session = MemorySession()
-    app = _app(session, scheduler=ONE, rate_limit=GROUP)
+    app = _app(session, scheduler=ONE, rule=GROUP)
 
     @app.entrypoint
     async def start(schedule: Schedule):
@@ -267,7 +269,7 @@ async def test_entrypoint_failure_drains_accepted_handler_and_its_nested_fetch()
 
 async def test_nested_fetch_timeout_leaves_the_handler_usable():
     session = PushbackSession(stuck="60")
-    app = _app(session, scheduler=ONE, rate_limit=GROUP)
+    app = _app(session, scheduler=ONE, rule=GROUP)
 
     @app.entrypoint
     async def start(schedule: Schedule):
@@ -315,7 +317,7 @@ async def test_handoff_does_not_pass_parser_context_to_the_next_scheduled_reques
 
 async def test_group_keeps_fifo_when_handler_capacity_runs_out():
     session = MemorySession()
-    app = _app(session, scheduler=SchedulerConfig(concurrent_requests=1, concurrent_handlers=1), rate_limit=GROUP)
+    app = _app(session, scheduler=SchedulerConfig(concurrent_requests=1, concurrent_handlers=1), rule=GROUP)
     paths = [str(i) for i in range(14)]
     queued = asyncio.Event()
 
@@ -348,7 +350,7 @@ async def test_group_keeps_fifo_when_handler_capacity_runs_out():
 
 async def test_urgent_scheduled_work_can_pass_a_deferred_group_head():
     session = MemorySession()
-    app = _app(session, scheduler=SchedulerConfig(concurrent_requests=1, concurrent_handlers=1), rate_limit=GROUP)
+    app = _app(session, scheduler=SchedulerConfig(concurrent_requests=1, concurrent_handlers=1), rule=GROUP)
     hold, entered = asyncio.Event(), asyncio.Event()
 
     @app.middleware

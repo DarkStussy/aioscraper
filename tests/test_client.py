@@ -11,15 +11,14 @@ from aiohttp.test_utils import TestServer
 
 from recadero import Call, Client, Request, Response
 from recadero.config import (
-    AdaptiveRateLimitConfig,
     Config,
     HttpBackend,
-    RateLimitConfig,
     SchedulerConfig,
     SessionConfig,
 )
 from recadero.exceptions import ClientClosed, ConnectionFailed, HTTPException, RecaderoError
-from recadero.types import GroupPolicy, RequestHandler, RequestMiddleware
+from recadero.limits import Bound, Limit
+from recadero.types import RequestHandler, RequestMiddleware
 from tests.helpers import wait_for
 from tests.test_calls import API, NO_RETRIES, RETRIES, Api, MemorySession, parse_text
 from tests.test_group_pause import PushbackSession
@@ -29,7 +28,6 @@ pytestmark = pytest.mark.timeout(5)
 
 ONE_SLOT = Config(
     scheduler=SchedulerConfig(concurrent_requests=1, ready_queue_max_size=1, pending_requests=1),
-    session=SessionConfig(rate_limit=RateLimitConfig(per_group=True, group_concurrency=1)),
 )
 
 
@@ -49,23 +47,22 @@ async def test_typed_chain_with_one_slot_and_no_reserved_endpoint_arguments():
     assert session.paths == ["first", "42"]
 
 
-async def test_group_by_shares_one_account_limit_across_instances_and_methods():
+async def test_request_limit_shares_one_account_limit_across_instances_and_methods():
     session = PushbackSession(first="60")
 
-    def group(request: Request) -> GroupPolicy:
-        return GroupPolicy(key=request.state["account"], interval=0, concurrency=1)
+    quota = Limit.concurrent("account", max_in_flight=1)
 
     class Account:
         def __init__(self, account: int):
             self.account = account
 
         def page(self, name: str) -> Call[str]:
-            return Call(Request(f"{API}/{name}", state={"account": self.account}), parse_text)
+            return Call(Request(f"{API}/{name}", limit=quota.by(self.account)), parse_text)
 
         def stats(self) -> Call[str]:
             return self.page("stats")
 
-    async with Client(group_by=group, sessionmaker_factory=lambda _: lambda: session) as client:
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
         first = asyncio.create_task(client.fetch(Account(1).page, "first"))
         await wait_for(lambda: bool(session.paths))
         other = asyncio.create_task(client.fetch(Account(1).stats))
@@ -83,8 +80,8 @@ async def test_concurrent_fetches_run_in_the_callers_context_even_on_retry():
     session = MemorySession(statuses={"alice": [503]})
     config = Config(session=SessionConfig(retry=RETRIES))
 
-    def group(request: Request) -> GroupPolicy:
-        return GroupPolicy(key=account.get(), interval=0)
+    def rule(request: Request) -> Bound:
+        return Limit.concurrent("profile", max_in_flight=1).by(account.get())
 
     def profile() -> Call[str]:
         async def parse(response: Response) -> str:
@@ -97,7 +94,7 @@ async def test_concurrent_fetches_run_in_the_callers_context_even_on_retry():
         account.set(name)
         return await client.fetch(profile)
 
-    async with Client(config=config, group_by=group, sessionmaker_factory=lambda _: lambda: session) as client:
+    async with Client(config=config, rule=rule, sessionmaker_factory=lambda _: lambda: session) as client:
         assert await asyncio.gather(handler("alice"), handler("bob")) == ["alice", "bob"]
     assert sorted(session.tokens) == ["alice", "alice", "bob"]
     assert account.get() == "service"
@@ -121,19 +118,15 @@ async def test_timeout_covers_admission_and_leaves_the_client_usable():
 async def test_cancelling_a_retry_preserves_the_shared_adaptive_pause():
     session = PushbackSession(first="60")
     retrying = asyncio.Event()
-    config = Config(
-        session=SessionConfig(rate_limit=RateLimitConfig(per_group=True, adaptive=AdaptiveRateLimitConfig()))
-    )
+    quota = Limit.adaptive("test", initial_seconds=0.01).by(1)
 
     def should_retry(request: Request, exc: Exception, retries: int) -> None:
         assert isinstance(exc, HTTPException)
         assert exc.status_code == 429
         retrying.set()
 
-    async with Client(
-        config=config, should_retry=should_retry, sessionmaker_factory=lambda _: lambda: session
-    ) as client:
-        first = asyncio.create_task(client.fetch(text, "first"))
+    async with Client(should_retry=should_retry, sessionmaker_factory=lambda _: lambda: session) as client:
+        first = asyncio.create_task(client.fetch(text, "first", limit=quota))
         session.answer("first")
         await retrying.wait()
         first.cancel()
@@ -141,7 +134,7 @@ async def test_cancelling_a_retry_preserves_the_shared_adaptive_pause():
             await first
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.05):
-                await client.fetch(text, "paused")
+                await client.fetch(text, "paused", limit=quota)
         await client.fetch(lambda: Call(Request("https://other.test.com/other"), parse_text))
     assert session.paths == ["first", "other"]
 

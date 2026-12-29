@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from recadero._helpers.asyncio import execute_coroutines
-from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
+from recadero.config import Config, SchedulerConfig
 from recadero.core import Recadero
-from recadero.exceptions import RecaderoError
-from recadero.types import GroupPolicy, Request, ScheduleRequest
+from recadero.limits import LimitError
+from recadero.types import Request, ScheduleRequest
 
 
 def _app(run: Callable[[], Coroutine[Any, Any, None]] | None = None, **kwargs) -> Recadero:
@@ -386,71 +386,34 @@ async def test_a_teardown_failing_twice_with_a_base_exception_raises_both():
     assert closed == ["session"]
 
 
-async def _wait_or_flag_hang(app: Recadero, hung: list[bool]):
-    "Flagged, not failed: close() would raise the run's error over pytest.fail."
-    try:
-        await asyncio.wait_for(app.wait(), timeout=2.0)
-    except TimeoutError:
-        hung.append(True)
-        raise
+async def test_a_failing_rule_does_not_stop_the_entrypoint_or_the_listener():
+    from tests.test_calls import MemorySession
 
+    session = MemorySession()
 
-async def test_a_failing_group_by_stops_an_entrypoint_blocked_on_admission():
-    def group_by(request: Request) -> GroupPolicy:
-        raise ValueError("broken grouping")
+    def rule(request: Request):
+        if request.url.endswith("bad"):
+            raise ValueError("broken grouping")
+        return ()
 
     app = Recadero(
-        config=Config(
-            scheduler=SchedulerConfig(ready_queue_max_size=1),
-            session=SessionConfig(rate_limit=RateLimitConfig(per_group=True)),
-        ),
-        group_by=group_by,
+        config=Config(scheduler=SchedulerConfig(ready_queue_max_size=1)),
+        rule=rule,
+        sessionmaker_factory=lambda _: lambda: session,
     )
-    reached_second = asyncio.Event()
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(Request(url="https://api.test.com/1"))
-        reached_second.set()
-        await schedule_request(Request(url="https://api.test.com/2"))
+        await schedule_request(Request("https://api.test.com/1"))
+        with pytest.raises(LimitError) as caught:
+            await schedule_request(Request("https://api.test.com/bad"))
+        assert isinstance(caught.value.__cause__, ValueError)
+        await schedule_request(Request("https://api.test.com/2"))
 
-    hung: list[bool] = []
-    # close() re-raises the run's error
-    with pytest.raises(RecaderoError, match="group_by failed") as exc_info:
-        async with app:
-            await _wait_or_flag_hang(app, hung)
-
-    assert not hung
-    assert reached_second.is_set()
-    assert isinstance(exc_info.value.__cause__, ValueError)
-
-
-async def test_a_failing_group_by_stops_an_entrypoint_that_never_returns():
-    def group_by(request: Request) -> GroupPolicy:
-        raise ValueError("broken grouping")
-
-    app = Recadero(
-        config=Config(session=SessionConfig(rate_limit=RateLimitConfig(per_group=True))),
-        group_by=group_by,
-    )
-    canceled = asyncio.Event()
-
-    @app.entrypoint
-    async def entrypoint(schedule_request: ScheduleRequest):
-        await schedule_request(Request(url="https://api.test.com/1"))
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            canceled.set()
-            raise
-
-    hung: list[bool] = []
-    with pytest.raises(RecaderoError, match="group_by failed"):
-        async with app:
-            await _wait_or_flag_hang(app, hung)
-
-    assert not hung
-    assert canceled.is_set()
+    async with app:
+        result = await app.wait(timeout=2)
+    assert result.ok
+    assert session.paths == ["1", "2"]
 
 
 async def test_close_waits_for_entrypoint_cleanup(caplog: pytest.LogCaptureFixture):

@@ -7,10 +7,12 @@ from typing import assert_type
 import pytest
 
 from recadero import Call, Client, Fetch, Pipeline, Request, Response, Schedule, ScheduleRequest, run
-from recadero.config import AdaptiveRateLimitConfig, RateLimitConfig, SchedulerConfig
+from recadero.config import SchedulerConfig
 from recadero.exceptions import ClientClosed, HTTPException, RecaderoError
+from recadero.limits import Limit
 from recadero.types import RequestHandler, RequestMiddleware
 from tests.helpers import wait_for
+from tests.manager import by_host
 from tests.test_calls import API, RETRIES, Api, MemorySession, _app, _run, parse_text
 from tests.test_group_pause import PushbackSession
 from tests.test_run_stats import CollectPipeline, Item
@@ -73,13 +75,13 @@ async def test_fetch_and_schedule_share_priority_middleware_and_pipeline():
     assert result.ok
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_fetch_respects_a_slot_occupied_by_a_handler(per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_fetch_respects_a_slot_occupied_by_a_handler(limited: bool):
     session = MemorySession()
     app = _app(
         session,
-        scheduler=SchedulerConfig(concurrent_requests=2 if per_group else 1),
-        rate_limit=RateLimitConfig(per_group=per_group, group_concurrency=int(per_group)),
+        scheduler=SchedulerConfig(concurrent_requests=2 if limited else 1),
+        rule=by_host(Limit.concurrent("test", max_in_flight=1)) if limited else None,
     )
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -97,14 +99,14 @@ async def test_fetch_respects_a_slot_occupied_by_a_handler(per_group: bool):
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.05):
                     await fetch(text, "cancel")
-            if per_group:
+            if limited:
                 await fetch(lambda: Call(Request("https://other.test.com/other"), parse_text))
         finally:
             release.set()
         await fetch(text, "after")
 
     result = await _run(app)
-    assert session.paths == (["held", "https://other.test.com/other", "after"] if per_group else ["held", "after"])
+    assert session.paths == (["held", "https://other.test.com/other", "after"] if limited else ["held", "after"])
     assert result.requests_started == result.requests_succeeded == len(session.paths)
     assert result.ok
 
@@ -133,8 +135,8 @@ async def test_fetch_and_schedule_share_admission_budget():
 
 async def test_scheduled_429_pauses_fetch_in_the_same_group():
     session = PushbackSession(first="60")
-    limits = RateLimitConfig(per_group=True, adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)))
-    app = _app(session, rate_limit=limits)
+    quota = Limit.adaptive("test", initial_seconds=0.01).by(1)
+    app = _app(session)
     answered = asyncio.Event()
 
     async def failed(exc: HTTPException):
@@ -143,12 +145,12 @@ async def test_scheduled_429_pauses_fetch_in_the_same_group():
 
     @app.entrypoint
     async def entrypoint(schedule_request: ScheduleRequest, fetch: Fetch):
-        await schedule_request(Request(f"{API}/first", errback=failed))
+        await schedule_request(Request(f"{API}/first", errback=failed, limit=quota))
         session.answer("first")
         await answered.wait()
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.05):
-                await fetch(text, "paused")
+                await fetch(text, "paused", limit=quota)
         await fetch(lambda: Call(Request("https://other.test.com/free"), parse_text))
 
     result = await _run(app)

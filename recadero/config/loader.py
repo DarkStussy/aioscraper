@@ -1,11 +1,13 @@
+import os
+
+from recadero.exceptions import ConfigValidationError
+
 from . import env
 from .converters import parse_exception, parse_ssl
 from .models import (
-    AdaptiveRateLimitConfig,
     Config,
     ExecutionConfig,
     PipelineConfig,
-    RateLimitConfig,
     RequestRetryConfig,
     SchedulerConfig,
     SessionConfig,
@@ -16,8 +18,7 @@ def load_config() -> Config:
     """Build a :class:`Config` from the ``SESSION_*``, ``SCHEDULER_*``, ``EXECUTION_*`` and
     ``PIPELINE_*`` environment variables, falling back to the dataclass defaults.
 
-    Adaptive rate limiting is the one part that stays off unless
-    ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED`` is set, whatever the other adaptive variables say.
+    Removed environment settings fail explicitly to prevent silently losing a quota.
 
     Returns:
         Config: The resolved configuration, validated field by field.
@@ -26,9 +27,10 @@ def load_config() -> Config:
         ValueError: A variable is set to something its field cannot be cast from.
         ConfigValidationError: A resolved value is out of range for its field.
     """
+    if any(name.startswith("SESSION_RATE_LIMIT_") for name in os.environ):
+        raise ConfigValidationError("SESSION_RATE_LIMIT_* was removed. Use Request.limit or rule instead.")
     default_config = Config()
     default_retry = default_config.session.retry
-    default_adaptive_rate_limit = AdaptiveRateLimitConfig()
 
     raw_ssl_value = env.parse("SESSION_SSL", None)
     ssl_ctx = True if raw_ssl_value is None else parse_ssl(raw_ssl_value)
@@ -65,63 +67,6 @@ def load_config() -> Config:
                 statuses=env.parse_tuple("SESSION_RETRY_STATUSES", default_retry.statuses, cast=int),
                 exceptions=retry_exceptions,
                 methods=env.parse_tuple("SESSION_RETRY_METHODS", default_retry.methods),
-            ),
-            rate_limit=RateLimitConfig(
-                per_group=env.parse("SESSION_RATE_LIMIT_PER_GROUP", default_config.session.rate_limit.per_group),
-                default_interval=env.parse(
-                    "SESSION_RATE_LIMIT_INTERVAL",
-                    default_config.session.rate_limit.default_interval,
-                ),
-                cleanup_timeout=env.parse(
-                    "SESSION_RATE_LIMIT_CLEANUP_TIMEOUT",
-                    default_config.session.rate_limit.cleanup_timeout,
-                ),
-                group_concurrency=env.parse(
-                    "SESSION_RATE_LIMIT_GROUP_CONCURRENCY",
-                    default_config.session.rate_limit.group_concurrency,
-                ),
-                respect_retry_after=env.parse(
-                    "SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER",
-                    default_config.session.rate_limit.respect_retry_after,
-                ),
-                adaptive=(
-                    AdaptiveRateLimitConfig(
-                        min_interval=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_MIN_INTERVAL",
-                            default_adaptive_rate_limit.min_interval,
-                        ),
-                        max_interval=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_MAX_INTERVAL",
-                            default_adaptive_rate_limit.max_interval,
-                        ),
-                        increase_factor=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_INCREASE_FACTOR",
-                            default_adaptive_rate_limit.increase_factor,
-                        ),
-                        decrease_step=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_DECREASE_STEP",
-                            default_adaptive_rate_limit.decrease_step,
-                        ),
-                        success_threshold=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_SUCCESS_THRESHOLD",
-                            default_adaptive_rate_limit.success_threshold,
-                        ),
-                        ewma_alpha=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_EWMA_ALPHA",
-                            default_adaptive_rate_limit.ewma_alpha,
-                        ),
-                        respect_retry_after=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_RESPECT_RETRY_AFTER",
-                            default_adaptive_rate_limit.respect_retry_after,
-                        ),
-                        inherit_retry_triggers=env.parse(
-                            "SESSION_RATE_LIMIT_ADAPTIVE_INHERIT_RETRY_TRIGGERS",
-                            default_adaptive_rate_limit.inherit_retry_triggers,
-                        ),
-                    )
-                    if env.parse("SESSION_RATE_LIMIT_ADAPTIVE_ENABLED", default=False)
-                    else None
-                ),
             ),
         ),
         scheduler=SchedulerConfig(

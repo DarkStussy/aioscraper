@@ -25,13 +25,11 @@ class AttemptHeap:
         self._keys.clear()
         self._items.clear()
 
-    def put(
-        self, attempt: Attempt, withdraw: Callable[[Attempt], None] | None = None, *, deadline: float | None = None
-    ):
+    def put(self, attempt: Attempt, *, deadline: float | None = None):
         self._items[attempt.seq] = attempt
         heapq.heappush(self._keys, (attempt.priority if deadline is None else deadline, attempt.seq))
         if attempt.ticket is not None:
-            attempt.ticket.queued(attempt, self.discard if withdraw is None else withdraw)
+            attempt.ticket.queued(attempt, self.discard)
 
     def discard(self, attempt: Attempt):
         self._items.pop(attempt.seq, None)
@@ -95,7 +93,7 @@ class PendingQueue:
 class ReadyQueue:
     """Compare two heap heads so a nested fetch can pass blocked handlers.
 
-    A group only allocates a heap for the kinds of work it actually receives.
+    Allocate a heap for each kind of work on first use.
     """
 
     __slots__ = ("_direct", "_scheduled")
@@ -107,7 +105,7 @@ class ReadyQueue:
     def __len__(self) -> int:
         return (len(self._direct) if self._direct else 0) + (len(self._scheduled) if self._scheduled else 0)
 
-    def put(self, attempt: Attempt, withdraw: Callable[[Attempt], None] | None = None) -> bool:
+    def put(self, attempt: Attempt) -> bool:
         if attempt.ticket is None:
             if self._scheduled is None:
                 self._scheduled = AttemptHeap()
@@ -116,27 +114,22 @@ class ReadyQueue:
             if self._direct is None:
                 self._direct = AttemptHeap()
             heap = self._direct
-        heap.put(attempt, withdraw)
+        heap.put(attempt)
         return heap.peek() is attempt
 
-    def discard(self, attempt: Attempt):
-        heap = self._direct if attempt.ticket is not None else self._scheduled
-        if heap:
-            heap.discard(attempt)
-
-    def _select(self, allow_scheduled: bool, before: Attempt | None) -> AttemptHeap | None:
+    def _select(self, allow_scheduled: bool) -> AttemptHeap | None:
         if allow_scheduled and self._scheduled:
             scheduled = self._scheduled.peek()
-            if (before is None or scheduled < before) and (not self._direct or scheduled < self._direct.peek()):
+            if not self._direct or scheduled < self._direct.peek():
                 return self._scheduled
         return self._direct
 
-    def peek(self, *, before: Attempt | None = None, allow_scheduled: bool = True) -> Attempt | None:
-        heap = self._select(allow_scheduled=allow_scheduled, before=before)
+    def peek(self, *, allow_scheduled: bool) -> Attempt | None:
+        heap = self._select(allow_scheduled)
         return heap.peek() if heap else None
 
-    def pop(self, *, allow_scheduled: bool = True, before: Attempt | None = None) -> Attempt | None:
-        heap = self._select(allow_scheduled, before)
+    def pop(self, *, allow_scheduled: bool) -> Attempt | None:
+        heap = self._select(allow_scheduled)
         return heap.pop() if heap else None
 
     def clear(self, release: Callable[[Attempt], None]):
@@ -200,7 +193,7 @@ class RequestQueue:
         return self._ready.pop(allow_scheduled=self._available != 0)
 
     def reserve(self, attempt: Attempt) -> bool:
-        """Recheck capacity after a wait in a group. Never block a group permit on a handler."""
+        """Reserve a handler slot without blocking a limit permit."""
         if self._available is None or attempt.ticket is not None:
             return True
         if self._available:
@@ -222,11 +215,11 @@ class RequestQueue:
             return self._interval
         return max(0.0, min(self.delayed.first_key()[0] - monotonic(), self._interval))
 
-    async def wait(self, delay: float = 0.0):
+    async def wait(self):
         # The single listener goes straight from pop_ready() to here without yielding.
         self._changed.clear()
         try:
-            async with asyncio.timeout(min(delay, self._interval) if delay else self.next_timeout()):
+            async with asyncio.timeout(self.next_timeout()):
                 await self._changed.wait()
         except TimeoutError:
             pass

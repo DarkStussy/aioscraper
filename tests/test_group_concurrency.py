@@ -4,14 +4,15 @@ import warnings
 
 import pytest
 
-from recadero.config import RateLimitConfig, RequestRetryConfig, SchedulerConfig
+from recadero.config import RequestRetryConfig, SchedulerConfig
 from recadero.core.request_manager import RequestManager
 from recadero.core.session import BaseRequestContextManager, BaseSession
 from recadero.core.stats import RunStats
 from recadero.exceptions import TransportTimeout
-from recadero.types import GroupPolicy, Request, Response
+from recadero.limits import Limit
+from recadero.types import Request, Response
 from tests.helpers import wait_and_settle, wait_for
-from tests.manager import make_manager
+from tests.manager import by_host, make_manager
 from tests.mocks import make_response
 
 
@@ -85,14 +86,10 @@ class GatedSession(BaseSession):
     async def _close_client(self): ...
 
 
-def _manager(session: GatedSession, *, group_concurrency: int, concurrent_requests: int = 64) -> RequestManager:
+def _manager(session: GatedSession, *, ceiling: int, concurrent_requests: int = 64) -> RequestManager:
     return make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=concurrent_requests),
-        rate_limit_config=RateLimitConfig(
-            per_group=True,
-            default_interval=0.001,
-            group_concurrency=group_concurrency,
-        ),
+        rule=by_host(Limit.concurrent("test", max_in_flight=ceiling or 64)),
         sessionmaker=lambda: session,
     )
 
@@ -100,7 +97,7 @@ def _manager(session: GatedSession, *, group_concurrency: int, concurrent_reques
 async def test_group_never_exceeds_its_ceiling():
     """A capped group must not hold more scheduler slots than its ceiling."""
     session = GatedSession()
-    manager = _manager(session, group_concurrency=3)
+    manager = _manager(session, ceiling=3)
     manager.start_listening()
 
     for i in range(10):
@@ -120,7 +117,7 @@ async def test_a_capped_group_does_not_starve_another():
     session = GatedSession()
     manager = make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=4),
-        rate_limit_config=RateLimitConfig(per_group=True, default_interval=0.001, group_concurrency=2),
+        rule=by_host(Limit.concurrent("test", max_in_flight=2)),
         sessionmaker=lambda: session,
     )
     manager.start_listening()
@@ -142,19 +139,11 @@ async def test_a_capped_group_does_not_starve_another():
 
 
 async def test_a_group_holding_an_unqueued_attempt_counts_as_active():
-    """The regression: an attempt in a group's hands must keep the run alive.
-
-    A popped attempt sits in no queue - not the ready queue, not the delayed heap, not the
-    group's own - so a completion check reading only the queues and the scheduler declares the
-    run finished with the attempt still to send. The window is microseconds wide, so this pins
-    the accounting rather than trying to lose the race on purpose.
-    """
+    """A running attempt keeps the listener alive after the last waiter leaves."""
     session = GatedSession()
-    manager = _manager(session, group_concurrency=1)
+    manager = _manager(session, ceiling=1)
     manager.start_listening()
 
-    # two, not more: the second leaves the group's queue when the first is popped, so once the
-    # first finishes nothing is queued anywhere
     for i in range(2):
         await manager.sender(Request(url=f"https://api.test.com/{i}"))
 
@@ -168,9 +157,8 @@ async def test_a_group_holding_an_unqueued_attempt_counts_as_active():
     assert not listener.done(), "the run completed with a request still to send"
     assert len(session.in_flight) == 2
 
-    rate_limiter = manager._rate_limiter_manager
-    assert not rate_limiter._groups["api.test.com"]._queue
-    assert rate_limiter.active, "a group whose only attempt has left its queue reported itself idle"
+    assert not manager._gate.waiters
+    assert sum(state.active for state in manager._gate.states.values()) == 1
 
     session.release_all()
     await asyncio.wait_for(listener, timeout=2.0)
@@ -181,7 +169,7 @@ async def test_a_group_holding_an_unqueued_attempt_counts_as_active():
 async def test_shutdown_while_a_group_is_saturated():
     """Closing a saturated group drops the backlog without waiting for a permit."""
     session = GatedSession()
-    manager = _manager(session, group_concurrency=1)
+    manager = _manager(session, ceiling=1)
     manager.start_listening()
 
     for i in range(5):
@@ -192,17 +180,16 @@ async def test_shutdown_while_a_group_is_saturated():
     await asyncio.wait_for(manager.close(), timeout=2.0)
 
 
-async def test_per_group_ceilings_from_group_by():
+async def test_independent_ceilings_from_rule():
     """Each group is held to the ceiling its own policy named."""
     session = GatedSession()
     manager = make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=64),
-        rate_limit_config=RateLimitConfig(per_group=True, default_interval=0.001, group_concurrency=1),
         sessionmaker=lambda: session,
-        group_by=lambda request: (
-            GroupPolicy(key="wide", interval=0.001, concurrency=3)
-            if "wide" in request.url
-            else GroupPolicy(key="narrow", interval=0.001)
+        rule=lambda r: (
+            Limit.concurrent("wide", max_in_flight=3).by(1)
+            if "wide" in r.url
+            else Limit.concurrent("narrow", max_in_flight=1).by(1)
         ),
     )
     manager.start_listening()
@@ -214,7 +201,6 @@ async def test_per_group_ceilings_from_group_by():
     def dispatched(group: str) -> list[Request]:
         return [request for request in session.in_flight if group in request.url]
 
-    # narrow's policy left concurrency None, so it took the configured 1
     await wait_and_settle(lambda: len(dispatched("wide")) == 3 and len(dispatched("narrow")) == 1)
 
     session.release_all()
@@ -222,18 +208,14 @@ async def test_per_group_ceilings_from_group_by():
     await manager.close()
 
 
-@pytest.mark.parametrize("group_concurrency", [0, 2])
-async def test_retries_do_not_leak_permits(group_concurrency: int):
+@pytest.mark.parametrize("ceiling", [0, 2])
+async def test_retries_do_not_leak_permits(ceiling: int):
     """A retried attempt gives its permit back and the group keeps making progress."""
     session = FlakySession()
     stats = RunStats()
     manager = make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=64),
-        rate_limit_config=RateLimitConfig(
-            per_group=True,
-            default_interval=0.001,
-            group_concurrency=group_concurrency,
-        ),
+        rule=by_host(Limit.concurrent("test", max_in_flight=ceiling or 64)),
         retry_config=RequestRetryConfig(attempts=2, base_delay=0.001, max_delay=0.01),
         sessionmaker=lambda: session,
         stats=stats,
@@ -249,25 +231,19 @@ async def test_retries_do_not_leak_permits(group_concurrency: int):
     assert stats.requests_succeeded == 6
     assert session.attempts == 12
 
-    group = manager._rate_limiter_manager._groups.get("api.test.com")
-    if group is not None:
-        assert group.in_flight == 0
+    assert not manager._gate.states
 
     await manager.close()
 
 
-@pytest.mark.parametrize(("interval", "admitted"), [(0.0, 3), (0.001, 2)])
-async def test_close_gives_back_every_permit(interval: float, admitted: int):
-    """Closing must leave no permit behind, whatever stage of the hand-off each attempt reached.
-
-    With one slot and one pending place the group saturates at three different points: one request
-    runs, one attempt waits in the FIFO, and one is blocked on admission.
-    A paced group waits for the second to start before taking a third permit.
-    """
+@pytest.mark.parametrize("paced", [True, False])
+async def test_close_gives_back_every_permit(paced: bool):
     session = GatedSession()
+    quota = Limit.concurrent("test", max_in_flight=3).by(1)
+    limits = (quota, Limit.every("paced", seconds=10).by(1)) if paced else (quota,)
     manager = make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=1, pending_requests=1),
-        rate_limit_config=RateLimitConfig(per_group=True, default_interval=interval, group_concurrency=3),
+        rule=lambda _: limits,
         sessionmaker=lambda: session,
     )
     manager.start_listening()
@@ -275,18 +251,18 @@ async def test_close_gives_back_every_permit(interval: float, admitted: int):
     for i in range(5):
         await manager.sender(Request(url=f"https://api.test.com/{i}"))
 
-    groups = manager._rate_limiter_manager._groups
-    await wait_for(lambda: "api.test.com" in groups)
-    group = groups["api.test.com"]
-    await wait_and_settle(lambda: group.in_flight == admitted)
-    assert len(group._queue) == 5 - admitted
+    await wait_and_settle(
+        lambda: quota in manager._gate.states and manager._gate.states[quota].active == (1 if paced else 3)
+    )
+    group = manager._gate.states[quota]
+    assert len(manager._queue) + len(manager._gate.waiters) == 5 - group.active
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         await manager.close()
         gc.collect()
 
-    assert group.in_flight == 0
+    assert group.busy == 0
     assert not group.active
     unawaited = [str(warning.message) for warning in caught if "never awaited" in str(warning.message)]
     assert unawaited == []
@@ -295,48 +271,39 @@ async def test_close_gives_back_every_permit(interval: float, admitted: int):
 async def test_close_frees_a_group_stuck_at_its_ceiling():
     """Closing a saturated group clears its queue and releases its permits."""
     session = GatedSession()
-    manager = _manager(session, group_concurrency=1)
+    manager = _manager(session, ceiling=1)
     manager.start_listening()
 
     for i in range(4):
         await manager.sender(Request(url=f"https://api.test.com/{i}"))
 
-    groups = manager._rate_limiter_manager._groups
-    await wait_for(lambda: "api.test.com" in groups)
-    group = groups["api.test.com"]
-    await wait_and_settle(lambda: group.in_flight == 1 and len(group._queue) == 3)
+    await wait_and_settle(lambda: len(manager._gate.waiters) == 3)
+    (group,) = manager._gate.states.values()
+    assert group.active == 1
 
     await asyncio.wait_for(manager.close(), timeout=2.0)
 
-    assert group.in_flight == 0
+    assert group.busy == 0
     assert not group.active
 
 
 @pytest.mark.parametrize("handlers", [0, 5])
-async def test_cancel_close_stops_all_group_producers_before_dropping_pending(handlers: int):
+async def test_close_returns_handler_and_admission_capacity_across_hosts(handlers: int):
     session = GatedSession()
     manager = make_manager(
         scheduler_config=SchedulerConfig(
             concurrent_requests=1, pending_requests=1, ready_queue_max_size=50, concurrent_handlers=handlers
         ),
-        rate_limit_config=RateLimitConfig(per_group=True, group_concurrency=1),
+        rule=by_host(Limit.concurrent("test", max_in_flight=1)),
         sessionmaker=lambda: session,
     )
     manager.start_listening()
-    window = manager._rate_limiter_manager._window
     for i in range(50):
         await manager.sender(Request(f"https://h{i}.example.com/item"))
-    await wait_for(lambda: len(window.waiting) == 50 - 2 - window.limit)
-    assert window.busy == window.peak == window.limit == 3
-    closing = asyncio.create_task(manager.close())
-    async with asyncio.timeout(2):
-        while not window.closed:  # noqa: ASYNC110
-            await asyncio.sleep(0)
-        closing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await closing
-    assert not window.busy
-    assert not window.waiting
+    await wait_and_settle(lambda: len(manager._gate.states) == 3)
+    states = list(manager._gate.states.values())
+    await manager.close()
+    assert all(not state.active for state in states)
     assert manager._pending.empty()
     assert manager._admission_slots.count == 0
     if handlers:

@@ -3,13 +3,15 @@ from typing import Callable
 
 import pytest
 
-from recadero.config import BackoffStrategy, RateLimitConfig, RequestRetryConfig, SchedulerConfig
+from recadero.config import BackoffStrategy, RequestRetryConfig, SchedulerConfig
+from recadero.core.limits import resolve
 from recadero.core.request_manager import RequestManager
 from recadero.core.session import BaseSession
 from recadero.holders import MiddlewareHolder
+from recadero.limits import Limit, Rule
 from recadero.types import Request, ScheduleRequest
 from tests.helpers import wait_and_settle
-from tests.manager import make_manager
+from tests.manager import by_host, make_manager
 from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
 
@@ -19,7 +21,7 @@ def _manager(
     session_factory: Callable[[], BaseSession] = FakeSession,
     middleware_holder: MiddlewareHolder | None = None,
     retry_config: RequestRetryConfig | None = None,
-    rate_limit_config: RateLimitConfig | None = None,
+    rule: Rule | None = None,
     concurrent_requests: int = 64,
     concurrent_handlers: int = 0,
     pending_requests: int = 1,
@@ -31,7 +33,7 @@ def _manager(
             concurrent_handlers=concurrent_handlers,
             pending_requests=pending_requests,
         ),
-        rate_limit_config=rate_limit_config,
+        rule=rule,
         retry_config=retry_config or RequestRetryConfig(),
         sessionmaker=session_factory,
         middleware_holder=middleware_holder,
@@ -126,7 +128,7 @@ async def test_rate_limited_group_does_not_bypass_the_limit():
     """The rate limiter group queue is unbounded, so the slot must be held until the
     request reaches the scheduler, not released when it leaves the ready queue."""
     # A long interval keeps the group holding requests instead of draining them.
-    manager = _manager(max_pending=1, rate_limit_config=RateLimitConfig(per_group=True, default_interval=5.0))
+    manager = _manager(max_pending=1, rule=lambda _: Limit.every("all", seconds=5).by(1))
     manager.start_listening()
 
     accepted = 0
@@ -223,13 +225,13 @@ async def test_job_sends_are_counted_although_they_do_not_wait():
     await manager.close()
 
 
-@pytest.mark.parametrize("per_group", [False, True])
-async def test_pending_requests_bound_the_fifo_and_pass_backpressure_to_the_producer(per_group: bool):
+@pytest.mark.parametrize("limited", [False, True])
+async def test_pending_requests_bound_the_fifo_and_pass_backpressure_to_the_producer(limited: bool):
     manager = _manager(
         max_pending=1,
         concurrent_requests=2,
         pending_requests=2,
-        rate_limit_config=RateLimitConfig(per_group=per_group),
+        rule=by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None,
     )
     release = asyncio.Event()
     started: list[int] = []
@@ -267,14 +269,16 @@ async def test_pending_requests_bound_the_fifo_and_pass_backpressure_to_the_prod
 
 async def test_cancel_before_first_step_returns_the_permit_and_starts_the_next_attempt():
     manager = _manager(max_pending=1, concurrent_requests=1)
-    released = asyncio.Event()
     sent: list[str] = []
 
     async def record(request: Request):
         sent.append(request.url)
 
     first = attempt(Request("https://api.test.com/first", callback=record))
-    first.permit_release = released.set
+    first.request.limit = Limit.concurrent("test", max_in_flight=1).by(1)
+    first.contract = resolve(None, first.request)
+    assert not manager._gate.park(first)
+    assert manager._gate.states
     second = attempt(Request("https://api.test.com/second", callback=record))
     await manager._schedule(first)
     await manager._schedule(second)
@@ -284,7 +288,7 @@ async def test_cancel_before_first_step_returns_the_permit_and_starts_the_next_a
     manager.start_listening()
     try:
         await asyncio.wait_for(manager.wait(), timeout=2.0)
-        assert released.is_set()
+        assert not manager._gate.states
         assert sent == [second.request.url]
     finally:
         await manager.close()

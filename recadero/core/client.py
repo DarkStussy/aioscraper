@@ -1,7 +1,6 @@
 import asyncio
 import inspect
 import sys
-from dataclasses import replace
 from types import TracebackType
 from typing import Any, Callable, Coroutine, Never, ParamSpec, Self, TypeVar
 
@@ -9,7 +8,7 @@ from recadero.config import Config, load_config
 from recadero.exceptions import ClientClosed, RecaderoError
 from recadero.holders import MiddlewareHolder
 from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
-from recadero.types import Call, GroupBy, ShouldRetry
+from recadero.types import Call, ShouldRetry
 
 from .request_manager import RequestManager
 from .session.factory import HttpClient, SessionMakerFactory, resolve_sessionmaker_factory
@@ -30,8 +29,8 @@ class Client:
 
     Args:
         config (Config | None): Session and scheduler settings. Defaults to ``load_config()``.
-        group_by (GroupBy | None): Set each request's key, interval and concurrency.
-            Supplying this hook enables per-group limiting.
+        rule (Rule | None): Bind additional limits to every request.
+        max_live_keys (int): Maximum simultaneous keys, including unexpired windows and pauses.
         should_retry (ShouldRetry | None): Decide whether to retry a failure of a retryable request.
         http_client (HttpClient | None): An existing HTTP client that stays open after exit.
         sessionmaker_factory (SessionMakerFactory | None): Build a custom session factory.
@@ -46,7 +45,6 @@ class Client:
         config: Config | None = None,
         rule: Rule | None = None,
         max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
-        group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
         http_client: HttpClient | None = None,
         sessionmaker_factory: SessionMakerFactory | None = None,
@@ -54,14 +52,9 @@ class Client:
         self._sessionmaker_factory = resolve_sessionmaker_factory(http_client, sessionmaker_factory)
 
         config = config or load_config()
-        if group_by is not None and not config.session.rate_limit.per_group:
-            limits = replace(config.session.rate_limit, per_group=True)
-            config = replace(config, session=replace(config.session, rate_limit=limits))
-
         self._config = config
         self._rule = rule
         self._max_live_keys = max_live_keys
-        self._group_by = group_by
         self._should_retry = should_retry
         self._middleware = MiddlewareHolder()
         self._manager: RequestManager | None = None
@@ -83,7 +76,6 @@ class Client:
             middleware_holder=self._middleware,
             rule=self._rule,
             max_live_keys=self._max_live_keys,
-            group_by=self._group_by,
             should_retry=self._should_retry,
         )
         try:

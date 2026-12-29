@@ -1,24 +1,27 @@
 import asyncio
-from typing import Never, assert_type
+from time import monotonic
+from typing import assert_type
 
 import pytest
 
 from recadero import Call, Request, Response
-from recadero.config import RateLimitConfig, RequestRetryConfig
+from recadero.config import RequestRetryConfig
 from recadero.core.ticket import Ticket
 from recadero.exceptions import HTTPException, RecaderoError
+from recadero.limits import Limit, Limits
 from recadero.types import RequestHandler
 from tests.helpers import wait_for
+from tests.manager import by_host
 from tests.test_backpressure import _manager
 from tests.test_calls import API, RETRIES, Api, MemorySession, parse_nothing, parse_text
-from tests.test_group_pause import PushbackSession
+from tests.test_group_pause import PAUSE, PushbackSession
 from tests.test_group_pause import _manager as grouped
 
 pytestmark = pytest.mark.timeout(5)
 
 
-def text(path: str, *, delay: float = 0) -> Call[str]:
-    return Call(Request(f"{API}/{path}", delay=delay), parse_text)
+def text(path: str, *, delay: float = 0, limit: Limits = ()) -> Call[str]:
+    return Call(Request(f"{API}/{path}", delay=delay, limit=limit), parse_text)
 
 
 @pytest.mark.parametrize("scheduled", [False, True])
@@ -27,7 +30,7 @@ async def test_task_factory_rejecting_a_pending_request_does_not_stall_the_fifo(
     manager = _manager(
         max_pending=4,
         session_factory=lambda: session,
-        rate_limit_config=RateLimitConfig(per_group=True, group_concurrency=3),
+        rule=by_host(Limit.concurrent("test", max_in_flight=3)),
         concurrent_requests=1,
         concurrent_handlers=1,
         pending_requests=2,
@@ -134,19 +137,19 @@ async def test_cancel_retry_and_paused_peer_without_lifting_group_pause():
     session = PushbackSession(first="60")
     manager = grouped(session, retry=RequestRetryConfig())
     try:
-        ticket = await manager.submit(lambda: text("first"))
+        ticket = await manager.submit(lambda: text("first", limit=PAUSE))
         session.answer("first")
         await wait_for(lambda: bool(manager._queue.delayed))
         assert manager._queue.delayed.peek().ticket is ticket
-        (group,) = manager._rate_limiter_manager._groups.values()
-        assert group.paused
-        other = await manager.submit(lambda: text("other"))
-        await wait_for(lambda: len(group._queue) == 1)
+        group = manager._gate.states[PAUSE]
+        assert group.pause > monotonic()
+        other = await manager.submit(lambda: text("other", limit=PAUSE))
+        await wait_for(lambda: len(manager._gate.waiters) == 1)
         assert ticket.cancel()
         await asyncio.sleep(0)
         assert not manager._queue.delayed
         assert other.cancel()
-        assert group.paused
+        assert group.pause > monotonic()
         await manager.wait()
         assert manager._admission_slots.count == 0
         assert session.paths == ["first"]
@@ -156,7 +159,7 @@ async def test_cancel_retry_and_paused_peer_without_lifting_group_pause():
 
 async def test_cancel_waiter_in_flight_preserves_other_call_with_same_request():
     session = PushbackSession(first="60")
-    manager = grouped(session, group_concurrency=1)
+    manager = grouped(session, ceiling=1)
     call = text("first")
     try:
         ticket = await manager.submit(lambda: call)
@@ -183,13 +186,13 @@ async def test_cancel_blocked_admission_keeps_group_listening(ceiling: int):
         max_pending=4,
         concurrent_requests=1,
         session_factory=lambda: session,
-        rate_limit_config=RateLimitConfig(per_group=True, group_concurrency=ceiling),
+        rule=by_host(Limit.concurrent("test", max_in_flight=ceiling or 64)),
     )
     manager.start_listening()
     try:
         first = await manager.submit(lambda: text("first"))
         await wait_for(lambda: bool(session.paths))
-        (group,) = manager._rate_limiter_manager._groups.values()
+        (group,) = manager._gate.states.values()
         pending = None
         if not ceiling:
             pending = await manager.submit(lambda: text("pending"))
@@ -197,22 +200,22 @@ async def test_cancel_blocked_admission_keeps_group_listening(ceiling: int):
 
         blocked = await manager.submit(lambda: text("blocked"))
         if ceiling:
-            await wait_for(lambda: len(group._queue) == 1)
-            assert group.in_flight == 1
+            await wait_for(lambda: len(manager._gate.waiters) == 1)
+            assert group.active == 1
         else:
-            await wait_for(lambda: group.in_flight == 3)
+            await wait_for(lambda: group.active == 3)
         assert blocked.cancel()
-        await wait_for(lambda: not group._queue and group.in_flight == (1 if ceiling else 2))
+        await wait_for(lambda: not manager._gate.waiters and group.active == (1 if ceiling else 2))
         if pending is not None:
             assert pending.cancel()
-        assert group.listening
-        assert group.in_flight == 1
+        assert not manager.listener.done()
+        assert group.active == 1
         last = await manager.submit(lambda: text("last"))
         assert first.cancel()
         await last.result()
         await manager.wait()
         assert session.paths == ["first", "last"]
-        assert group.in_flight == 0
+        assert group.active == 0
     finally:
         await manager.close()
 
@@ -273,18 +276,18 @@ async def test_close_cancels_active_and_delayed_and_rejects_blocked_submission()
 
 
 async def test_listener_failure_reaches_all_consumers():
-    manager = _manager(max_pending=2, rate_limit_config=RateLimitConfig(per_group=True))
+    manager = _manager(max_pending=2)
 
-    def broken_group(request: Request) -> Never:
-        raise ValueError("invalid group")
+    def broken():
+        raise RecaderoError("queue failed")
 
-    manager._rate_limiter_manager._group_by = broken_group
+    manager._queue.pop_ready = broken
     manager.start_listening()
     try:
         first = await manager.submit(lambda: text("first"))
         other = await manager.submit(lambda: text("other", delay=60))
         for ticket in (first, other):
-            with pytest.raises(RecaderoError, match="group_by failed"):
+            with pytest.raises(RecaderoError, match="queue failed"):
                 await ticket.result()
         assert not manager._tickets.live
     finally:
@@ -361,20 +364,20 @@ async def test_cancel_during_parse_keeps_permit_until_cleanup_finishes():
             await finish.wait()
 
     session = PushbackSession()
-    manager = grouped(session, concurrent_requests=2, group_concurrency=1)
+    manager = grouped(session, concurrent_requests=2, ceiling=1)
     try:
         first = await manager.submit(lambda: Call(Request(f"{API}/first"), parse))
         await started.wait()
         other = await manager.submit(lambda: text("other"))
         assert first.cancel()
         await cleaning.wait()
-        (group,) = manager._rate_limiter_manager._groups.values()
-        await wait_for(lambda: group.in_flight == 1 and len(group._queue) == 1)
+        (group,) = manager._gate.states.values()
+        await wait_for(lambda: group.active == 1 and len(manager._gate.waiters) == 1)
         assert session.paths == ["first"]
         finish.set()
         await other.result()
         assert session.paths == ["first", "other"]
-        assert group.in_flight == 0
+        assert group.active == 0
     finally:
         finish.set()
         await manager.close()
@@ -407,16 +410,16 @@ async def test_submission_before_listener_start_creates_no_work():
         await manager.close()
 
 
-@pytest.mark.parametrize("per_group", [False, True])
+@pytest.mark.parametrize("limited", [False, True])
 async def test_timeout_from_pending_queue_reaches_caller_and_releases_capacity(
-    monkeypatch: pytest.MonkeyPatch, per_group: bool
+    monkeypatch: pytest.MonkeyPatch, limited: bool
 ):
     session = PushbackSession(first="60")
     manager = _manager(
         max_pending=2,
         concurrent_requests=1,
         session_factory=lambda: session,
-        rate_limit_config=RateLimitConfig(per_group=per_group),
+        rule=by_host(Limit.concurrent("test", max_in_flight=64)) if limited else None,
     )
     manager.start_listening()
 
@@ -431,43 +434,11 @@ async def test_timeout_from_pending_queue_reaches_caller_and_releases_capacity(
         with monkeypatch.context() as patch:
             patch.setattr(manager._pending, "put", timeout)
             rejected = await manager.submit(text, "rejected")
-            with pytest.raises(TimeoutError if per_group else RecaderoError, match="queue unavailable"):
+            with pytest.raises(RecaderoError, match="queue unavailable"):
                 await rejected.result()
         assert manager._admission_slots.count == 0
-        if per_group:
-            assert first.cancel()
-            await pending.result()
-            assert session.paths == ["first", "pending"]
-        else:
-            assert first.done
-            assert pending.done
-    finally:
-        await manager.close()
-
-
-@pytest.mark.parametrize("cancel", ["caller", "group"])
-async def test_cancellation_between_group_selection_and_admission(cancel: str):
-    session = MemorySession()
-    manager = _manager(
-        max_pending=1, session_factory=lambda: session, rate_limit_config=RateLimitConfig(per_group=True)
-    )
-    manager.start_listening()
-    try:
-        ticket = await manager.submit(text, "selected")
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        (group,) = manager._rate_limiter_manager._groups.values()
-        assert group._admitting is not None
-        if cancel == "caller":
-            assert ticket.cancel()
-        else:
-            await group.close()
-        with pytest.raises(asyncio.CancelledError):
-            await ticket.result()
-        await wait_for(lambda: not group.active)
-        assert not session.paths
-        assert manager._admission_slots.count == 0
-        assert not manager._tickets.live
+        assert first.done
+        assert pending.done
     finally:
         await manager.close()
 

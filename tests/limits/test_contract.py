@@ -192,3 +192,14 @@ async def test_callbacks_and_retries(net):
     assert got == ["ok"] * 6
     assert net.counts["cb"] == 7
     check_spacing(net.times("cb"), 0.045)
+
+
+async def test_async_rule_is_rejected_without_leaking_a_coroutine():
+    async def rule(_):
+        return ()
+
+    session = MemorySession()
+    async with memory(session, rule=rule) as client:
+        with pytest.raises(LimitError, match="synchronous"):
+            await client.fetch(endpoint, "bad")
+    assert not session.paths

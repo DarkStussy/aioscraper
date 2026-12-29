@@ -1,14 +1,21 @@
 """Single-loop rate and concurrency accounting. Admission never awaits."""
 
+from __future__ import annotations
+
 import asyncio
 import heapq
+import inspect
 import time
 from contextvars import Context
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from itertools import count
+from typing import TYPE_CHECKING
 
-from recadero.limits import Bound, LimitCapacity, LimitConflict, LimitError, RetryAfterTooLong, _positive
+from recadero.limits import Bound, Limit, LimitCapacity, LimitConflict, LimitError, RetryAfterTooLong, Rule, _positive
+
+if TYPE_CHECKING:
+    from recadero.types.session import Attempt, Request
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,25 +24,28 @@ class Contract:
     common: frozenset[Bound]
     keys: frozenset[Bound]
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         return bool(self.keys)
 
 
-def _normal(value):
+def _normal(value) -> frozenset[Bound]:
     items = value if type(value) is tuple else (value,)
     if any(type(x) is not Bound for x in items):
         raise LimitError("expected .by(key) or a tuple of bound limits")
     return frozenset(items)
 
 
-def resolve(rule, request):
+def resolve(rule: Rule | None, request: Request) -> Contract:
     own = _normal(request.limit)
-    common = frozenset()
+    common: frozenset[Bound] = frozenset()
     if rule is not None:
         try:
             extra = rule(request)
         except Exception as exc:
             raise LimitError("client rule failed") from exc
+        if inspect.iscoroutine(extra):
+            extra.close()
+            raise LimitError("client rule must be synchronous")
         common = _normal(extra)
     return Contract(own, common, own | common)
 
@@ -54,14 +64,14 @@ class State:
     idle: float = 0
     alarm: float = 0
 
-    def prune(self, now):
+    def prune(self, now: float):
         while self.expires and self.expires[0] <= now:
             heapq.heappop(self.expires)
 
 
 @dataclass(slots=True)
 class Lease:
-    gate: "Gate"
+    gate: Gate
     contract: Contract
     sent_at: float = 0
     released: bool = False
@@ -71,51 +81,51 @@ class Lease:
         if self.sent_at or self.released:
             return
         self.sent_at = now = time.monotonic()
-        for b in self.contract.keys:
-            if b.spec.kind == "parallel":
+        for binding in self.contract.keys:
+            if binding.spec.kind == "parallel":
                 continue
-            s = self.gate.states[b]
-            s.busy -= 1
-            s.last = now
-            heapq.heappush(s.expires, now + s.interval)
-            self.gate.refresh(b, s, now)
+            state = self.gate.states[binding]
+            state.busy -= 1
+            state.last = now
+            heapq.heappush(state.expires, now + state.interval)
+            self.gate.refresh(binding, state, now)
 
-    def outcome(self, status, delay):
+    def outcome(self, status: int | None, delay: float | None):
         self.sent()  # missing trace: response headers, exception or cancellation
         now = time.monotonic()
-        long = delay and delay > self.gate.max_retry_after
-        for b in self.contract.keys:
-            s = self.gate.states[b]
-            if b in self.contract.own and (status == HTTPStatus.TOO_MANY_REQUESTS or delay):
-                self.gate.unprotect(b)
-                s.pause = max(s.pause, now + (delay or 1.0))
-                if long:
-                    s.reject_until = max(s.reject_until, now + delay)
-            spec = b.spec
+        long = delay is not None and delay > self.gate.max_retry_after
+        for binding in self.contract.keys:
+            state = self.gate.states[binding]
+            if binding in self.contract.own and (status == HTTPStatus.TOO_MANY_REQUESTS or delay):
+                self.gate.unprotect(binding)
+                state.pause = max(state.pause, now + (delay or 1.0))
+                if long and delay is not None:
+                    state.reject_until = max(state.reject_until, now + delay)
+            spec = binding.spec
             if (
                 spec.kind == "adaptive"
-                and self.sent_at > s.backed_off
-                and not (status in (429, 503) and b not in self.contract.own)
+                and self.sent_at > state.backed_off
+                and not (status in (429, 503) and binding not in self.contract.own)
             ):
                 if (
                     status is None
                     or status == HTTPStatus.TOO_MANY_REQUESTS
                     or status >= HTTPStatus.INTERNAL_SERVER_ERROR
                 ):
-                    s.interval = min(spec.max_seconds, s.interval * spec.increase_factor)
-                    s.successes = 0
-                    s.backed_off = now
-                    s.pause = max(s.pause, s.last + s.interval)
+                    state.interval = min(spec.max_seconds, state.interval * spec.increase_factor)
+                    state.successes = 0
+                    state.backed_off = now
+                    state.pause = max(state.pause, state.last + state.interval)
                 elif HTTPStatus.OK <= status < HTTPStatus.BAD_REQUEST:
-                    s.successes += 1
-                    if s.successes >= spec.success_threshold:
-                        s.interval = max(spec.min_seconds, s.interval / spec.decrease_factor)
-                        s.successes = 0
+                    state.successes += 1
+                    if state.successes >= spec.success_threshold:
+                        state.interval = max(spec.min_seconds, state.interval / spec.decrease_factor)
+                        state.successes = 0
                 else:
-                    s.successes = 0
-                s.idle = now + 60
-            self.gate.refresh(b, s, now)
-        if long:
+                    state.successes = 0
+                state.idle = now + 60
+            self.gate.refresh(binding, state, now)
+        if long and delay is not None:
             raise RetryAfterTooLong(delay, now + delay)
 
     def release(self):
@@ -123,13 +133,13 @@ class Lease:
             return
         self.released = True
         now = time.monotonic()
-        for b in self.contract.keys:
-            s = self.gate.states[b]
-            s.active -= 1
-            if not self.sent_at or b.spec.kind == "parallel":
-                s.busy -= 1
-            assert 0 <= s.busy <= s.active
-            self.gate.refresh(b, s, now)
+        for binding in self.contract.keys:
+            state = self.gate.states[binding]
+            state.active -= 1
+            if not self.sent_at or binding.spec.kind == "parallel":
+                state.busy -= 1
+            assert 0 <= state.busy <= state.active
+            self.gate.refresh(binding, state, now)
 
 
 # Each key orders its direct and scheduled callers independently.
@@ -140,17 +150,17 @@ class Lane:
     """A cancellable queue for one key, ordered by priority until the oldest entry ages."""
 
     def __init__(self):
-        self.items = {}
-        self.priority = []
-        self.age = []
+        self.items: dict[int, tuple[Attempt, float]] = {}
+        self.priority: list[tuple[float, int]] = []
+        self.age: list[tuple[float, int]] = []
 
-    def add(self, a, now):
-        self.items[a.seq] = (a, now)
-        heapq.heappush(self.priority, (a.priority, a.seq))
-        heapq.heappush(self.age, (now, a.seq))
+    def add(self, attempt, now):
+        self.items[attempt.seq] = (attempt, now)
+        heapq.heappush(self.priority, (attempt.priority, attempt.seq))
+        heapq.heappush(self.age, (now, attempt.seq))
 
-    def remove(self, a):
-        self.items.pop(a.seq)
+    def remove(self, attempt):
+        self.items.pop(attempt.seq)
         if max(len(self.priority), len(self.age)) > 2 * len(self.items) + 8:
             self.priority = [(x.priority, x.seq) for x, t in self.items.values()]
             self.age = [(t, x.seq) for x, t in self.items.values()]
@@ -198,27 +208,27 @@ class Gate:
     One deadline heap and timer cover all expiring windows and server pauses.
     """
 
-    def __init__(self, queue, cap, max_retry_after):
+    def __init__(self, queue, cap: int, max_retry_after: float):
         _positive(cap, integer=True)
         self.queue = queue
         self.cap = cap
         self.max_retry_after = max_retry_after
-        self.names = {}
-        self.states = {}
-        self.waiters = {}
-        self.lanes = {}
-        self.index = {}
-        self.targets = {}
-        self.dirty = {}
-        self.heap = []
+        self.names: dict[str, Limit] = {}
+        self.states: dict[Bound, State] = {}
+        self.waiters: dict[int, Attempt] = {}
+        self.lanes: dict[tuple[Bound, bool], Lane] = {}
+        self.index: dict[Bound, dict[bool, Lane]] = {}
+        self.targets: dict[int, float] = {}
+        self.dirty: dict[Bound, None] = {}
+        self.heap: list[tuple[float, int, Bound]] = []
         self.turn = count()
-        self.timer = None
+        self.timer: asyncio.TimerHandle | None = None
         self.checks = 0
 
-    def register(self, contract):
+    def register(self, contract: Contract):
         staged = {}
-        for b in contract.keys:
-            spec = b.spec
+        for binding in contract.keys:
+            spec = binding.spec
             previous = self.names.get(spec.name, staged.setdefault(spec.name, spec))
             if previous != spec:
                 raise LimitConflict(f"limit {spec.name!r}: {previous!r} conflicts with {spec!r}")
@@ -229,48 +239,55 @@ class Gate:
             if scheduled:
                 self._notify(key)
 
-    def unprotect(self, b):
+    def unprotect(self, binding):
         # One pause can invalidate several reservations, but never expand
         # the same shared key into its entire waiter list inside the loop.
-        for lane in self.index.get(b, {}).values():
+        for lane in self.index.get(binding, {}).values():
             for seq, (attempt, _) in lane.items.items():
                 self.targets.pop(seq, None)
+                assert attempt.contract
                 for key in attempt.contract.keys:
-                    if key != b and self._has_competition(key):
+                    if key != binding and self._has_competition(key):
                         self._notify(key)
 
     def _has_competition(self, key):
         return sum(len(lane.items) for lane in self.index[key].values()) > 1
 
-    def _notify(self, b):
-        if b in self.index:
-            self.dirty[b] = None
+    def _notify(self, binding):
+        if binding in self.index:
+            self.dirty[binding] = None
             self.queue.wake()
 
-    def _eligible(self, b):
-        for scheduled, lane in self.index.get(b, {}).items():
+    def _eligible(self, binding):
+        for scheduled, lane in self.index.get(binding, {}).items():
             if not scheduled or self.queue.allows_scheduled:
                 yield lane
 
-    def _head(self, b, now):
-        return min((lane.head(now) for lane in self._eligible(b)), default=None)
+    def _head(self, binding, now):
+        return min((lane.head(now) for lane in self._eligible(binding)), default=None)
 
-    def refresh(self, b, s, now):
-        s.prune(now)
-        self._notify(b)
-        if b in self.index and (head := self._head(b, now)):
+    def refresh(self, binding: Bound, state: State, now: float):
+        state.prune(now)
+        self._notify(binding)
+        if binding in self.index and (head := self._head(binding, now)):
             # An indefinite reservation may now have a finite deadline.
+            assert head[1].contract
             for peer in head[1].contract.keys:
-                if peer != b and self._has_competition(peer):
+                if peer != binding and self._has_competition(peer):
                     self._notify(peer)
         due = min(
-            (t for t in (s.expires[0] if s.expires else 0, s.pause, s.reject_until, s.idle) if t > now), default=0
+            (
+                t
+                for t in (state.expires[0] if state.expires else 0, state.pause, state.reject_until, state.idle)
+                if t > now
+            ),
+            default=0,
         )
-        if not due and not s.active:
-            del self.states[b]
-        elif due and (not s.alarm or due < s.alarm):
-            s.alarm = due
-            heapq.heappush(self.heap, (due, next(self.turn), b))
+        if not due and not state.active:
+            del self.states[binding]
+        elif due and (not state.alarm or due < state.alarm):
+            state.alarm = due
+            heapq.heappush(self.heap, (due, next(self.turn), binding))
             self._arm()
 
     def _arm(self):
@@ -288,33 +305,33 @@ class Gate:
         self.timer = None
         now = time.monotonic()
         while self.heap and self.heap[0][0] <= now:
-            t, _, b = heapq.heappop(self.heap)
-            s = self.states.get(b)
-            if s and s.alarm == t:
-                s.alarm = 0
-                self.refresh(b, s, now)
+            t, _, binding = heapq.heappop(self.heap)
+            state = self.states.get(binding)
+            if state and state.alarm == t:
+                state.alarm = 0
+                self.refresh(binding, state, now)
         self._arm()
 
-    def check_pause(self, contract, now):
+    def check_pause(self, contract: Contract, now: float) -> bool:
         blocked = False
-        for b in contract.keys:
-            s = self.states.get(b)
-            if s and s.reject_until > now:
-                raise RetryAfterTooLong(s.reject_until - now, s.reject_until)
-            if s and s.pause > now:
+        for binding in contract.keys:
+            state = self.states.get(binding)
+            if state and state.reject_until > now:
+                raise RetryAfterTooLong(state.reject_until - now, state.reject_until)
+            if state and state.pause > now:
                 blocked = True
         return blocked
 
-    def _due(self, keys, now):
+    def _due(self, keys, now: float) -> float:
         due = now
-        for b in keys:
-            s = self.states.get(b)
-            if s:
-                s.prune(now)
-                if s.busy + len(s.expires) >= b.spec.n:
-                    if not s.expires:
+        for binding in keys:
+            state = self.states.get(binding)
+            if state:
+                state.prune(now)
+                if state.busy + len(state.expires) >= binding.spec.n:
+                    if not state.expires:
                         return float("inf")
-                    due = max(due, s.expires[0])
+                    due = max(due, state.expires[0])
         return due
 
     def _protects(self, key, other, head, now):
@@ -339,67 +356,77 @@ class Gate:
         return False
 
     def _capacity(self, keys):
-        if len(self.states) + sum(b not in self.states for b in keys) > self.cap:
+        if len(self.states) + sum(binding not in self.states for binding in keys) > self.cap:
             raise LimitCapacity(f"max_live_keys={self.cap} reached")
 
-    def _can_enter(self, a, rank, now):
+    def _can_enter(self, attempt: Attempt, rank, now: float) -> bool:
+        assert attempt.contract
         self.checks += 1
-        keys = a.contract.keys
+        keys = attempt.contract.keys
         self._capacity(keys)
-        if self.check_pause(a.contract, now):
+        if self.check_pause(attempt.contract, now):
             return False
         if self._due(keys, now) > now:
             return False
-        for b in keys:
-            if b in self.index and (leader := self._head(b, now)):
+        for binding in keys:
+            if binding in self.index and (leader := self._head(binding, now)):
                 other, head = leader
-                if head is not a and other < rank and self._protects(b, other, head, now):
+                if head is not attempt and other < rank and self._protects(binding, other, head, now):
                     return False
         return True
 
-    def _acquire(self, a):
-        keys = a.contract.keys
-        lease = Lease(self, a.contract)
-        for b in keys:
-            s = self.states.get(b)
-            if s is None:
-                s = self.states[b] = State(interval=b.spec.seconds)
-            s.active += 1
-            s.busy += 1
-        a.lease = lease
-        a.permit_release = lease.release
+    def _acquire(self, attempt: Attempt):
+        assert attempt.contract
+        keys = attempt.contract.keys
+        lease = Lease(self, attempt.contract)
+        for binding in keys:
+            state = self.states.get(binding)
+            if state is None:
+                state = self.states[binding] = State(interval=binding.spec.seconds)
+            state.active += 1
+            state.busy += 1
+        attempt.lease = lease
 
-    def park(self, a):
+    def park(self, attempt: Attempt) -> bool:
+        """Return True only when queued. Otherwise the attempt owns a lease or an error."""
+        assert attempt.contract
         now = time.monotonic()
         try:
-            if self._can_enter(a, (1, a.priority, a.seq), now):
-                self._acquire(a)
+            if self._can_enter(attempt, (1, attempt.priority, attempt.seq), now):
+                self._acquire(attempt)
                 return False
         except LimitError as exc:
-            a.limit_error = exc
+            attempt.limit_error = exc
             return False
-        scheduled = a.ticket is None
-        self.waiters[a.seq] = a
-        for key in a.contract.keys:
+        scheduled = attempt.ticket is None
+        # A server pause can send several pending attempts back in a different
+        # order. Give them the same starting time for priority ageing.
+        waiting_since = max(
+            (self.states[binding].pause for binding in attempt.contract.keys if binding in self.states),
+            default=0,
+        )
+        self.waiters[attempt.seq] = attempt
+        for key in attempt.contract.keys:
             lane = self.lanes.get((key, scheduled))
             if lane is None:
                 lane = self.lanes[key, scheduled] = Lane()
                 self.index.setdefault(key, {})[scheduled] = lane
-            lane.add(a, now)
-        if a.ticket:
-            a.ticket.queued(a, self.withdraw)
+            lane.add(attempt, max(now, waiting_since))
+        if attempt.ticket:
+            attempt.ticket.queued(attempt, self.withdraw)
         return True
 
-    def withdraw(self, a):
-        if self.waiters.pop(a.seq, None) is None:
+    def withdraw(self, attempt: Attempt):
+        if self.waiters.pop(attempt.seq, None) is None:
             return
-        self.targets.pop(a.seq, None)
-        scheduled = a.ticket is None
+        self.targets.pop(attempt.seq, None)
+        assert attempt.contract
+        scheduled = attempt.ticket is None
         now = time.monotonic()
-        for key in a.contract.keys:
+        for key in attempt.contract.keys:
             lane = self.lanes[key, scheduled]
-            first = lane.head(now)[1] is a
-            lane.remove(a)
+            first = lane.head(now)[1] is attempt
+            lane.remove(attempt)
             if not lane.items:
                 del self.lanes[key, scheduled]
                 del self.index[key][scheduled]
@@ -409,7 +436,7 @@ class Gate:
             if first:
                 self._notify(key)
 
-    def pop(self, before=None):
+    def pop(self, before: Attempt | None = None) -> Attempt | None:
         while self.dirty:
             key = next(iter(self.dirty))
             del self.dirty[key]
@@ -419,23 +446,23 @@ class Gate:
             if not rejecting and ((state and state.pause > now) or self._due((key,), now) > now):
                 continue
             candidates = heapq.merge(*(lane.candidates(now) for lane in self._eligible(key)))
-            for rank, a in candidates:
-                if a.cancelled:
-                    self.withdraw(a)
+            for rank, attempt in candidates:
+                if attempt.cancelled:
+                    self.withdraw(attempt)
                     break
                 if before is not None and rank > (1, before.priority, before.seq):
                     self._notify(key)
                     return None
                 try:
-                    if not self._can_enter(a, rank, now):
-                        if self._protects(key, rank, a, now):
+                    if not self._can_enter(attempt, rank, now):
+                        if self._protects(key, rank, attempt, now):
                             break
                         continue
-                    self._acquire(a)
+                    self._acquire(attempt)
                 except LimitError as exc:
-                    a.limit_error = exc
-                self.withdraw(a)
-                return a
+                    attempt.limit_error = exc
+                self.withdraw(attempt)
+                return attempt
         return None
 
     def close(self):

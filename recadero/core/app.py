@@ -10,7 +10,7 @@ from recadero._helpers.log import get_log_name
 from recadero.config import Config, load_config
 from recadero.holders import MiddlewareHolder, PipelineHolder
 from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
-from recadero.types import Entrypoint, GroupBy, ShouldRetry
+from recadero.types import Entrypoint, ShouldRetry
 
 from .errors import ErrorCollector, RunError, RunResult
 from .executor import Executor
@@ -62,10 +62,8 @@ class Recadero(Router):
             function that builds HTTP sessions (defaults to
             :func:`recadero.core.session.factory.get_sessionmaker`).
             Mutually exclusive with ``http_client``.
-        group_by (GroupBy | None): Maps a request to its rate limit group key, that group's
-            interval in seconds and its concurrency ceiling, as a
-            :class:`GroupPolicy <recadero.types.app.GroupPolicy>`; ``None`` groups by hostname at
-            :attr:`RateLimitConfig.default_interval <recadero.config.models.RateLimitConfig>`.
+        rule (Rule | None): Bind additional limits to every request.
+        max_live_keys (int): Maximum simultaneous keys, including unexpired windows and pauses.
         should_retry (ShouldRetry | None): Decides a failure the retry config's
             ``statuses``/``exceptions`` cannot express, such as a marker in the error body;
             ``None`` defers to that match, and the method check applies first.
@@ -83,7 +81,6 @@ class Recadero(Router):
         sessionmaker_factory: SessionMakerFactory | None = None,
         rule: Rule | None = None,
         max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
-        group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
     ):
         self._sessionmaker_factory = resolve_sessionmaker_factory(http_client, sessionmaker_factory)
@@ -93,7 +90,6 @@ class Recadero(Router):
         self.config = config or load_config()
         self._rule = rule
         self._max_live_keys = max_live_keys
-        self.group_by = group_by
         self.should_retry = should_retry
         self.dependencies: dict[str, Any] = {}
         self._error_collector = ErrorCollector()
@@ -254,7 +250,6 @@ class Recadero(Router):
                 stats=self._stats,
                 rule=self._rule,
                 max_live_keys=self._max_live_keys,
-                group_by=self.group_by,
                 should_retry=self.should_retry,
                 handler_holder=self._handler_holder,
             )

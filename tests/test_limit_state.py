@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from recadero import Limit, LimitConflict
+from recadero import Limit, LimitConflict, Request
 from recadero.core.limits import Gate, State, resolve
 
 
@@ -19,15 +19,80 @@ def test_conflicting_registration_is_atomic():
     a = Limit.every("items", seconds=1).by(1)
     b = Limit.every("items", seconds=2).by(2)
     extra = Limit.every("extra", seconds=1).by(1)
-    gate.register(resolve(None, SimpleNamespace(limit=a)))
+    gate.register(resolve(None, Request("https://example.org/", limit=a)))
     with pytest.raises(LimitConflict):
-        gate.register(resolve(None, SimpleNamespace(limit=(extra, b))))
+        gate.register(resolve(None, Request("https://example.org/", limit=(extra, b))))
     assert gate.names == {"items": a.spec}
 
 
 def test_request_and_rule_share_capacity_but_retain_origins():
     a = Limit.every("items", seconds=1).by(1)
     host = Limit.concurrent("host", max_in_flight=2).by("api")
-    contract = resolve(lambda _: (a, host), SimpleNamespace(limit=(a, a)))
+    contract = resolve(lambda _: (a, host), Request("https://example.org/", limit=(a, a)))
     assert contract.own == {a}
     assert contract.keys == {a, host}
+
+
+@pytest.mark.asyncio
+async def test_stale_responses_cannot_undo_or_repeat_a_slowdown(monkeypatch):
+    from recadero.core import limits
+    from recadero.types.session import Attempt
+
+    now = 10.0
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now))
+    gate = Gate(None, 100, 10)
+    spec = Limit.adaptive("unknown", initial_seconds=1, success_threshold=1)
+    account = spec.by(1)
+
+    def start(key):
+        request = Request("https://example.org/", limit=key)
+        item = Attempt(0, request, contract=resolve(None, request))
+        assert not gate.park(item)
+        assert item.lease
+        item.lease.sent()
+        return item.lease
+
+    try:
+        first = start(account)
+        now += 1
+        second = start(account)
+        now += 1
+        third = start(account)
+        independent = start(spec.by(2))
+        first.outcome(429, 1)
+        second.outcome(503, 1)
+        third.outcome(200, None)
+        independent.outcome(200, None)
+        for lease in (first, second, third, independent):
+            lease.release()
+        assert gate.states[account].interval == 2
+        assert gate.states[account].pause == 14
+        assert gate.states[spec.by(2)].interval == 0.5
+        assert gate.states[spec.by(2)].expires == [13]
+    finally:
+        gate.close()
+
+
+@pytest.mark.asyncio
+async def test_early_timer_does_not_forget_a_live_window(monkeypatch):
+    from recadero.core import limits
+    from recadero.types.session import Attempt
+
+    now = 10.0
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now))
+    gate = Gate(None, 1, 10)
+    key = Limit.every("report", seconds=300).by(1)
+    request = Request("https://example.org/", limit=key)
+    attempt = Attempt(0, request, contract=resolve(None, request))
+    try:
+        assert not gate.park(attempt)
+        assert attempt.lease
+        attempt.lease.sent()
+        attempt.release_permit()
+        for now in (70.0, 309.999, 310.0):
+            assert gate.timer is not None
+            gate.timer.cancel()
+            gate._tick()
+            assert (key in gate.states) == (now < 310)
+    finally:
+        gate.close()
