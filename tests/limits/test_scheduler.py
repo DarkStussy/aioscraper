@@ -179,16 +179,16 @@ async def test_random_mix(net, backend, monkeypatch):
 
     # Pair each arrival with the transport's write boundary, independently
     # of the limiter's own timestamps. Retries of one URL are sequential.
-    writes = defaultdict(deque)
+    writes = []
     before_write = _TransportGuard.before_write
 
     def writing(guard, **kwargs):
         before_write(guard, **kwargs)
         name = guard.attempt.request.url.rsplit("/", 1)[-1]
-        writes[name].append(perf_counter())
+        writes.append((name, perf_counter()))
 
     monkeypatch.setattr(_TransportGuard, "before_write", writing)
-    sends = []
+    charges = []
     sent = Lease.sent
     fallback = Lease.outcome
     missed_trace = []
@@ -214,7 +214,7 @@ async def test_random_mix(net, backend, monkeypatch):
         first = not lease.sent_at
         sent(lease)
         if first:
-            sends.append((lease.sent_at, lease.contract.keys))
+            charges.append((lease.sent_at, lease.contract.keys))
 
     monkeypatch.setattr(Lease, "sent", capture)
     rng = random.Random(137)  # noqa: S311 - fixed seed for the regression
@@ -240,17 +240,20 @@ async def test_random_mix(net, backend, monkeypatch):
         assert {failures[k] for k in failures if net.counts[k] == 2} == {429, 503}
         exact = {}
         assert not missed_trace
-        assert len(sends) >= len(net.log)
-        for t, keys in sends:
+        assert len(charges) >= len(net.log)
+        for t, keys in charges:
             for b in keys:
                 assert t >= exact.get(b, 0)
                 exact[b] = t + b.spec.seconds
         # A late server callback can compress two observed arrivals. Check
         # each arrival against the previous write plus the full interval.
+        by_path = defaultdict(deque)
+        for name, write in writes:
+            by_path[name].append(write)
         arrivals = []
         deadlines = {}
         for k, arrival in net.log:
-            start = writes[k].popleft()
+            start = by_path[k].popleft()
             assert arrival >= start
             arrivals.append((k, start, arrival))
             for b in payloads[k]:
@@ -266,7 +269,11 @@ async def test_random_mix(net, backend, monkeypatch):
                 continue
             start = pauses[k]
             for b in payloads[k]:
-                assert all(t >= start + 0.065 for t, keys in sends if t > start and b in keys)
+                # HTTPX may report completion after the server already saw
+                # an in-flight write. Only new writes are barred by a pause.
+                for other, write in writes:
+                    if write > start and b in payloads[other]:
+                        assert write >= start + 0.065, (k, other, write - start)
                 assert all(
                     arrival >= start + 0.065
                     for other, write, arrival in arrivals
