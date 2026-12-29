@@ -9,6 +9,7 @@ from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero._helpers.log import get_log_name
 from recadero.config import Config, load_config
 from recadero.holders import MiddlewareHolder, PipelineHolder
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
 from recadero.types import Entrypoint, GroupBy, ShouldRetry
 
 from .errors import ErrorCollector, RunError, RunResult
@@ -80,6 +81,8 @@ class Recadero(Router):
         lifespan: Lifespan | None = None,
         http_client: HttpClient | None = None,
         sessionmaker_factory: SessionMakerFactory | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
     ):
@@ -88,6 +91,8 @@ class Recadero(Router):
         super().__init__()
         self.entrypoints = [*entrypoints]
         self.config = config or load_config()
+        self._rule = rule
+        self._max_live_keys = max_live_keys
         self.group_by = group_by
         self.should_retry = should_retry
         self.dependencies: dict[str, Any] = {}
@@ -247,6 +252,8 @@ class Recadero(Router):
                 sessionmaker=self._sessionmaker_factory(self.config.session),
                 error_collector=self._error_collector,
                 stats=self._stats,
+                rule=self._rule,
+                max_live_keys=self._max_live_keys,
                 group_by=self.group_by,
                 should_retry=self.should_retry,
                 handler_holder=self._handler_holder,

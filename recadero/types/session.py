@@ -20,11 +20,13 @@ from multidict import MultiMapping
 
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero.exceptions import ResponseTooLarge, StreamConsumed
+from recadero.limits import LimitError, Limits
 
 if TYPE_CHECKING:
     from asyncio import Future
 
     from recadero.core.calls import ScheduledCall
+    from recadero.core.limits import Contract, Lease
     from recadero.core.ticket import Ticket
     from recadero.exceptions import RecaderoError
 
@@ -145,6 +147,8 @@ class Request:
     allow_redirects: bool = True
     max_redirects: int = DEFAULT_MAX_REDIRECTS
 
+    limit: Limits = ()
+
     # not http params
     buffer_body: bool | None = None
     delay: float | None = None
@@ -195,6 +199,9 @@ class Attempt:
 
     priority: int
     request: Request = field(compare=False)
+    contract: "Contract | None" = field(default=None, compare=False)
+    lease: "Lease | None" = field(default=None, compare=False)
+    limit_error: LimitError | None = field(default=None, compare=False)
     holds_slot: bool = field(default=False, compare=False)
     retries: int = field(default=0, compare=False)
     retry_blocked: bool = field(default=False, compare=False)

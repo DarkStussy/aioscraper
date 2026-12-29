@@ -8,6 +8,7 @@ from typing import Any, Callable, Coroutine, Never, ParamSpec, Self, TypeVar
 from recadero.config import Config, load_config
 from recadero.exceptions import ClientClosed, RecaderoError
 from recadero.holders import MiddlewareHolder
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
 from recadero.types import Call, GroupBy, ShouldRetry
 
 from .request_manager import RequestManager
@@ -43,6 +44,8 @@ class Client:
         self,
         *,
         config: Config | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
         http_client: HttpClient | None = None,
@@ -56,6 +59,8 @@ class Client:
             config = replace(config, session=replace(config.session, rate_limit=limits))
 
         self._config = config
+        self._rule = rule
+        self._max_live_keys = max_live_keys
         self._group_by = group_by
         self._should_retry = should_retry
         self._middleware = MiddlewareHolder()
@@ -76,6 +81,8 @@ class Client:
             sessionmaker=self._sessionmaker_factory(self._config.session),
             dependencies={"config": self._config},
             middleware_holder=self._middleware,
+            rule=self._rule,
+            max_live_keys=self._max_live_keys,
             group_by=self._group_by,
             should_retry=self._should_retry,
         )

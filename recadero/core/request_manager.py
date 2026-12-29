@@ -22,6 +22,7 @@ from recadero._helpers.http import parse_retry_after, parse_url, retry_after_sec
 from recadero.config import Config, SchedulerConfig
 from recadero.exceptions import ClientClosed, HTTPException, InvalidRequestData, InvalidURL, RecaderoError
 from recadero.holders import HandlerHolder, MiddlewareHolder
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, LimitError, RetryAfterTooLong, Rule, contains_limit_error
 from recadero.types import (
     Call,
     GroupBy,
@@ -37,6 +38,7 @@ from recadero.types.session import Attempt, Request, ScheduleRequest
 from .calls import CallScheduler, ScheduledCall, build_call, copy_request
 from .delivery import Delivery, Received
 from .errors import ErrorCollector
+from .limits import Gate, Lease, resolve
 from .rate_limiter import RateLimitManager, RequestOutcome
 from .request_queue import PendingQueue, RequestQueue
 from .retry import RetryPolicy
@@ -65,6 +67,82 @@ class _EndpointChanged(RecaderoError):
 
 class _HeldBack(BaseException):
     "Unwinds an attempt that has to wait again, its group paused or left. No failure, so not an Exception."
+
+
+class _TransportGuard:
+    """Track one dispatch across pool waits, trace callbacks and response hooks."""
+
+    def __init__(self, owner: "RequestManager", attempt: Attempt, lease: Lease):
+        self.owner = owner
+        self.attempt = attempt
+        self.lease = lease
+        self.observed = False
+        self.prevented = False
+        self.rejection: LimitError | None = None
+
+    def before_write(self, *, body_started=False):
+        if self.lease.sent_at:
+            return
+        self.prevented = True
+        if self.owner._stopped or self.attempt.cancelled:
+            raise asyncio.CancelledError
+        try:
+            paused = self.lease.gate.check_pause(self.lease.contract, monotonic())
+        except RetryAfterTooLong as exc:
+            self.rejection = exc
+            raise
+        if paused:
+            if body_started:
+                # The writer has already consumed data from a possibly one-shot body.
+                self.rejection = LimitError("server paused while reading the request body")
+                raise self.rejection
+            self.attempt.held = True
+            raise _HeldBack
+        self.prevented = False
+
+    def feedback(self, status, headers):
+        # Record early, before user response hooks or raise_for_status can fail.
+        # Raising inside a trace here would leave a response without an owner.
+        if not self.observed and status in (429, 503):
+            self.observed = True
+            try:
+                self.lease.outcome(status, retry_after_seconds(status, headers))
+            except RetryAfterTooLong as error:
+                self.rejection = error
+
+    def response(self, response):
+        if self.rejection is not None:
+            raise self.rejection
+        if not self.observed:
+            self.observed = True
+            self.lease.outcome(response.status, retry_after_seconds(response.status, response.headers))
+
+    def failed(self, exc):
+        if self.rejection is not None and exc is not self.rejection:
+            raise self.rejection from exc
+        if self.observed or self.prevented:
+            return
+        # A custom httpx transport can skip trace extensions. aiohttp status
+        # exceptions expose the same headers directly on the exception.
+        source = getattr(exc, "response", exc)
+        code = getattr(source, "status_code", getattr(source, "status", None))
+        if code in (429, 503):
+            self.feedback(code, getattr(source, "headers", None) or {})
+            if self.rejection is not None:
+                raise self.rejection from exc
+
+    def finish(self):
+        if not self.observed and not self.prevented:
+            self.lease.outcome(None, None)
+
+
+def _check_reservation(attempt: Attempt):
+    if attempt.limit_error is not None:
+        raise attempt.limit_error
+    lease = attempt.lease
+    if lease is not None and lease.gate.check_pause(lease.contract, monotonic()):
+        attempt.held = True
+        raise _HeldBack
 
 
 def _get_failure(exc: BaseException) -> BaseException | None:
@@ -282,6 +360,8 @@ class RequestManager:
         middleware_holder: MiddlewareHolder,
         error_collector: ErrorCollector | None = None,
         stats: RunStats | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
         handler_holder: HandlerHolder | None = None,
@@ -301,12 +381,17 @@ class RequestManager:
         self._per_group = config.session.rate_limit.per_group
         self._close_timeout = scheduler_config.close_timeout
         self._running: set[asyncio.Task[Received | None]] = set()
+        self._refusals: set[asyncio.Task[Received | None]] = set()
         self._cancelling: set[asyncio.Task[Any]] = set()
         self._worker: ContextVar[_WorkerRef | None] = ContextVar("request_worker", default=None)
         self._handlers = _HandlerSlots(scheduler_config) if scheduler_config.concurrent_handlers else None
         self._interruption: BaseException | None = None
         self._pending = PendingQueue(scheduler_config.pending_requests)
         self._queue = RequestQueue(scheduler_config, config.execution.shutdown_check_interval)
+        self._gate = Gate(self._queue, max_live_keys, config.session.retry.max_retry_after)
+        self._queue.on_capacity = self._gate.resume
+        self._rule = rule
+        self._legacy = self._per_group or group_by is not None or config.session.rate_limit.default_interval
         self._admission_slots = _AdmissionSlots(scheduler_config.ready_queue_max_size)
         self._tickets = Tickets(self._admission_slots.release)
         # Handlers hold slots that producers can be waiting for. They must never wait for admission.
@@ -353,6 +438,7 @@ class RequestManager:
         priority: int | None = None,
         call: ScheduledCall | None = None,
         ticket: Ticket[Any] | None = None,
+        contract=None,
         reroute: GroupPolicy | None = None,
     ) -> bool:
         "Queue one attempt of a request, on the delayed heap when it must wait first. A stopped run drops it."
@@ -363,6 +449,14 @@ class RequestManager:
                 raise InvalidRequestData(f"Request priority must be an integer, got {request.priority!r}")
             priority = index(request.priority)
 
+        if contract is None and (self._rule is not None or type(request.limit) is not tuple or request.limit):
+            contract = resolve(self._rule, request)
+            if self._legacy:
+                raise LimitError("do not mix legacy settings with limit or rule")
+            self._gate.register(contract)
+        if contract and ticket is not None and not delay:
+            # Even a full admission queue cannot postpone a known refusal.
+            self._gate.check_pause(contract, monotonic())
         # Taken before the slot is acquired: waiting for admission must not extend the delay.
         retry_blocked = not self._retry_policy.is_retryable(request)
         slots = self._admission_slots
@@ -378,6 +472,7 @@ class RequestManager:
         attempt = Attempt(
             priority=priority,
             request=request,
+            contract=contract,
             holds_slot=holds_slot,
             retries=retries,
             retry_blocked=retry_blocked,
@@ -496,6 +591,7 @@ class RequestManager:
             else:
                 await self._pending.put(attempt)
         except BaseException:
+            attempt.release_permit()
             if ticket is None:
                 # The FIFO never took ownership of the handler reservation.
                 self._queue.release()
@@ -520,6 +616,39 @@ class RequestManager:
         if dispatched is not None:
             return await dispatched
         return not attempt.cancelled
+
+    def _refuse(self, attempt: Attempt, error: LimitError):
+        """Resolve a known rejection without competing for an HTTP connection."""
+        self._admission_slots.release(attempt)
+        self._stats.request_failed()
+        if attempt.ticket is not None:
+            attempt.ticket.fail(error)
+            return
+        # The listener selected this scheduled head while handler capacity
+        # was available. No await can have consumed that capacity in between.
+        if not self._queue.reserve(attempt):
+            raise RuntimeError("handler capacity changed during admission")
+        coro = self._deliver_refusal(attempt, error)
+        try:
+            task = asyncio.create_task(coro)
+        except BaseException:
+            coro.close()
+            self._queue.release()
+            raise
+        self._refusals.add(task)
+        if self._handlers is not None:
+            self._handlers.tasks.add(task)
+        task.add_done_callback(partial(self._attempt_done, attempt))
+
+    async def _deliver_refusal(self, attempt: Attempt, error: LimitError) -> None:
+        await asyncio.sleep(0)  # register the task even under an eager task factory
+        if task := asyncio.current_task():
+            self._worker.set(weakref.ref(task))
+        if self._handlers is not None:
+            async with self._handlers.semaphore:
+                await self._delivery.failure(attempt.request, error, attempt.call)
+        else:
+            await self._delivery.failure(attempt.request, error, attempt.call)
 
     def _start_next(self):
         if self._stopped or len(self._running) >= self._concurrent_requests:
@@ -572,6 +701,7 @@ class RequestManager:
             self._handlers.tasks.discard(task)
             self._queue.release()
         self._running.discard(task)
+        self._refusals.discard(task)
         self._cancelling.discard(task)
         if task.cancelled():
             # A task canceled before its first step never reaches _send_request's finally.
@@ -584,7 +714,7 @@ class RequestManager:
                     self._stats.request_failed()
                     ticket.fail(exc)
             elif isinstance(exc, Exception):
-                logger.error("Request task failed", exc_info=exc)
+                logger.error("Request task failed", exc_info=None if contains_limit_error(exc) else exc)
                 self._error_collector.record("request", exc)
             elif self._interruption is None:
                 # A done callback cannot propagate an interruption to the caller. Raise it at close.
@@ -604,7 +734,7 @@ class RequestManager:
             attempt.release_permit()
 
         self._queue.clear(self._admission_slots.release)
-        tasks = self._running.copy()
+        tasks = self._running | self._refusals
         if self._handlers is not None:
             tasks.update(self._handlers.tasks)
         for task in tasks:
@@ -625,7 +755,10 @@ class RequestManager:
 
         One whose group is paused returns to that group, one that left its group is routed again.
         """
-        if attempt.reroute is not None:
+        if attempt.contract:
+            attempt.release_permit()
+            self._queue.put(attempt)
+        elif attempt.reroute is not None:
             logger.debug("Request left rate limit group %r: %s", attempt.group_key, attempt.request.url)
             # queued first, as in a group: in neither place, it would let the run finish without it
             self._queue.put(attempt)
@@ -638,6 +771,9 @@ class RequestManager:
 
     def _check_attempt_request(self, attempt: Attempt, request: Request, source: str):
         """Check each rebuild and middleware dispatch before it can change group or send."""
+        check_limits = attempt.contract is not None or type(request.limit) is not tuple or request.limit
+        if check_limits and resolve(self._rule, request) != attempt.contract:
+            raise LimitError("limits changed after admission")
         ticket = attempt.ticket
         if ticket is not None and ticket.method != request.method:
             attempt.retry_blocked = True
@@ -743,55 +879,23 @@ class RequestManager:
                 raise _HeldBack
 
             blocked_redirect = self._check_dispatch(attempt, request)
+            lease = attempt.lease
+            if lease is not None:
+                if sent:
+                    raise LimitError("middleware dispatched a limited attempt twice")
+                _check_reservation(attempt)
             if blocked_redirect:
                 request = replace(request, allow_redirects=False)
+            request_ctx = self._session.make_request(request)
+            guard = None
+            if lease is not None:
+                guard = _TransportGuard(self, attempt, lease)
+                if watch := getattr(self._session, "watch", None):
+                    watch(request_ctx, guard.before_write, lease.sent, guard.feedback)
+                stack.callback(lease.release)
             sent = True
             attempt.notify_dispatch(sent=True)
-            request_ctx = self._session.make_request(request)
-
-            start_time = monotonic()
-            status_code = exception_type = retry_after = None
-
-            try:
-                response = await stack.enter_async_context(request_ctx)
-                status_code = response.status
-                # A peer must not slip through while the error body is still streaming.
-                if status_code in (429, 503) and (delay := retry_after_seconds(status_code, response.headers)):
-                    self._rate_limiter_manager.pause_group(
-                        RequestOutcome(
-                            group_key=attempt.group_key,
-                            started_at=start_time,
-                            latency=monotonic() - start_time,
-                            status_code=status_code,
-                            exception_type=HTTPException,
-                            retry_after=delay,
-                        )
-                    )
-                await _raise_for_status(request, response, self._max_error_body_size, blocked_redirect=blocked_redirect)
-
-                if request.buffer_body is True or (request.buffer_body is None and self._buffer_body):
-                    await response.read()
-            except Exception as exc:
-                exception_type = type(exc)
-
-                if status_code is None and isinstance(exc, HTTPException):
-                    status_code = exc.status_code
-                    retry_after = parse_retry_after(exc)
-
-                raise
-            else:
-                return response
-            finally:
-                # Recorded here, not around the chain: a middleware or the retry decision above
-                # can swallow the failure before it gets there.
-                self._record_outcome(
-                    attempt,
-                    started_at=start_time,
-                    latency=monotonic() - start_time,
-                    status_code=status_code,
-                    exception_type=exception_type,
-                    retry_after=retry_after,
-                )
+            return await self._transport(stack, attempt, request, request_ctx, guard, blocked_redirect=blocked_redirect)
 
         handler: RequestHandler = dispatch
         for middleware in reversed(self._middlewares):
@@ -808,10 +912,65 @@ class RequestManager:
 
         return handler
 
+    @staticmethod
+    def _reject_delay(delay):
+        raise RetryAfterTooLong(delay, monotonic() + delay)
+
+    async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
+        start_time = monotonic()
+        status_code = exception_type = retry_after = None
+        try:
+            response = await stack.enter_async_context(request_ctx)
+            status_code = response.status
+            if guard:
+                guard.response(response)
+            # A peer must not slip through while the error body is still streaming.
+            if status_code in (429, 503) and (delay := retry_after_seconds(status_code, response.headers)):
+                if not guard and not self._legacy and not attempt.retry_blocked and delay > self._gate.max_retry_after:
+                    self._reject_delay(delay)
+                self._rate_limiter_manager.pause_group(
+                    RequestOutcome(
+                        group_key=attempt.group_key,
+                        started_at=start_time,
+                        latency=monotonic() - start_time,
+                        status_code=status_code,
+                        exception_type=HTTPException,
+                        retry_after=delay,
+                    )
+                )
+            await _raise_for_status(request, response, self._max_error_body_size, blocked_redirect=blocked_redirect)
+
+            if request.buffer_body is True or (request.buffer_body is None and self._buffer_body):
+                await response.read()
+        except Exception as exc:
+            exception_type = type(exc)
+            if guard:
+                guard.failed(exc)
+            if status_code is None and isinstance(exc, HTTPException):
+                status_code = exc.status_code
+                retry_after = parse_retry_after(exc)
+
+            raise
+        else:
+            return response
+        finally:
+            if guard:
+                guard.finish()
+            # Recorded here, not around the chain: a middleware or the retry decision above
+            # can swallow the failure before it gets there.
+            self._record_outcome(
+                attempt,
+                started_at=start_time,
+                latency=monotonic() - start_time,
+                status_code=status_code,
+                exception_type=exception_type,
+                retry_after=retry_after,
+            )
+
     async def _retry(self, attempt: Attempt, exc: Exception) -> bool:
         "Admit the request again when the retry policy allows it, reporting whether it was."
         request = attempt.request
-        if attempt.cancelled or attempt.retry_blocked or isinstance(exc, _EndpointChanged):
+        if attempt.cancelled or attempt.retry_blocked or isinstance(exc, _EndpointChanged) or contains_limit_error(exc):
             return False
         delay = self._retry_policy.next_delay(request, exc, attempt.retries)
         if delay is None or attempt.cancelled:
@@ -827,6 +986,7 @@ class RequestManager:
             delay=delay,
             wait_for_slot=False,
             retries=retries,
+            contract=attempt.contract,
             priority=attempt.priority,
             call=attempt.call,
             ticket=attempt.ticket,
@@ -876,6 +1036,7 @@ class RequestManager:
         start_time = monotonic()
         handler = self._build_handler(stack, attempt)
         try:
+            _check_reservation(attempt)
             # Even after a pause, build again. If that fails, attempt.request is the last valid request.
             call = self._build_call(attempt)
             request = attempt.request
@@ -887,6 +1048,8 @@ class RequestManager:
                 # A cached response consumes no interval. Release the producer before
                 # parsing or handling a result which can depend on another request.
                 attempt.notify_dispatch(sent=False)
+                if attempt.lease is not None and not attempt.lease.sent_at:
+                    attempt.release_permit()
 
             # A middleware can swallow the pause signal and even return a replacement response.
             if attempt.held:
@@ -1062,9 +1225,11 @@ class RequestManager:
         while (
             not self._initialized
             or self._running
+            or self._refusals
             or (self._handlers is not None and self._handlers.tasks)
             or not self._pending.empty()
             or self._queue
+            or self._gate.waiters
             or self._rate_limiter_manager.active
             or await self._rate_limiter_manager.shutdown()
         ):
@@ -1077,10 +1242,19 @@ class RequestManager:
             if delay := self._rate_limiter_manager.global_delay:
                 await self._queue.wait(delay)
                 continue
-            attempt = self._queue.pop_ready()
+            admitted = self._gate.pop(self._queue.peek_ready()) if self._gate.dirty else None
+            attempt = admitted or self._queue.pop_ready()
             if attempt is None:
                 await self._queue.wait()
             elif not attempt.cancelled:
+                if admitted is None and attempt.contract and self._gate.park(attempt):
+                    del attempt
+                    continue
+                del admitted
+                if attempt.limit_error is not None:
+                    self._refuse(attempt, attempt.limit_error)
+                    await asyncio.sleep(0)
+                    continue
                 routing = self._rate_limiter_manager(attempt)
                 del attempt
                 await routing
@@ -1113,6 +1287,8 @@ class RequestManager:
         self._stopped = True
         self._admission_slots.close()
         # Cancel a handler once, before its nested future can wake it with CancelledError.
+        for task in self._refusals:
+            self._cancel_once(task)
         if self._handlers is not None:
             for task in self._handlers.tasks:
                 self._cancel_once(task)
@@ -1134,4 +1310,5 @@ class RequestManager:
             self._session.close(),
             on_error=partial(self._error_collector.record, "close"),
         )
+        self._gate.close()
         logger.debug("Request manager closed successfully")

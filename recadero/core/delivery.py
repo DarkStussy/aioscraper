@@ -3,6 +3,7 @@ from typing import Any, Awaitable, Callable, NamedTuple
 
 from recadero._helpers.deps import CALLBACK_ARGUMENTS, reject_reserved_cb_kwargs
 from recadero._helpers.func import get_func_kwargs, get_handler_kwargs
+from recadero.limits import contains_limit_error
 from recadero.types import Request, Response
 from recadero.types.session import Attempt
 
@@ -83,8 +84,12 @@ class Delivery:
                     request.url,
                     type(exc).__name__,
                     type(errback_exc).__name__,
+                    exc_info=not (contains_limit_error(exc) or contains_limit_error(errback_exc)),
                 )
                 raise ExceptionGroup("Errback failed", [exc, errback_exc]) from None
         else:
-            logger.error("%s: %s: %s", request.method, request.url, exc, exc_info=exc)
+            if contains_limit_error(exc):
+                logger.error("Request limit failed (%s)", type(exc).__name__)
+            else:
+                logger.error("%s: %s: %s", request.method, request.url, exc, exc_info=exc)
             self._error_collector.record("request", exc)

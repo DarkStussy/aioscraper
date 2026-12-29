@@ -8,6 +8,7 @@ from recadero._helpers.asyncio import execute_coroutines
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero.config import Config
 from recadero.holders import HandlerHolder, MiddlewareHolder
+from recadero.limits import DEFAULT_MAX_LIVE_KEYS, Rule
 from recadero.types import Entrypoint, GroupBy, ShouldRetry
 
 from .errors import ErrorCollector
@@ -32,6 +33,8 @@ class Executor:
         sessionmaker: SessionMaker,
         error_collector: ErrorCollector | None = None,
         stats: RunStats | None = None,
+        rule: Rule | None = None,
+        max_live_keys: int = DEFAULT_MAX_LIVE_KEYS,
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
         handler_holder: HandlerHolder | None = None,
@@ -46,6 +49,8 @@ class Executor:
         self._pipeline_dispatcher = pipeline_dispatcher
         self._request_manager = RequestManager(
             config,
+            rule=rule,
+            max_live_keys=max_live_keys,
             group_by=group_by,
             should_retry=should_retry,
             sessionmaker=sessionmaker,
