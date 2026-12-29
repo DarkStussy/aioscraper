@@ -1,25 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 (2026-12-29)
 
-- **Breaking change**. Use `Request.limit` and `Limit.by(key)` for intervals, rolling windows, concurrency and adaptive pacing. Pass a tuple for simultaneous quotas. `Client` and `Recadero` accept an additive `rule` and `max_live_keys`. This replaces `group_by`, `GroupPolicy`, `SessionConfig.rate_limit` and the group settings. `load_config()` rejects old `SESSION_RATE_LIMIT_*` variables. See the [migration guide](https://recadero.readthedocs.io/en/latest/concepts/config.html#migrating-from-group-settings).
-- **Breaking change**. An excessive `Retry-After` raises `RetryAfterTooLong` and preserves the full pause on explicit keys. A 429 or 503 leaves rule-only keys available to other accounts.
-- Start intervals at the observed transport write. Reject inconsistent definitions and changes to admitted limits locally for both `fetch` and `schedule`.
-- **BREAKING:** the aiohttp backend now reports disconnects to Recadero before aiohttp can silently repeat a request. To allow retries, configure `RequestRetryConfig` and enable replay only for safe operations.
-- Type checkers accept borrowed aiohttp, httpx and httpx2 clients passed to `http_client=`.
-- A change of limits stops `fetch` even if the rebuilt request also fails validation. Creating a nested `fetch` in a parser or middleware and passing it to a task with an empty context still triggers the request slot guard.
-- **BREAKING:** writes that disallow automatic replay now raise `HTTPException` on automatic redirects (301, 302, 303, 307, 308). Set `allow_redirects=False` to receive the 3xx response. Retry permission cannot be widened by a rebuild or middleware.
-- **BREAKING:** `Request.priority` must be an integer. Convert priority values read from text to integers. Strings, floats and booleans raise `InvalidRequestData` before queueing. Delays and retries keep the original priority.
-- **BREAKING:** `Request.retryable` accepts only booleans and `None`. Pass `False` instead of the string `"false"`. A rebuilt request can revoke replay even when it changes limits or fails validation.
-- Adaptive slowdowns apply to unsent attempts already waiting for a network slot. A global interval no longer delays completion after the last request.
-- `await each(items, process, limit=32)` runs a bounded number of operations over a regular or async iterable. Import `each` from `recadero`.
-- At a positive `ready_queue_max_size`, each free place now goes to the first waiting producer. The default remains unlimited.
-- Automatic retries also respect the method and retry restrictions of requests sent by middleware. A `fetch` call rejects changes to its admitted HTTP method or limits.
-- A new earliest deadline wakes the scheduler immediately, so delayed requests and retries no longer have to wait for the next shutdown check.
-- Set `SchedulerConfig.concurrent_handlers` or `SCHEDULER_CONCURRENT_HANDLERS` to a positive number to await `fetch` inside buffered handlers and error handlers. The default of zero preserves the existing slot lifetime. Streaming handlers keep their HTTP slot.
+**Breaking change.** This release removes `group_by`, `GroupPolicy` and the `SESSION_RATE_LIMIT_*` environment variables. Follow the [migration guide](https://recadero.readthedocs.io/en/latest/concepts/config.html#migrating-from-group-settings) before upgrading. Use `Request.limit` for endpoint quotas and `rule` for additional client-wide limits.
+
+### Rate limits
+
+- Bind a named `Limit` to an account or resource with `.by(key)`. Choose `Limit.every`, `Limit.window`, `Limit.concurrent` or `Limit.adaptive`. Pass a tuple to reserve several quotas together. This replaces `per_group`, `SessionConfig.rate_limit` and the remaining group settings. `load_config()` rejects the old environment variables.
+- `Client` and `Recadero` accept `max_live_keys` and a synchronous `rule`. Conflicting definitions raise `LimitConflict` for the affected call. Both `fetch` and `schedule` reject changes to the limits captured at admission.
+- Intervals and rolling windows start at the observed transport write. Retries acquire fresh capacity. Adaptive slowdowns apply to unsent attempts already waiting for a network slot. The final request no longer delays shutdown for a full interval.
+- A 429 pauses the keys in `Request.limit`. A 503 pauses those keys when it includes a positive `Retry-After`. Keys supplied only by `rule` remain available. A delay above `max_retry_after` raises `RetryAfterTooLong` and preserves the full pause on the explicit keys.
+
+### Client and scheduling
+
+- Use `async with Client() as client` and `await client.fetch(endpoint, *args, **kwargs)` to get a typed result. Calls on one client share their HTTP session, rate limits, retries and concurrency. Cancelling a caller stops its pending or active request.
+- Import `each` from `recadero` and use `await each(items, process, limit=32)` to bound concurrent operations over a regular or async iterable.
 - Entrypoints can request `fetch: Fetch` to await endpoints on the same scheduler as `schedule` and `schedule_request`. Optional entrypoint parameters keep their defaults. Explicit dependencies named `fetch` retain priority.
-- `async with Client() as client` and `await client.fetch(endpoint, *args, **kwargs)` return a typed result directly. Calls on one client share rate limits, retries and concurrency. Cancelling a caller stops its pending or active request.
-- Recadero now schedules requests directly with `asyncio` and no longer depends on `aiojobs`. Existing scheduler settings keep their defaults.
+- Set `SchedulerConfig.concurrent_handlers` or `SCHEDULER_CONCURRENT_HANDLERS` to a positive number to await `fetch` inside buffered handlers and error handlers. The default of zero preserves the existing slot lifetime. Streaming handlers keep their HTTP slot.
+- **Breaking change.** `Request.priority` requires an integer. Strings, floats and booleans raise `InvalidRequestData` before queueing. Lower numbers go first, even after a long wait for a limit. Delays and retries keep the original priority.
+- The scheduler now uses `asyncio` directly and drops the `aiojobs` dependency. With a positive `ready_queue_max_size`, each free place goes to the first waiting producer. The default remains unlimited. A new earliest deadline wakes the scheduler immediately.
+- The same-client guard catches nested `fetch` calls created in a parser or middleware even when passed to a task with an empty context.
+
+### HTTP and retries
+
+- **Breaking change.** `Request.retryable` accepts only booleans and `None`. Pass `False` instead of the string `"false"`. Rebuilds and middleware can restrict replay but cannot widen permission. A rebuilt request can revoke replay even if it also changes limits or fails validation. `fetch` rejects changes to the admitted HTTP method.
+- **Breaking change.** Writes that disallow automatic replay raise `HTTPException` on automatic redirects (301, 302, 303, 307, 308). Set `allow_redirects=False` to receive the 3xx response.
+- **Breaking change.** The aiohttp backend reports disconnects to Recadero before aiohttp can silently repeat a request. Configure `RequestRetryConfig` and enable replay only for safe operations.
+- Type checkers accept borrowed aiohttp, httpx and httpx2 clients passed to `http_client=`.
 
 ## 0.19.0 (2026-12-27)
 

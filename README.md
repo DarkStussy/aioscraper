@@ -27,14 +27,13 @@ You can set limits for a host, an account or several methods with a common quota
 
 ## Installation
 
-Use Python 3.11 or later. The examples below use the unreleased `Client`
-and `each` APIs. Install this checkout from its root directory.
+Use Python 3.11 or later. The examples below require Recadero 0.20.0 or later.
 
 ```bash
-python -m pip install -e ".[aiohttp]"
+python -m pip install "recadero[aiohttp]>=0.20.0"
 ```
 
-For a published release, use `python -m pip install "recadero[aiohttp]"`.
+To run this checkout, use `python -m pip install -e ".[aiohttp]"` from the project root.
 The [installation guide](https://recadero.readthedocs.io/en/latest/installation.html)
 also covers `httpx` and `httpx2`.
 
@@ -113,9 +112,13 @@ def stars(repo: str) -> Call[int]:
 
 Use `.by(account_id)` to give each account its own quota. Pass a tuple
 to enforce several [limits](https://recadero.readthedocs.io/en/latest/concepts/config.html#rate-limiting)
-together. A `429` pauses the request's keys. Other accounts can continue.
-Keep one client per quota owner. Workers in separate processes cannot
-coordinate a shared quota in this beta.
+together. A `429` pauses all keys in `Request.limit`, including shared
+account quotas. Keys supplied only by a client `rule` stay available to
+other accounts. Use the same client for all requests that share a quota.
+Multiple processes sharing one account are unsupported in this beta.
+
+Upgrading from 0.19? See the [migration guide](https://recadero.readthedocs.io/en/latest/concepts/config.html#migrating-from-group-settings)
+for replacements for `group_by`, `GroupPolicy` and `SESSION_RATE_LIMIT_*`.
 
 ## Integrate with an application
 

@@ -119,9 +119,18 @@ following request must satisfy both the method and account quotas.
 Use the same ``account.by(account_id)`` for every operation sharing the
 account quota. A rolling window allows a burst of 100 starts at once.
 ``Limit.concurrent("files", max_in_flight=4)`` instead caps open attempts,
-including streaming responses. It imposes no interval.
+including streaming responses. It imposes no interval. Cancelling a request
+immediately frees its slot on the client. The server may still be processing
+the cancelled request and briefly see more than ``max_in_flight`` requests.
+For example, with a limit of two, cancelling both requests and sending two
+replacements can leave the server processing all four at once.
 
-Choose a static policy name and a stable, non-secret resource ID.
+Choose a static policy name and a stable, non-secret resource ID. The client
+keeps every named limit definition until it closes. Use
+``Limit.every("reports", seconds=20).by(account_id)``. Putting the ID in
+``Limit.every(f"reports-{account_id}", seconds=20)`` accumulates a separate
+definition for each account, even after its counters expire.
+
 ``.by(1)`` and ``.by("1")`` share capacity. Empty or blank strings, floats
 and booleans raise ``LimitError``. A token that changes on refresh or a key
 per page splits one quota into independent counters. Limit diagnostics
