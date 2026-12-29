@@ -131,8 +131,8 @@ class ReadyQueue:
                 return self._scheduled
         return self._direct
 
-    def peek(self, *, before: Attempt | None = None) -> Attempt | None:
-        heap = self._select(allow_scheduled=True, before=before)
+    def peek(self, *, before: Attempt | None = None, allow_scheduled: bool = True) -> Attempt | None:
+        heap = self._select(allow_scheduled=allow_scheduled, before=before)
         return heap.peek() if heap else None
 
     def pop(self, *, allow_scheduled: bool = True, before: Attempt | None = None) -> Attempt | None:
@@ -155,6 +155,7 @@ class RequestQueue:
     """
 
     def __init__(self, config: SchedulerConfig, shutdown_check_interval: float):
+        self.on_capacity: Callable[[], None] | None = None
         self._interval = shutdown_check_interval
         self._changed = asyncio.Event()
         self.delayed = AttemptHeap()
@@ -176,13 +177,26 @@ class RequestQueue:
         if first:
             self._changed.set()
 
-    def pop_ready(self) -> Attempt | None:
+    @property
+    def allows_scheduled(self) -> bool:
+        return self._available != 0
+
+    def wake(self):
+        self._changed.set()
+
+    def _promote(self):
         now = monotonic()
         while self.delayed and self.delayed.first_key()[0] <= now:
             attempt = self.delayed.pop()
             if not attempt.cancelled:
                 self.put(attempt)
 
+    def peek_ready(self) -> Attempt | None:
+        self._promote()
+        return self._ready.peek(allow_scheduled=self._available != 0)
+
+    def pop_ready(self) -> Attempt | None:
+        self._promote()
         return self._ready.pop(allow_scheduled=self._available != 0)
 
     def reserve(self, attempt: Attempt) -> bool:
@@ -198,6 +212,8 @@ class RequestQueue:
     def release(self):
         if self._available is not None:
             self._available += 1
+            if self._available == 1 and self.on_capacity is not None:
+                self.on_capacity()
             if self._available == 1 and self._ready:
                 self._changed.set()
 
