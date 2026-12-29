@@ -1,5 +1,7 @@
 Typed endpoints
 ===============
+See :doc:`account-api` to declare account-bound methods by signature.
+
 
 An endpoint describes one API method. It is a regular function that returns a
 ``Call``, which holds a request and an async function that reads the response.

@@ -814,7 +814,11 @@ class RequestManager:
 
     def _check_dispatch(self, attempt: Attempt, request: Request) -> bool:
         """Check the final target and report whether automatic redirects must be blocked."""
-        if self._middlewares or (attempt.ticket is None and attempt.call is None):
+        if (
+            self._middlewares
+            or attempt.request.middleware is not None
+            or (attempt.ticket is None and attempt.call is None)
+        ):
             self._check_attempt_request(attempt, request, "Middleware")
         # A backend following a 307/308 can replay a write behind the retry policy's back.
         return (
@@ -859,6 +863,14 @@ class RequestManager:
             return await self._transport(stack, attempt, request, request_ctx, guard, blocked_redirect=blocked_redirect)
 
         handler: RequestHandler = dispatch
+        # Capture the endpoint's own middleware before any outer middleware can replace the request.
+        local = attempt.request.middleware
+        if local is not None:
+
+            async def inner(request: Request) -> Response | None:
+                return await local(dispatch, request)
+
+            handler = inner
         for middleware in reversed(self._middlewares):
             next_handler = handler
 
@@ -933,11 +945,11 @@ class RequestManager:
     async def _execute_attempt(self, attempt: Attempt, stack: AsyncExitStack) -> Received | _Skipped:
         """Build, dispatch and parse once. The caller owns the response lifetime and any retry."""
         start_time = perf_counter()
-        handler = self._build_handler(stack, attempt)
         try:
             _check_reservation(attempt)
             # Even after a pause, build again. If that fails, attempt.request is the last valid request.
             call = self._build_call(attempt)
+            handler = self._build_handler(stack, attempt)
             request = attempt.request
             url = _log_url(request) if logger.isEnabledFor(DEBUG) else None
             logger.debug("Sending request: %s %s", request.method, url)

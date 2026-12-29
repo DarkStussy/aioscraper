@@ -48,6 +48,7 @@ Common tasks
    quickstart
    concepts/client
    concepts/endpoints
+   concepts/account-api
 
 .. toctree::
    :maxdepth: 2
