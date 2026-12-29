@@ -425,3 +425,34 @@ async def test_aiohttp_disconnect_retries_through_the_endpoint():
 
         assert await client.fetch(update) == "done"
     assert tokens == ["token-0", "token-1"]
+
+
+async def test_fetch_on_another_event_loop_fails_before_building_the_request():
+    session = MemorySession()
+    built = []
+
+    def endpoint() -> Call[str]:
+        built.append(True)
+        return text("wrong-loop")
+
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(RecaderoError, match="another event loop"):
+            await asyncio.to_thread(asyncio.run, client.fetch(endpoint))
+        assert not built
+        assert await client.fetch(text, "local") == "{}"
+    assert session.paths == ["local"]
+
+
+async def test_repeated_exit_does_not_close_the_transport_twice():
+    class Session(MemorySession):
+        closes = 0
+
+        async def _close_client(self):
+            self.closes += 1
+            await super()._close_client()
+
+    session = Session()
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        await client.fetch(text, "first")
+    await client.__aexit__(None, None, None)
+    assert session.closes == 1

@@ -150,3 +150,92 @@ async def test_shorter_interval_does_not_erase_outstanding_deadline():
         assert retired[0] - sent[0] >= 0.299
     finally:
         await group.close()
+
+
+@pytest.mark.parametrize("pause", [0, 120])
+async def test_early_idle_timer_keeps_the_group_until_its_deadline(monkeypatch: pytest.MonkeyPatch, pause: int):
+    """An asyncio timer may run up to one clock tick early."""
+    loop = asyncio.get_running_loop()
+    call_at = loop.call_at
+    retired = []
+    deadlines = []
+
+    async def schedule(attempt: Attempt):
+        attempt.release_permit()
+
+    group = RequestGroup("idle", 30, 1, schedule, lambda *_: retired.append(True))
+
+    def early(when, callback, *args, context=None):
+        if callback != group._retire:
+            return call_at(when, callback, *args, context=context)
+        deadlines.append(when)
+        if len(deadlines) == 1:
+            return loop.call_soon(callback, *args, context=context)
+        return call_at(when, callback, *args, context=context)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "call_at", early)
+            group.start_listening()
+            if pause:
+                group.pause(pause)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        assert not retired
+        assert len(deadlines) == 2
+        assert deadlines[0] == deadlines[1]
+        group.stop()
+        await wait_for(lambda: bool(retired))
+    finally:
+        await group.close()
+
+
+async def test_pause_between_selection_and_admission_preserves_order():
+    sent = []
+
+    async def schedule(attempt: Attempt):
+        sent.append(attempt.priority)
+        attempt.release_permit()
+
+    group = RequestGroup("a", 0, 60, schedule, lambda *_: None)
+    group.put(item("a", 2))
+    group.start_listening()
+    try:
+        # The first tick has selected the head. Its admission task runs next.
+        await asyncio.sleep(0)
+        assert group._admitting is not None
+        group.pause(0.05)
+        group.put(item("a", 1))
+        await wait_for(lambda: not group.active)
+        assert sent == [1, 2]
+    finally:
+        await group.close()
+
+
+async def test_cancelling_the_only_waiting_request_withdraws_its_group():
+    gate = asyncio.Event()
+    sent = []
+
+    async def schedule(attempt: Attempt):
+        sent.append(attempt.priority)
+        await gate.wait()
+        attempt.release_permit()
+
+    window = Handoffs(1)
+    busy, waiting = [RequestGroup(k, 0, 60, schedule, lambda *_: None, window=window) for k in ("busy", "waiting")]
+    try:
+        busy.start_listening()
+        busy.put(item("busy", 1))
+        await wait_for(lambda: bool(sent))
+        waiting.start_listening()
+        request = item("waiting", 2)
+        waiting.put(request)
+        await wait_for(lambda: bool(window.waiting))
+        waiting._discard(request)
+        assert not window.waiting
+        gate.set()
+        await wait_for(lambda: not window.busy)
+        assert sent == [1]
+    finally:
+        await busy.close()
+        await waiting.close()

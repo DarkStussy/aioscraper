@@ -1,8 +1,9 @@
 import inspect
+from collections.abc import MutableMapping
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
-from typing import Any, Awaitable, Callable, Mapping, MutableMapping, ParamSpec, TypeVar
+from typing import Any, Awaitable, Callable, Mapping, ParamSpec, TypeVar
 
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
 from recadero.holders.handler import HandlerHolder, check_handler, get_endpoint_name
@@ -51,20 +52,28 @@ def copy_request(request: Request) -> Request:
     must not reach the next attempt. Values inside ``data``, ``files`` and ``state`` stay shared: they
     can be open files or anything else that cannot be copied.
     """
-    request = copy(request)
+    # Fill the slots in one pass. Subclasses can have extra fields and their
+    # own __copy__, so isolate the mappings on the copy they provide.
+    plain = type(request) is Request
+    if plain:
+        target = object.__new__(Request)
+    else:
+        target = request = copy(request)
     for name in _REQUEST_FIELDS:
         value = getattr(request, name)
         if name == "json_data":
-            request.json_data = _copy_json(value)
-        elif isinstance(value, MutableMapping):
+            value = _copy_json(value)
+        elif type(value) is dict and name != "cookies":
+            value = value.copy()
+        elif value is not None and isinstance(value, MutableMapping):
             value = _copy_mapping(value)
-            # setting a key of a SimpleCookie changes the Morsel already there
+            # Setting a key of a SimpleCookie changes the Morsel already there.
             if name == "cookies" and isinstance(value, dict):
                 value = deepcopy(value)
-
-            setattr(request, name, value)
-
-    return request
+        elif not plain:
+            continue
+        setattr(target, name, value)
+    return target
 
 
 def _bind_arguments(endpoint: Callable[..., Any], args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -125,7 +134,7 @@ def build_call(
         setattr(request, name, value)
 
     # checks the request again: it stays mutable after the endpoint's Call was created
-    return replace(call, request=request)
+    return Call(request, call.parse) if type(call) is Call else replace(call, request=request)
 
 
 EnqueueCall = Callable[[Request, ScheduledCall], Awaitable[None]]

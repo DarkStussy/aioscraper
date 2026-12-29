@@ -2099,3 +2099,24 @@ async def _typing(app: Recadero, api: Api, schedule: Schedule):
     await schedule(api.get_text, "path", unknown=1)  # type: ignore[reportCallIssue]
     await schedule.options(delay=1).using(a=1)(api.get_text, 1)  # type: ignore[reportArgumentType]
     await schedule(parse_text)  # type: ignore[reportArgumentType]
+
+
+def test_rebuilding_a_subclass_preserves_its_copy_hook_and_extra_fields():
+    from recadero.core.calls import build_call
+
+    class SignedRequest(Request):
+        def __copy__(self):
+            return replace(self, headers={"signature": "fresh"})
+
+    @dataclass(frozen=True)
+    class SignedCall(Call[str]):
+        account: str
+
+    shared = SignedRequest(API, headers={"signature": "old"}, state={"attempt": 0})
+    rebuilt = build_call(lambda: SignedCall(shared, parse_text, "account"))
+    assert isinstance(rebuilt, SignedCall)
+    assert rebuilt.account == "account"
+    assert isinstance(rebuilt.request, SignedRequest)
+    assert rebuilt.request.headers == {"signature": "fresh"}
+    rebuilt.request.state["attempt"] = 1
+    assert shared.state == {"attempt": 0}

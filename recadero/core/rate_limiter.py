@@ -474,9 +474,8 @@ class RequestGroup:
             else:
                 self._admitted.clear()
                 self._queue = ReadyQueue()
-                self._timer = self._loop.call_later(
-                    max(self._cleanup_timeout, self.interval * 2, wait), self._retire, context=self._context
-                )
+                deadline = self._loop.time() + max(self._cleanup_timeout, self.interval * 2, wait)
+                self._timer = self._loop.call_at(deadline, self._retire, deadline, context=self._context)
         elif self.concurrency and self.in_flight >= self.concurrency:
             # Leave every waiting attempt in the priority queue until release.
             return
@@ -547,8 +546,13 @@ class RequestGroup:
                 self._next = self._last_dispatch + max(interval, self.interval)
         self._wake()
 
-    def _retire(self):
+    def _retire(self, deadline: float = 0.0):
         self._timer = None
+        # asyncio can fire timers one clock tick early. Keep the original deadline
+        # so a coarse clock cannot shorten the idle period or start it over.
+        if not self._stopping and self._loop.time() < deadline:
+            self._timer = self._loop.call_at(deadline, self._retire, deadline, context=self._context)
+            return
         if self.active or (not self._stopping and monotonic() < max(self._next, self._paused_until)):
             self._wake()
             return
@@ -907,7 +911,6 @@ class RateLimitManager:
         admitted = await self._schedule(attempt)
         if admitted is not False and self._default_interval:
             self._next_global = monotonic() + self._default_interval
-        await asyncio.sleep(0)
 
     def _create_group(self, key: Hashable, interval: float, concurrency: int) -> RequestGroup:
         group = RequestGroup(

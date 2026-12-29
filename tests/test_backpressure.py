@@ -383,3 +383,26 @@ async def test_follow_up_above_the_cap_does_not_wake_a_waiting_producer():
     finally:
         await manager.close()
         await waiting
+
+
+@pytest.mark.parametrize("pending", [1, 16])
+async def test_full_http_window_gives_callback_priority_over_the_backlog(pending: int):
+    manager = _manager(max_pending=0, concurrent_requests=1, pending_requests=pending)
+    sent = []
+
+    async def record(request: Request):
+        sent.append(request.url)
+
+    async def first(schedule_request: ScheduleRequest):
+        await schedule_request(Request("https://api.test.com/urgent", priority=-1, callback=record))
+
+    manager.start_listening()
+    try:
+        await manager.sender(Request("https://api.test.com/first", callback=first))
+        backlog = [f"https://api.test.com/{i}" for i in range(20)]
+        for url in backlog:
+            await manager.sender(Request(url, callback=record))
+        await manager.wait()
+        assert sent == ["https://api.test.com/urgent", *backlog]
+    finally:
+        await manager.close()

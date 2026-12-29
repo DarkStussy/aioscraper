@@ -394,3 +394,102 @@ async def test_rebuild_cannot_change_admitted_method_or_group(change: str):
         assert not session.paths
     finally:
         await manager.close()
+
+
+async def test_submission_before_listener_start_creates_no_work():
+    manager = _manager(max_pending=1, session_factory=MemorySession)
+    try:
+        with pytest.raises(RuntimeError, match="not listening"):
+            await manager.submit(text, "early")
+        assert not manager._tickets.live
+        assert not manager._queue
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("per_group", [False, True])
+async def test_timeout_from_pending_queue_reaches_caller_and_releases_capacity(
+    monkeypatch: pytest.MonkeyPatch, per_group: bool
+):
+    session = PushbackSession(first="60")
+    manager = _manager(
+        max_pending=2,
+        concurrent_requests=1,
+        session_factory=lambda: session,
+        rate_limit_config=RateLimitConfig(per_group=per_group),
+    )
+    manager.start_listening()
+
+    async def timeout(attempt):
+        raise TimeoutError("queue unavailable")
+
+    try:
+        first = await manager.submit(text, "first")
+        await wait_for(lambda: bool(session.paths))
+        pending = await manager.submit(text, "pending")
+        await wait_for(manager._pending.full)
+        with monkeypatch.context() as patch:
+            patch.setattr(manager._pending, "put", timeout)
+            rejected = await manager.submit(text, "rejected")
+            with pytest.raises(TimeoutError if per_group else RecaderoError, match="queue unavailable"):
+                await rejected.result()
+        assert manager._admission_slots.count == 0
+        if per_group:
+            assert first.cancel()
+            await pending.result()
+            assert session.paths == ["first", "pending"]
+        else:
+            assert first.done
+            assert pending.done
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("cancel", ["caller", "group"])
+async def test_cancellation_between_group_selection_and_admission(cancel: str):
+    session = MemorySession()
+    manager = _manager(
+        max_pending=1, session_factory=lambda: session, rate_limit_config=RateLimitConfig(per_group=True)
+    )
+    manager.start_listening()
+    try:
+        ticket = await manager.submit(text, "selected")
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        (group,) = manager._rate_limiter_manager._groups.values()
+        assert group._admitting is not None
+        if cancel == "caller":
+            assert ticket.cancel()
+        else:
+            await group.close()
+        with pytest.raises(asyncio.CancelledError):
+            await ticket.result()
+        await wait_for(lambda: not group.active)
+        assert not session.paths
+        assert manager._admission_slots.count == 0
+        assert not manager._tickets.live
+    finally:
+        await manager.close()
+
+
+async def test_cancellation_as_fifo_put_completes_leaves_room_for_the_next_request(monkeypatch: pytest.MonkeyPatch):
+    session = MemorySession()
+    manager = _manager(max_pending=1, session_factory=lambda: session)
+    manager.start_listening()
+    put = manager._pending.put
+
+    async def cancel_after_put(attempt):
+        await put(attempt)
+        attempt.ticket.cancel()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(manager._pending, "put", cancel_after_put)
+            ticket = await manager.submit(text, "cancelled")
+            with pytest.raises(asyncio.CancelledError):
+                await ticket.result()
+        assert not manager._pending.full()
+        assert await manager.fetch(text, "next") == "{}"
+        assert session.paths == ["next"]
+    finally:
+        await manager.close()

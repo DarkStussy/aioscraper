@@ -953,3 +953,22 @@ def test_a_failing_middleware_factory_leaves_no_session():
         )
 
     assert sessions == []
+
+
+async def test_response_log_includes_query_when_debug_is_enabled_during_dispatch(caplog: pytest.LogCaptureFixture):
+    name = "recadero.core.request_manager"
+    caplog.set_level("INFO", logger=name)
+
+    class Session(FakeSession):
+        def make_request(self, request: Request) -> FakeRequestContextManager:
+            caplog.set_level("DEBUG", logger=name)
+            return super().make_request(request)
+
+    manager = make_manager(sessionmaker=Session)
+    manager.start_listening()
+    try:
+        await manager.sender(Request("https://api.test.com/items", params={"page": 2}))
+        await manager.wait()
+        assert any("Response received: GET https://api.test.com/items?page=2" in line for line in caplog.messages)
+    finally:
+        await manager.close()

@@ -9,7 +9,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from enum import Enum, auto
 from functools import partial
-from logging import getLogger
+from logging import DEBUG, getLogger
 from math import isfinite
 from operator import index
 from time import monotonic
@@ -271,6 +271,8 @@ class RequestManager:
         handler_holder (HandlerHolder | None): The registered handlers of endpoints.
     """
 
+    _DISPATCH_BATCH = 16
+
     def __init__(
         self,
         config: Config,
@@ -296,6 +298,7 @@ class RequestManager:
             scheduler_config.close_timeout,
         )
         self._concurrent_requests = scheduler_config.concurrent_requests
+        self._per_group = config.session.rate_limit.per_group
         self._close_timeout = scheduler_config.close_timeout
         self._running: set[asyncio.Task[Received | None]] = set()
         self._cancelling: set[asyncio.Task[Any]] = set()
@@ -876,7 +879,7 @@ class RequestManager:
             # Even after a pause, build again. If that fails, attempt.request is the last valid request.
             call = self._build_call(attempt)
             request = attempt.request
-            url = _log_url(request)
+            url = _log_url(request) if logger.isEnabledFor(DEBUG) else None
             logger.debug("Sending request: %s %s", request.method, url)
             try:
                 response = await handler(request)
@@ -890,7 +893,8 @@ class RequestManager:
                 return _Skipped.HELD
 
             if response is None:
-                logger.debug("Request handled without a response: %s %s", request.method, url)
+                if logger.isEnabledFor(DEBUG):
+                    logger.debug("Request handled without a response: %s %s", request.method, url or _log_url(request))
                 return _Skipped.HANDLED
 
             # Parse the response the chain returned, which can differ from the transport's.
@@ -902,13 +906,14 @@ class RequestManager:
 
             raise failure  # noqa: B904, it is exc itself or a part of it
 
-        logger.debug(
-            "Response received: %s %s - status=%d, latency=%.3fs",
-            request.method,
-            url,
-            response.status,
-            monotonic() - start_time,
-        )
+        if logger.isEnabledFor(DEBUG):
+            logger.debug(
+                "Response received: %s %s - status=%d, latency=%.3fs",
+                request.method,
+                url or _log_url(request),
+                response.status,
+                monotonic() - start_time,
+            )
         return Received(response, value)
 
     async def _execute_once(self, attempt: Attempt) -> Received | _Skipped:
@@ -1053,6 +1058,7 @@ class RequestManager:
 
     async def _listen_queue(self):
         "Feed queued attempts to the rate limiter until nothing is left anywhere to run."
+        batch_left = self._DISPATCH_BATCH
         while (
             not self._initialized
             or self._running
@@ -1078,6 +1084,14 @@ class RequestManager:
                 routing = self._rate_limiter_manager(attempt)
                 del attempt
                 await routing
+                # Groups already yield while routing. For direct dispatch fill free
+                # HTTP slots in small batches. At capacity, give callbacks a turn
+                # before taking more requests out of priority order into the FIFO.
+                if not self._per_group:
+                    batch_left -= 1
+                    if not batch_left or len(self._running) >= self._concurrent_requests:
+                        batch_left = self._DISPATCH_BATCH
+                        await asyncio.sleep(0)
 
         logger.info("Queue listener completed: all requests processed")
 
