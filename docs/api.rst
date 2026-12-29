@@ -8,7 +8,7 @@ is defined.
 .. code-block:: python
 
    from recadero import Call, Client, Fetch, File, Pipeline, Recadero, Request, Response, Router, RunResult
-   from recadero import Schedule, ScheduleRequest, each, run
+   from recadero import Limit, Schedule, ScheduleRequest, each, run
    from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
    from recadero.types import GroupPolicy, ItemHandler, RequestHandler
 
@@ -55,6 +55,18 @@ Configuration
 .. autoclass:: recadero.config.models.ErrorPolicy
 .. autofunction:: recadero.config.loader.load_config
 
+
+Request limits
+--------------
+
+.. autoclass:: recadero.limits.Limit
+   :members: every, window, concurrent, adaptive, by
+
+.. autoclass:: recadero.limits.Bound
+.. autoexception:: recadero.limits.LimitError
+.. autoexception:: recadero.limits.LimitConflict
+.. autoexception:: recadero.limits.LimitCapacity
+.. autoexception:: recadero.limits.RetryAfterTooLong
 
 Session
 -------
