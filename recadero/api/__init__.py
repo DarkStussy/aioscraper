@@ -2,8 +2,7 @@
 
 from recadero.types.session import NoCookies
 
-from ._dispatch import oauth_retry
-from ._endpoints import Api, Bound, Endpoint, PublicApi, delete, get, post
+from ._endpoints import Api, Bound, Endpoint, PublicApi, delete, get, patch, post, put
 from ._models import ApiError, Body, Codec, DecodeError, Form, Header, Problem, Query, Reply, Settings
 
 __all__ = [
@@ -24,6 +23,7 @@ __all__ = [
     "Settings",
     "delete",
     "get",
-    "oauth_retry",
+    "patch",
     "post",
+    "put",
 ]

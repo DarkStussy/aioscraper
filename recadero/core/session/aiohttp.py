@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterable
 from contextvars import ContextVar
+from dataclasses import replace
 from types import SimpleNamespace
+from urllib.request import getproxies, proxy_bypass
 
 from aiohttp import (
     ClientConnectionError,
@@ -27,6 +29,7 @@ from aiohttp import (
     TraceConfig,
 )
 from aiohttp.helpers import BasicAuth
+from yarl import URL
 
 from recadero import exceptions
 from recadero.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
@@ -278,12 +281,6 @@ class AiohttpSession(BaseSession):
         self._stateless: ClientSession | None = None
 
     def _without_cookies(self) -> ClientSession:
-        if self._session.trust_env:
-            raise exceptions.UnsupportedRequestOption(
-                "aiohttp",
-                "stateless",
-                "Disable trust_env to avoid loading .netrc credentials. Configure proxies explicitly.",
-            )
         if self._borrowed:
             if (
                 not isinstance(self._session.cookie_jar, DummyCookieJar)
@@ -295,7 +292,8 @@ class AiohttpSession(BaseSession):
                     "stateless",
                     "Supply a cookie-free ClientSession with DummyCookieJar and no default credentials.",
                 )
-            return self._session
+            if not self._session.trust_env:
+                return self._session
         if self._stateless is None:
             # One connector and pool, two independent cookie policies.
             self._stateless = ClientSession(
@@ -304,6 +302,8 @@ class AiohttpSession(BaseSession):
                 connector_owner=False,
                 cookie_jar=DummyCookieJar(),
                 proxy=self._proxy,
+                headers=self._session.headers,
+                trust_env=False,
             )
         return self._stateless
 
@@ -325,6 +325,13 @@ class AiohttpSession(BaseSession):
     def make_request(self, request: Request) -> AiohttpRequestContextManager:
         # aiohttp starts no timer for a non-positive total, which is how a client says "no budget"
         total = self._session.timeout.total
+        if request.stateless and self._session.trust_env and not self._proxy and not request.proxy:
+            # aiohttp's trust_env also reads .netrc for both origins and proxies.
+            # Resolve only the environment proxy; keep the isolated session credential-free.
+            url = URL(request.url)
+            proxies = getproxies()
+            if not proxy_bypass(url.host or ""):
+                request = replace(request, proxy=proxies.get(url.scheme) or proxies.get("all"))
         return AiohttpRequestContextManager(
             request,
             self._without_cookies() if request.stateless else self._session,

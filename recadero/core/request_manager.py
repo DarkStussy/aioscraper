@@ -15,12 +15,21 @@ from operator import index
 from time import perf_counter
 from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
 
+from yarl import URL
+
 from recadero._helpers.asyncio import execute_coroutines
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero._helpers.func import get_func_kwargs
 from recadero._helpers.http import parse_url, retry_after_seconds
 from recadero.config import Config, SchedulerConfig
-from recadero.exceptions import ClientClosed, HTTPException, InvalidRequestData, InvalidURL, RecaderoError
+from recadero.exceptions import (
+    ClientClosed,
+    HTTPException,
+    InvalidRequestData,
+    InvalidURL,
+    RecaderoError,
+    TooManyRedirects,
+)
 from recadero.holders import HandlerHolder, MiddlewareHolder
 from recadero.limits import DEFAULT_MAX_LIVE_KEYS, LimitError, RetryAfterTooLong, Rule, contains_limit_error
 from recadero.types import (
@@ -850,7 +859,7 @@ class RequestManager:
                 if sent:
                     raise LimitError("middleware dispatched a limited attempt twice")
                 _check_reservation(attempt)
-            if blocked_redirect:
+            if blocked_redirect or request.same_origin_redirects:
                 request = replace(request, allow_redirects=False)
             request_ctx = self._session.make_request(request)
             guard = None
@@ -890,9 +899,38 @@ class RequestManager:
         if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, perf_counter()):
             raise error
 
+    async def _follow_get(self, stack: AsyncExitStack, request: Request, request_ctx) -> tuple[Request, Response]:
+        # Keep one scheduler lease as for native redirects. Explicitly close intermediate
+        # responses before acquiring the next connection, even with a pool of one.
+        url = parse_url(request.url, request.params)
+        origin = url.origin()
+        for hop in range(request.max_redirects + 1):
+            current = await stack.enter_async_context(AsyncExitStack())
+            response = await current.enter_async_context(request_ctx)
+            location = response.headers.get("Location")
+            if response.status not in (301, 302, 303, 307, 308) or not location:
+                return request, response
+            try:
+                target = url.join(URL(location)).with_fragment(None)
+                allowed = target.user is None and target.origin() == origin and "\\" not in location
+            except ValueError:
+                return request, response
+            if not allowed:
+                return request, response
+            if hop == request.max_redirects:
+                break
+            await current.aclose()
+            url = target
+            request = replace(request, url=str(url), params=None)
+            request_ctx = self._session.make_request(request)
+        raise TooManyRedirects(request.url, request.method, "too many redirects")
+
     async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
         try:
-            response = await stack.enter_async_context(request_ctx)
+            if request.same_origin_redirects and request.method == "GET":
+                request, response = await self._follow_get(stack, request, request_ctx)
+            else:
+                response = await stack.enter_async_context(request_ctx)
             if guard:
                 guard.response(response)
             elif not attempt.retry_blocked and response.status in (429, 503):

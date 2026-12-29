@@ -119,6 +119,8 @@ class Request:
             :attr:`RequestRetryConfig.methods <recadero.config.models.RequestRetryConfig.methods>`
         priority (int): Lower integers go first, with ties in scheduling order. Admission rejects
             booleans and non-integers and preserves the priority during a delay.
+        same_origin_redirects (bool): Follow GET redirects only to the same scheme, host and
+            effective port. Overrides allow_redirects and checks each hop before sending.
         stateless (bool): Use a cookie-free session. Custom sessions must also honor this flag.
         middleware (RequestMiddleware | None): A request-specific middleware, run after the
             registered middleware and before the transport. Captured from the freshly built
@@ -162,6 +164,7 @@ class Request:
     delay: float | None = None
     retryable: bool | None = None
     priority: int = 0
+    same_origin_redirects: bool = False
     stateless: bool = False
     middleware: "_middleware.RequestMiddleware | None" = field(default=None, repr=False)
     callback: Callable[..., Awaitable[Any]] | None = None

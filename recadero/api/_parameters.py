@@ -6,15 +6,22 @@ import inspect
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from enum import Enum
+from types import UnionType
 from typing import (
     Annotated,
     Any,
     TypeVar,
+    Union,
     get_args,
     get_origin,
     get_type_hints,
 )
 from urllib.parse import quote
+from uuid import UUID
+
+from multidict import MultiDict
 
 from recadero import File
 
@@ -27,12 +34,45 @@ _RESERVED = {"account", "request", "response", "result", "exc", "schedule", "sch
 _FORBID = {"authorization", "proxy-authorization", "host", "cookie", "content-length", "transfer-encoding"}
 
 
+def optional_type(tp: Any) -> Any:
+    args = get_args(tp)
+    if get_origin(tp) in (Union, UnionType) and len(args) == _OPTIONAL_ARITY and type(None) in args:
+        return next(t for t in args if t is not type(None))
+    return tp
+
+
 def scalar(tp: Any) -> bool:
-    return tp in (str, int) or (
-        type(None) in get_args(tp)
-        and len(get_args(tp)) == _OPTIONAL_ARITY
-        and all(t in (str, int, type(None)) for t in get_args(tp))
-    )
+    return tp in (str, int, bool, float, date, datetime, UUID) or (isinstance(tp, type) and issubclass(tp, Enum))
+
+
+def value_type(tp: Any) -> Any:
+    inner = optional_type(tp)
+    if get_origin(inner) is list:
+        return get_args(inner)[0] if get_args(inner) else None
+    return inner
+
+
+def wire_value(raw: Any) -> str | int | float:
+    if isinstance(raw, Enum):
+        raw = raw.value
+    if isinstance(raw, bool):
+        return "true" if raw else "false"
+    if isinstance(raw, date):
+        return raw.isoformat()
+    if isinstance(raw, UUID):
+        return str(raw)
+    if isinstance(raw, (str, int, float)):
+        return raw
+    raise TypeError("expected a scalar from codec.dump")
+
+
+def matches(value: Any, tp: Any) -> bool:
+    if value is None:
+        return optional_type(tp) is not tp
+    if get_origin(optional_type(tp)) is list:
+        return isinstance(value, list) and all(matches(v, value_type(tp)) for v in value)
+    expected = optional_type(tp)
+    return type(value) is expected or (type(value) is int and expected is float)
 
 
 def concrete(tp: Any) -> bool:
@@ -46,7 +86,7 @@ def flat_form(tp: Any) -> bool:
         if not isinstance(tp, type):
             return False
         fields = get_type_hints(tp)
-        return bool(fields) and all(scalar(t) for t in fields.values())
+        return bool(fields) and all(scalar(optional_type(t)) for t in fields.values())
     except Exception:
         return False
 
@@ -54,17 +94,20 @@ def flat_form(tp: Any) -> bool:
 @dataclass(repr=False)
 class _Parts:
     path: dict[str, str] = field(default_factory=dict)
-    params: dict[str, str | int | float] = field(default_factory=dict)
-    hidden: dict[str, str | int] = field(default_factory=dict)
+    params: MultiDict[str | int | float] = field(default_factory=MultiDict[str | int | float])
+    hidden: MultiDict[str | int | float] = field(default_factory=MultiDict[str | int | float])
     headers: dict[str, str] = field(default_factory=dict)
     files: dict[str, File] = field(default_factory=dict)
     body: Any = None
     form: dict[str, str] | None = None
 
     def segment(self, f: _Field, value: Any) -> None:
-        if type(value) is not f.tp or str(value) in ("", ".", ".."):
+        if not matches(value, f.tp) or value in ("", ".", ".."):
             raise ValueError
-        self.path[f.name] = quote(str(value), safe="")
+        text = str(wire_value(f.codec.dump(value, f.tp)))
+        if text in ("", ".", ".."):
+            raise ValueError
+        self.path[f.name] = quote(text, safe="")
 
     def json(self, f: _Field, value: Any) -> None:
         self.body = f.codec.dump(value, f.tp)
@@ -72,10 +115,10 @@ class _Parts:
     def form_fields(self, f: _Field, value: Any) -> None:
         data = f.codec.dump(value, f.tp)
         if not isinstance(data, Mapping) or any(
-            type(a) is not str or type(b) not in (str, int, type(None)) for a, b in data.items()
+            type(a) is not str or (b is not None and not scalar(type(b))) for a, b in data.items()
         ):
             raise ValueError
-        self.form = {a: str(b) for a, b in data.items() if b is not None}
+        self.form = {a: str(wire_value(b)) for a, b in data.items() if b is not None}
 
     def file(self, f: _Field, value: Any) -> None:
         if not isinstance(value, File) or type(value.value) is not bytes:
@@ -86,10 +129,14 @@ class _Parts:
         self.headers[f.wire] = str(value)
 
     def query(self, f: _Field, value: Any) -> None:
-        self.params[f.wire] = value
-
-    def secret(self, f: _Field, value: Any) -> None:
-        self.hidden[f.wire] = value
+        target = self.hidden if f.query.secret else self.params
+        values = value if isinstance(value, list) else [value]
+        items = [wire_value(f.codec.dump(v, value_type(f.tp))) for v in values]
+        if f.query.csv and items:
+            target.add(f.wire, ",".join(map(str, items)))
+        else:
+            for item in items:
+                target.add(f.wire, item)
 
 
 @dataclass(frozen=True)
@@ -100,10 +147,11 @@ class _Field:
     codec: Codec
     write: Callable[[_Parts, _Field, Any], None]
     is_scalar: bool
+    query: Query = field(default_factory=Query)
 
     def apply(self, parts: _Parts, value: Any) -> None:
         if self.is_scalar:
-            if type(value) is not self.tp and type(value) not in get_args(self.tp):
+            if not matches(value, self.tp):
                 raise ValueError
             if value is None:
                 return
@@ -111,7 +159,7 @@ class _Field:
 
 
 def _validate_field(
-    name: str, p: inspect.Parameter, hints: dict[str, Any], path: list[str], codec: Codec
+    name: str, p: inspect.Parameter, hints: dict[str, Any], path: set[str], codec: Codec
 ) -> tuple[str, _Field]:
     k = p.name
     if k not in hints or k in _RESERVED or p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL):
@@ -123,8 +171,8 @@ def _validate_field(
     if len(marks) > 1 or not concrete(tp):
         raise TypeError(f"{name}: {k}")
     mark = marks[0] if marks else None
-    if "{" + k + "}" in path:
-        if marks or tp not in (str, int) or p.default in (None, "", ".", ".."):
+    if k in path:
+        if marks or not scalar(tp) or p.default in (None, "", ".", ".."):
             raise TypeError(f"{name}: {k}")
         return "path", _Field(k, k, tp, codec, _Parts.segment, is_scalar=False)
     if tp is File and not marks:
@@ -137,32 +185,44 @@ def _validate_field(
 
 
 def _scalar_field(name: str, k: str, tp: Any, mark: Any, codec: Codec) -> tuple[str, _Field]:
-    if not scalar(tp):
-        raise TypeError(f"{name}: {k}")
     if isinstance(mark, Header):
         wire = mark.name
-        if not isinstance(wire, str) or not re.fullmatch("[a-zA-Z0-9-]+", wire) or wire.lower() in _FORBID:
+        if (
+            optional_type(tp) not in (str, int)
+            or not isinstance(wire, str)
+            or not re.fullmatch("[a-zA-Z0-9-]+", wire)
+            or wire.lower() in _FORBID
+        ):
             raise TypeError(f"{name}: {k}")
         return "header", _Field(k, wire, tp, codec, _Parts.header, is_scalar=True)
-    if not isinstance(mark, Query) or type(mark.secret) is not bool:
+    if mark is None:
+        mark = Query()
+    if (
+        not isinstance(mark, Query)
+        or not scalar(value_type(tp))
+        or type(mark.secret) is not bool
+        or type(mark.csv) is not bool
+        or (mark.name is not None and not isinstance(mark.name, str))
+    ):
         raise TypeError(f"{name}: {k}")
     wire = k if mark.name is None else mark.name
-    if not isinstance(wire, str) or not re.fullmatch(_NAME, wire):
-        raise TypeError(f"{name}: {k}")
-    return "query", _Field(k, wire, tp, codec, _Parts.secret if mark.secret else _Parts.query, is_scalar=True)
+    return "query", _Field(k, wire, tp, codec, _Parts.query, is_scalar=True, query=mark)
 
 
-def _check_path(name: str, template: str, params: list[inspect.Parameter]) -> list[str]:
+def _check_path(name: str, template: str, params: list[inspect.Parameter]) -> set[str]:
     if not isinstance(template, str):
         raise TypeError(f"{name}: path")
-    path = template.split("/")
-    for segment in path:
+    path = set()
+    for segment in template.removesuffix("/").split("/"):
         if re.fullmatch(_LIT, segment):
             continue
-        if not re.fullmatch(r"\{" + _NAME + r"\}", segment):
+        match = re.fullmatch(r"\{(" + _NAME + r")\}(?:\." + _LIT + r")?", segment)
+        if not match:
             raise TypeError(f"{name}: path")
-        if segment[1:-1] not in {p.name for p in params}:
-            raise TypeError(f"{name}: {segment[1:-1]}")
+        key = match[1]
+        if key not in {p.name for p in params}:
+            raise TypeError(f"{name}: {key}")
+        path.add(key)
     return path
 
 
@@ -177,7 +237,7 @@ def compile_fields(
         kind, plan = _validate_field(name, p, hints, path, codec)
         if kind in {"file", "form", "json"}:
             if (
-                verb != "POST"
+                verb not in {"POST", "PUT", "PATCH"}
                 or "json" in prior
                 or (kind == "json" and prior & {"file", "form"})
                 or (kind == "form" and "form" in prior)
@@ -185,7 +245,7 @@ def compile_fields(
                 raise TypeError(f"{name}: {p.name}")
             if kind != "file":
                 prepare(name, p.name, codec, plan.tp)
-        elif p.default is not p.empty and type(p.default) is not plan.tp and type(p.default) not in get_args(plan.tp):
+        elif p.default is not p.empty and not matches(p.default, plan.tp):
             raise TypeError(f"{name}: {p.name}")
         ident = (kind, plan.wire.lower() if kind == "header" else plan.wire)
         if ident in seen:
@@ -201,11 +261,8 @@ def prepare(name: str, label: str, codec: Codec, tp: Any) -> None:
     if hook is not None:
         try:
             hook(tp)
-        except Exception:
-            pass
-        else:
-            return
-        raise TypeError(f"{name}: {label}")
+        except Exception as exc:
+            raise TypeError(f"{name}: {label}") from exc
 
 
 def result_type(name: str, hints: dict[str, Any], codec: Codec) -> tuple[Any, bool]:

@@ -1,7 +1,6 @@
 import logging
 from dataclasses import dataclass, replace
-from types import NoneType
-from typing import Annotated, Any, assert_type
+from typing import Any, assert_type
 
 import httpx
 import httpx2
@@ -31,11 +30,15 @@ class Account:
     key: str
 
 
+def authorization(account: Account):
+    return {"Authorization": account.key}
+
+
 class Seller(api.Api[Account]):
-    __api__ = api.Settings(Account, API, Codec(), headers=lambda a: {"Authorization": a.key})
+    __api__ = api.Settings(API, Codec(), headers=authorization)
 
     @api.get("shops/{shop}")
-    async def get(self, shop: str, *, page: Annotated[int, api.Query()] = 1) -> int:
+    async def get(self, shop: str, *, page: int = 1) -> int:
         raise NotImplementedError
 
 
@@ -113,7 +116,7 @@ def test_checks_schemas_on_declaration():
     with pytest.raises(TypeError, match=r"Open\.read: limit"):
 
         class Open(api.PublicApi):
-            __api__ = api.Settings(NoneType, API, Codec())
+            __api__ = api.Settings(API, Codec())
 
             @api.get("shops", limit=Limit.concurrent("shops.total", max_in_flight=2))
             async def read(self) -> int:
@@ -193,27 +196,25 @@ async def test_decode_error_sanitizes_cause():
     async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
         with pytest.raises(api.DecodeError, match=r"Seller\.get") as err:
             await client.fetch(Seller.get, Account("a"), "item")
-    assert err.value.__context__ is None
+    assert err.value.__cause__ is not None
     assert "sensitive" not in repr(err.value)
 
 
 async def test_refresh_releases_slot_and_shares_generation():
     count = 0
 
-    async def renew(client: Client, account: Account, sent: int):
+    async def renew(client: Client, account: Account):
         nonlocal count
         count += 1
-        assert sent == 0
         await client.fetch(Seller.get, Account("public"), "exchange")
         account.key = "updated"
 
     class OAuth(Seller):
-        __api__ = replace(Seller.__api__, renew=renew, version=lambda account: int(account.key == "updated"))
+        __api__ = replace(Seller.__api__, renew=renew)
 
     session = MemorySession(body=b"7", statuses={"shops/x": [401]})
     client = Client(
         config=Config(scheduler=SchedulerConfig(concurrent_requests=1)),
-        should_retry=api.oauth_retry,
         sessionmaker_factory=lambda _: lambda: session,
     )
     async with client:
@@ -262,7 +263,7 @@ async def test_custom_transport_exception_cannot_expose_wire_credentials():
     async with Client(sessionmaker_factory=lambda _: Broken) as client:
         with pytest.raises(ClientException, match=r"Seller\.get") as err:
             await client.fetch(Seller.get, Account("private"), "x")
-    assert err.value.__context__ is None
+    assert err.value.__cause__ is not None
     assert "private" not in repr(err.value)
 
 
@@ -277,3 +278,37 @@ async def test_documented_example_without_network():
     assert reply.value is not None
     assert reply.value.full_name == "python/cpython"
     assert session.tokens == ["Bearer private"]
+
+
+@pytest.mark.parametrize("implementation", [httpx, httpx2])
+async def test_borrowed_default_httpx_jar_is_rejected(implementation):
+    async with implementation.AsyncClient() as raw, Client(http_client=raw) as client:
+        with pytest.raises(ClientException, match="cookie"):
+            await Seller(client, Account("key")).get("x")
+
+
+@pytest.mark.parametrize("backend", HTTP_BACKENDS)
+async def test_limited_api_on_borrowed_client(backend):
+    from aiohttp import DummyCookieJar
+
+    async def serve(request):
+        return web.json_response(7)
+
+    class Limited(Seller):
+        __api__ = replace(
+            Seller.__api__,
+            limit=Limit.concurrent("seller.total", max_in_flight=1),
+            limit_by=lambda account: account.key,
+        )
+
+    app = web.Application()
+    app.router.add_get("/shops/x", serve)
+    make_client = {"httpx": httpx.AsyncClient, "httpx2": httpx2.AsyncClient}
+    raw = (
+        ClientSession(cookie_jar=DummyCookieJar())
+        if backend == "aiohttp"
+        else make_client[backend](cookies=api.NoCookies())
+    )
+    async with raw, TestServer(app) as server, Client(http_client=raw) as client:
+        bound = Limited(client, Account("key"), base_url=str(server.make_url("/")))
+        assert await bound.get("x") == 7

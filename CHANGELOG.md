@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Declare account-bound endpoints with `recadero.api`. Bound methods support `await`, and class-level factories work with `fetch`, `schedule` and registered callbacks. The scheduler applies request-specific middleware on every attempt. Typed requests use cookie-free sessions.
+- Declare account-bound endpoints with `recadero.api`. Bound methods support `await`, and class-level factories work with `fetch`, `schedule` and registered callbacks. The scheduler applies request-specific middleware on every attempt. Typed requests use cookie-free sessions. GET follows same-origin redirects. Set `renew` to share token refresh after a 401 across concurrent bound calls.
 
 ## 0.20.0 (2026-12-29)
 

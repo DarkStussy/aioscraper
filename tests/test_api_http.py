@@ -1,0 +1,214 @@
+import asyncio
+from collections import Counter
+from dataclasses import replace
+from typing import Annotated
+
+import pytest
+from aiohttp import ClientSession, DummyCookieJar, web
+from aiohttp.test_utils import TestServer
+
+from recadero import Client, api
+from recadero.config import Config, HttpBackend, SchedulerConfig, SessionConfig
+from recadero.exceptions import ClientException
+from tests.conftest import HTTP_BACKENDS
+from tests.helpers import wait_for
+from tests.test_api import Account, Codec, Seller
+from tests.test_calls import NO_RETRIES, MemorySession
+
+
+def config(backend, *, trust_env=False):
+    return Config(
+        session=SessionConfig(http_backend=HttpBackend(backend), trust_env=trust_env, retry=NO_RETRIES),
+        scheduler=SchedulerConfig(concurrent_requests=24),
+    )
+
+
+class Store(Seller):
+    @api.post("shops")
+    async def create(self) -> int:
+        raise NotImplementedError
+
+    @api.put("shops")
+    async def put(self) -> int:
+        raise NotImplementedError
+
+    @api.patch("shops")
+    async def patch(self) -> int:
+        raise NotImplementedError
+
+    @api.delete("shops")
+    async def delete(self) -> int:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("backend", HTTP_BACKENDS)
+async def test_twenty_concurrent_401_share_one_renewal_across_instances_and_verbs(backend):
+    requests = Counter()
+    renewals = []
+    ready = asyncio.Event()
+    account = Account("expired")
+
+    async def serve(request):
+        token = request.headers["Authorization"]
+        requests[token, request.method] += 1
+        if token == account.key and not renewals:
+            if sum(requests.values()) == 20:
+                ready.set()
+            await ready.wait()
+            return web.json_response({}, status=401)
+        return web.json_response(7)
+
+    async def renew(client: Client, user: Account):
+        renewals.append(user)
+        user.key = "fresh"
+
+    class OAuth(Store):
+        __api__ = replace(Store.__api__, renew=renew)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", serve)
+    async with TestServer(app) as server, Client(config=config(backend)) as client:
+        calls = []
+        for _ in range(4):
+            seller = OAuth(client, account, base_url=str(server.make_url("/")))
+            calls.extend([seller.get("x"), seller.create(), seller.put(), seller.patch(), seller.delete()])
+        assert await asyncio.wait_for(asyncio.gather(*calls), 15) == [7] * 20
+    assert renewals == [account]
+    assert requests == Counter(
+        {(t, v): 4 for t in ("fresh", "expired") for v in ("GET", "POST", "PUT", "PATCH", "DELETE")}
+    )
+
+
+async def test_cancelled_waiter_does_not_cancel_refresh():
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    users = []
+
+    async def renew(client: Client, user: Account):
+        users.append(user)
+        started.set()
+        await resume.wait()
+        user.key = "fresh"
+
+    class OAuth(Store):
+        __api__ = replace(Store.__api__, renew=renew)
+
+    session = MemorySession(body=b"7", statuses={"shops": [401, 401]})
+    account = Account("stale")
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        store = OAuth(client, account)
+        task = asyncio.create_task(store.put())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        other = asyncio.create_task(store.delete())
+        await wait_for(lambda: len(session.sent) == 2)
+        resume.set()
+        assert await other == 7
+    assert users == [account]
+    assert session.tokens == ["stale", "stale", "fresh"]
+
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_refresh_failure_and_second_401_stop(fail):
+    async def renew(client: Client, user: Account):
+        if fail:
+            raise OSError("exchange failed")
+        user.key = "fresh"
+
+    class OAuth(Store):
+        __api__ = replace(Store.__api__, renew=renew)
+
+    session = MemorySession(body=b"7", statuses={"shops": [401, 401]})
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        if fail:
+            with pytest.raises(RuntimeError, match=r"OAuth\.patch") as error:
+                await OAuth(client, Account("old")).patch()
+            assert isinstance(error.value.__cause__, OSError)
+            assert session.tokens == ["old"]
+        else:
+            with pytest.raises(api.ApiError) as err:
+                await OAuth(client, Account("old")).patch()
+            assert err.value.status_code == 401
+            assert session.tokens == ["old", "fresh"]
+
+
+@pytest.mark.parametrize("backend", HTTP_BACKENDS)
+async def test_get_follows_only_same_origin(backend):
+    seen = []
+
+    async def foreign(request):
+        seen.append("foreign")
+        return web.json_response(0)
+
+    async def serve(request):
+        seen.append((request.path_qs, request.headers["Authorization"]))
+        if request.path == "/final":
+            return web.json_response(7)
+        target = {
+            "/shops/start": "../next?x=2",
+            "/next": str(server.make_url("/final")),
+            "/shops/cross": str(other.make_url("/")),
+            "/shops/user": "http://name@" + request.host + "/final",
+            "/shops/bad": "http://[",
+            "/shops/loop": "/shops/loop",
+            "/shops": "/final",
+        }[request.path]
+        return web.Response(status=307, headers={"Location": target})
+
+    app, remote = web.Application(), web.Application()
+    app.router.add_route("*", "/{tail:.*}", serve)
+    remote.router.add_get("/", foreign)
+    async with TestServer(remote) as other, TestServer(app) as server, Client(config=config(backend)) as client:
+        store = Store(client, Account("session-key"), base_url=str(server.make_url("/")))
+        assert await store.get("start") == 7
+        assert seen == [(p, "session-key") for p in ("/shops/start?page=1", "/next?x=2", "/final")]
+        for item in ("cross", "user", "bad"):
+            with pytest.raises(api.ApiError) as blocked:
+                await store.get(item)
+            assert blocked.value.status_code == 307
+        with pytest.raises(api.ApiError):
+            await store.create()
+        with pytest.raises(ClientException):
+            await store.get("loop")
+    assert "foreign" not in seen
+
+
+class Public(api.PublicApi):
+    __api__ = api.Settings("http://origin.invalid", Codec())
+
+    @api.get("public")
+    async def read(self, token: Annotated[str, api.Query("key", secret=True)]) -> int:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("backend", [*HTTP_BACKENDS, "borrowed"])
+async def test_trust_env_uses_proxy_without_netrc(backend, monkeypatch, tmp_path):
+    seen = []
+
+    async def proxy(request):
+        seen.append(
+            (request.raw_path, request.headers.get("Authorization"), request.headers.get("Proxy-Authorization"))
+        )
+        return web.json_response(7)
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", proxy)
+    netrc = tmp_path / ".netrc"
+    netrc.write_text("machine origin.invalid login alice password test\nmachine 127.0.0.1 login bob password test\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    for key in ("HTTP_PROXY", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    async with TestServer(app) as server:
+        monkeypatch.setenv("http_proxy", str(server.make_url("/")))
+        if backend == "borrowed":
+            async with ClientSession(trust_env=True, cookie_jar=DummyCookieJar()) as raw:
+                async with Client(http_client=raw) as client:
+                    assert await Public(client).read("abc") == 7
+                assert not raw.closed
+        else:
+            async with Client(config=config(backend, trust_env=True)) as client:
+                assert await Public(client).read("abc") == 7
+    assert seen == [("http://origin.invalid/public?key=abc", None, None)]

@@ -19,12 +19,9 @@ from urllib.parse import urlsplit
 from multidict import MultiMapping
 
 from recadero import Client, Limit
-from recadero.exceptions import (
-    HTTPException,
-)
+from recadero.exceptions import HTTPException
 
 A = TypeVar("A")
-
 T = TypeVar("T")
 
 
@@ -44,6 +41,7 @@ class Header:
 class Query:
     name: str | None = None
     secret: bool = False
+    csv: bool = False
 
 
 class _Body: ...
@@ -67,23 +65,26 @@ class Reply(Generic[T]):
 class Problem(Exception):
     """Safe provider details. Raise from unwrap or return from error."""
 
-    code: int | None = None
+    code: str | int | float | None = None
     retry_after: int | None = None
 
 
 class ApiError(HTTPException):
     problem: Problem
-    renew_allowed = False
+    code: str | int | float | None
+    body: Any
 
 
-class DecodeError(ValueError): ...
+class DecodeError(ValueError):
+    def __init__(self, method: str, field: str):
+        self.method, self.field = method, field
+        super().__init__(f"{method}: {field}")
 
 
 @dataclass(frozen=True, repr=False)
 class Settings(Generic[A]):
     """Per-class configuration. Credentials are computed synchronously on every build."""
 
-    account: type[A]
     base_url: str
     codec: Codec
     headers: Callable[[A], Mapping[str, str]] | None = None
@@ -92,49 +93,50 @@ class Settings(Generic[A]):
     limit_by: Callable[[A], str | int] | None = None
     unwrap: Callable[[Any], Any] | None = None
     error: Callable[[int, Any], Problem] | None = None
-    version: Callable[[A], int] | None = None
-    renew: Callable[[Client, A, int], Awaitable[None]] | None = None
+    renew: Callable[[Client, A], Awaitable[None]] | None = None
 
 
-def check_account(spec: Settings[Any], account: Any, name: str) -> None:
-    if type(account) is not spec.account:
+def check_account(expected: type, account: Any, name: str) -> None:
+    if not isinstance(account, expected):
         raise TypeError(f"{name}: account")
 
 
-def valid_hook(spec: Settings[Any], key: str, fn: Any, n: int) -> bool:
+def valid_hook(expected: type, key: str, fn: Any, n: int) -> bool:
     try:
         sig = inspect.signature(fn)
         sig.bind(*([None] * n))
         if (key == "renew") != inspect.iscoroutinefunction(fn):
             return False
-        if key in ("headers", "auth_segment", "limit_by", "version", "renew"):
+        if key in ("headers", "auth_segment", "limit_by", "renew"):
             param = list(sig.parameters)[int(key == "renew")]
             tp = get_type_hints(fn).get(param)
-            return tp is None or tp is Any or issubclass(spec.account, tp)
+            return tp is None or tp is Any or issubclass(expected, tp)
     except Exception:
         return False
     return True
 
 
-def validate_settings(name: str, spec: Settings[Any]) -> None:
+def validate_url(name: str, base_url: str) -> None:
     try:
-        u = urlsplit(spec.base_url)
+        u = urlsplit(base_url)
         valid = (
             u.hostname
-            and (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1"))
+            and u.scheme in ("https", "http")
             and u.username is None
             and not u.query
             and not u.fragment
             and u.port != 0
-            and re.fullmatch(r"[A-Za-z0-9._:/-]+", spec.base_url)
-            and ".." not in u.path
+            and not re.search(r"[\s\\?#]", base_url)
+            and ".." not in u.path.split("/")
         )
-    except Exception:
+    except (TypeError, ValueError):
         valid = False
     if not valid:
         raise TypeError(f"{name}: base_url")
-    if (spec.version is None) != (spec.renew is None):
-        raise TypeError(f"{name}: renew / version")
+
+
+def validate_settings(name: str, spec: Settings[Any], expected: type) -> None:
+    validate_url(name, spec.base_url)
     for key, fn, n in [
         ("codec.load", getattr(spec.codec, "load", None), 2),
         ("codec.dump", getattr(spec.codec, "dump", None), 2),
@@ -143,12 +145,11 @@ def validate_settings(name: str, spec: Settings[Any]) -> None:
         ("limit_by", spec.limit_by, 1),
         ("unwrap", spec.unwrap, 1),
         ("error", spec.error, 2),
-        ("version", spec.version, 1),
-        ("renew", spec.renew, 3),
+        ("renew", spec.renew, 2),
     ]:
         if fn is None and not key.startswith("codec"):
             continue
-        if not valid_hook(spec, key, fn, n):
+        if not valid_hook(expected, key, fn, n):
             raise TypeError(f"{name}: {key} argument")
     if spec.limit is not None and (not isinstance(spec.limit, Limit) or not spec.limit_by):
         raise TypeError(f"{name}: limit / limit_by")

@@ -9,10 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from email.utils import format_datetime, parsedate_to_datetime
 from http import HTTPStatus
-from typing import (
-    Any,
-    get_args,
-)
+from typing import Any, get_args
 
 from multidict import CIMultiDict, CIMultiDictProxy
 
@@ -22,11 +19,13 @@ from recadero.exceptions import (
     HTTPException,
     RecaderoError,
     ResponseTooLarge,
+    TooManyRedirects,
     TransportError,
     UnsupportedRequestOption,
 )
 from recadero.types import RequestHandler
 
+from ._errors import Secrets, error_field
 from ._models import ApiError, DecodeError, Problem, Reply, Settings
 from ._parameters import _FORBID
 
@@ -44,7 +43,7 @@ class _Attempt:
     public_url: str
     target: str
     verb: str
-    version: int
+    secrets: Secrets
 
     async def __call__(self, call_next: RequestHandler, request: Request) -> Response | None:
         if (
@@ -60,7 +59,9 @@ class _Attempt:
         if any(h.lower() in _FORBID for h in headers) or any(h in headers for h in self.auth):
             raise ValueError(f"{self.name}: headers")
         headers.update(self.auth)
-        outgoing = replace(request, url=self.target, headers=headers, stateless=True)
+        outgoing = replace(
+            request, url=self.target, headers=headers, stateless=True, same_origin_redirects=self.verb == "GET"
+        )
         try:
             response = await call_next(outgoing)
             if response is None or response.url == self.public_url:
@@ -76,31 +77,47 @@ class _Attempt:
             )
             await safe.read()
         except HTTPException as raw:
-            problem = Problem()
-            if self.spec.error:
-                try:
-                    problem = self.spec.error(raw.status_code, json.loads(raw.message))
-                except Exception:
-                    problem = Problem()
-            error: Exception = failure(
-                self.name, request.method, raw.status_code, problem, raw.headers.get("Retry-After")
-            )
+            error: Exception = self.http_error(raw)
+            cause = self.secrets.cause(raw)
         except UnsupportedRequestOption:
             raise
         except ClientException as exc:
             error = clean_failure(self.name, request.method, exc)
+            cause = self.secrets.cause(exc)
         except RecaderoError:
-            # Limit errors and scheduler refusals must reach the retry policy unchanged.
             raise
-        except Exception:
+        except Exception as exc:
             error = ClientException(f"{self.name}: transport failed")
+            cause = self.secrets.cause(exc)
         else:
             return safe
-        raise error
+        raise error from cause
+
+    def http_error(self, raw: HTTPException) -> ApiError:
+        problem = Problem()
+        try:
+            data = json.loads(raw.message)
+        except ValueError:
+            data = raw.message
+        else:
+            if self.spec.error:
+                with suppress(Exception):
+                    problem = self.spec.error(raw.status_code, data)
+        return failure(self.name, self.verb, raw.status_code, problem, self.secrets, data, raw.headers)
 
 
-def failure(name: str, verb: str, status: int, problem: Problem, delay: str | None = None) -> ApiError:
-    headers = CIMultiDict[str]()
+def failure(
+    name: str,
+    verb: str,
+    status: int,
+    problem: Problem,
+    secrets: Secrets,
+    data: Any = None,
+    raw_headers: Mapping[str, str] | None = None,
+) -> ApiError:
+    body = secrets.clean(data)
+    headers = secrets.headers(raw_headers or {})
+    delay = headers.popall("Retry-After", [None])[0]
     if delay:
         try:
             seconds = float(delay)
@@ -112,31 +129,24 @@ def failure(name: str, verb: str, status: int, problem: Problem, delay: str | No
                 headers["Retry-After"] = str(seconds)
     if "Retry-After" not in headers and type(problem.retry_after) is int and problem.retry_after > 0:
         headers["Retry-After"] = str(problem.retry_after)
-    err = ApiError(name, verb, status, headers, "API error")
-    err.problem = Problem(
-        problem.code if type(problem.code) is int else None,
-        problem.retry_after if type(problem.retry_after) is int else None,
-    )
+    code = problem.code
+    if code is None and isinstance(body, dict):
+        code = body.get("code", body.get("error_code"))
+        if code is None and isinstance(body.get("error"), dict):
+            code = body["error"].get("code")
+    if type(code) not in (int, str, float):
+        code = None
+    code = secrets.clean(code)
+    message = body.get("message") if isinstance(body, dict) else body
+    err = ApiError(name, verb, status, headers, message if isinstance(message, str) and message else "API error")
+    err.code = code
+    err.body = body
+    err.problem = Problem(code, problem.retry_after)
     return err
 
 
-def oauth_retry(request: Request, exc: Exception, retries: int) -> bool | None:
-    """Opt in to one external exchange only after the scheduler authorizes replay."""
-    ctx = request.middleware
-    if (
-        isinstance(ctx, _Attempt)
-        and ctx.spec.renew
-        and ctx.verb == "GET"
-        and isinstance(exc, ApiError)
-        and exc.status_code == HTTPStatus.UNAUTHORIZED
-    ):
-        exc.renew_allowed = True
-        return False
-    return None
-
-
 def clean_failure(name: str, verb: str, exc: ClientException) -> ClientException:
-    if isinstance(exc, TransportError):
+    if isinstance(exc, (TransportError, TooManyRedirects)):
         return type(exc)(name, verb, "transport failed")
     if isinstance(exc, ResponseTooLarge):
         return ResponseTooLarge(name, verb, exc.limit)
@@ -144,18 +154,20 @@ def clean_failure(name: str, verb: str, exc: ClientException) -> ClientException
 
 
 async def parse_response(
-    response: Response, name: str, verb: str, spec: Settings[Any], inner: Any, *, with_meta: bool
+    response: Response, name: str, verb: str, spec: Settings[Any], inner: Any, secrets: Secrets, *, with_meta: bool
 ) -> Any:
     status = response.status
     if not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES and not (
         status == HTTPStatus.NOT_MODIFIED and with_meta and type(None) in get_args(inner)
     ):
-        raise failure(name, verb, status, Problem())
+        raise failure(name, verb, status, Problem(), secrets, raw_headers=response.headers)
     try:
         payload = await response.read()
     except ClientException as exc:
         error: Exception = clean_failure(name, verb, exc)
+        cause = secrets.cause(exc)
     else:
+        data: Any = None
         try:
             if status == HTTPStatus.NOT_MODIFIED or inner is type(None):
                 value = None
@@ -165,11 +177,14 @@ async def parse_response(
                 data = await response.json()
                 value = spec.codec.load(spec.unwrap(data) if spec.unwrap else data, inner)
         except Problem as e:
-            error = failure(name, verb, status, e)
-        except Exception:
-            error = DecodeError(f"{name}: response")
+            error = failure(name, verb, status, e, secrets, data, response.headers)
+            cause = secrets.cause(e)
+        except Exception as exc:
+            secrets = secrets.with_payload(data)
+            error = DecodeError(name, secrets.text(error_field(exc)))
+            cause = secrets.cause(exc)
         else:
             if with_meta:
                 return Reply(value, status, CIMultiDictProxy(CIMultiDict(response.headers.items())))
             return value
-    raise error
+    raise error from cause

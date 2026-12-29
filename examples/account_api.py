@@ -26,15 +26,18 @@ class Codec:
         raise ValueError("unexpected response")
 
     def dump(self, data: Any, tp: Any) -> Any:
-        raise TypeError("no request bodies on this API")
+        return data
+
+
+def headers(account: Account):
+    return {"Authorization": f"Bearer {account.token}"}
 
 
 class GitHub(api.Api[Account]):
     __api__ = api.Settings(
-        Account,
         "https://api.github.com",
         Codec(),
-        headers=lambda account: {"Authorization": f"Bearer {account.token}"},
+        headers=headers,
         limit=Limit.concurrent("github.total", max_in_flight=8),
         limit_by=lambda account: account.name,
     )

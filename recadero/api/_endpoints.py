@@ -6,6 +6,7 @@ import inspect
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
+from http import HTTPStatus
 from typing import (
     Any,
     Concatenate,
@@ -24,8 +25,10 @@ from urllib.parse import urlencode
 from recadero import Call, Client, Limit, LimitError, Response
 
 from ._dispatch import SafeRequest, _Attempt, parse_response
-from ._models import ApiError, Settings, check_account, validate_settings
+from ._errors import Secrets
+from ._models import ApiError, Settings, check_account, validate_settings, validate_url
 from ._parameters import _FORBID, _Parts, compile_fields, result_type
+from ._renew import Flight, flight
 
 A = TypeVar("A")
 P = ParamSpec("P")
@@ -49,10 +52,14 @@ class Api(Generic[A], metaclass=_ApiMeta):
     """An API instance owns one account and borrows its application's Client."""
 
     __api__: Settings[A]
+    __api_account__: type
     __api_endpoints__: dict[Any, Any]
 
-    def __init__(self, client: Client, account: A):
-        check_account(self.__api__, account, type(self).__name__)
+    def __init__(self, client: Client, account: A, *, base_url: str | None = None):
+        check_account(self.__api_account__, account, type(self).__name__)
+        if base_url is not None:
+            validate_url(type(self).__name__, base_url)
+        self.__base_url = base_url if base_url is not None else self.__api__.base_url
         self.__client = client
         self.__account = account
 
@@ -62,7 +69,7 @@ class Api(Generic[A], metaclass=_ApiMeta):
         super().__setattr__(key, value)
 
     def __api_bind__(self, factory: Callable[..., Call[Any]]) -> Bound[..., Any]:
-        return Bound(factory, self.__client, self.__account, type(self).__api__.renew)
+        return Bound(factory, self.__client, self.__account, type(self).__api__.renew, self.__base_url)
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
@@ -85,9 +92,10 @@ class Api(Generic[A], metaclass=_ApiMeta):
             ),
             None,
         )
-        if not isinstance(spec.account, type) or declared is not spec.account:
+        if not isinstance(declared, type) or declared is Any:
             raise TypeError(f"{name}: account")
-        validate_settings(name, spec)
+        cls.__api_account__ = declared
+        validate_settings(name, spec, declared)
         cls.__api_endpoints__ = {}
         limits = {spec.limit.name: spec.limit} if spec.limit else {}
         for key, ep in methods:
@@ -97,10 +105,10 @@ class Api(Generic[A], metaclass=_ApiMeta):
 
 
 class PublicApi(Api[None]):
-    """Base for endpoints without an account. Use Settings(NoneType, ...)."""
+    """Base for endpoints without an account. Pass just the client and optional base URL."""
 
-    def __init__(self, client: Client):
-        super().__init__(client, None)
+    def __init__(self, client: Client, *, base_url: str | None = None):
+        super().__init__(client, None, base_url=base_url)
 
 
 def _auth(spec: Settings[Any], account: Any, headers: Mapping[str, str]) -> dict[str, str]:
@@ -129,18 +137,31 @@ def _limits(spec: Settings[Any], account: Any, limit: Limit | None):
     return tuple(rule.by(owner) for rule in rules)
 
 
-def _target(spec: Settings[Any], account: Any, path: str, parts: _Parts) -> tuple[str, str]:
-    base = spec.base_url.rstrip("/")
+def _target(spec: Settings[Any], account: Any, path: str, parts: _Parts, base_url: str) -> tuple[str, str, str]:
+    base = base_url.rstrip("/")
     url = base + path
     target = url
+    segment = ""
     if spec.auth_segment:
         segment = spec.auth_segment(account)
         if not re.fullmatch(r"[a-zA-Z0-9_:-]+", segment):
             raise ValueError
         target = base + "/" + segment + path
     if parts.hidden:
-        target += "?" + urlencode(parts.hidden)
-    return url, target
+        target += "?" + urlencode(list(parts.hidden.items()))
+    return url, target, segment
+
+
+def _hints(fn: Callable[..., Any], name: str) -> dict[str, Any]:
+    try:
+        return get_type_hints(fn, include_extras=True)
+    except Exception as exc:
+        missing = getattr(exc, "name", None)
+        arg = next(
+            (k for k, v in fn.__annotations__.items() if missing and missing in str(v)),
+            "annotations",
+        )
+        raise TypeError(f"{name}: {arg}") from exc
 
 
 class Endpoint(Generic[P, T]):
@@ -165,40 +186,34 @@ class Endpoint(Generic[P, T]):
             not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         ):
             bad("self / async")
-        try:
-            hints = get_type_hints(self.fn, include_extras=True)
-        except Exception as exc:
-            missing = getattr(exc, "name", None)
-            bad(
-                next(
-                    (k for k, v in self.fn.__annotations__.items() if missing and missing in str(v)),
-                    "annotations",
-                )
-            )
-            return
+        hints = _hints(self.fn, name)
         params = list(sig.parameters.values())[1:]
         fields = compile_fields(name, self.verb, self.path, params, hints, spec.codec)
         inner, with_meta = result_type(name, hints, spec.codec)
 
-        def build(account: Any, /, *args: Any, **kw: Any) -> Call[T]:
-            check_account(spec, account, name)
+        def build_at(base_url: str, account: Any, /, *args: Any, **kw: Any) -> Call[T]:
+            check_account(cls.__api_account__, account, name)
             k = "arguments"
+            secrets = Secrets()
             try:
                 bound = sig.bind(None, *args, **kw)
                 bound.apply_defaults()
                 pieces = _Parts()
                 for param in fields:
                     k = param.name
-                    param.apply(pieces, bound.arguments[k])
+                    value = bound.arguments[k]
+                    if param.query.secret:
+                        values = value if isinstance(value, list) else [value]
+                        secrets = Secrets.collect({}, "", ((k, v) for v in values), None)
+                    param.apply(pieces, value)
                 headers = pieces.headers
                 k = "headers"
                 auth = _auth(spec, account, headers)
                 k = "limit_by"
                 limits = _limits(spec, account, self.limit)
                 k = "auth_segment"
-                url, target = _target(spec, account, "/" + self.path.format_map(pieces.path), pieces)
-                k = "version"
-                version = spec.version(account) if spec.version else 0
+                url, target, segment = _target(spec, account, "/" + self.path.format_map(pieces.path), pieces, base_url)
+                secrets = Secrets.collect(auth, segment, pieces.hidden.items(), pieces.form or pieces.body)
                 req = SafeRequest(
                     url,
                     params=pieces.params,
@@ -211,34 +226,37 @@ class Endpoint(Generic[P, T]):
                     json_data=pieces.body,
                     limit=limits,
                     retryable=False if self.verb != "GET" else None,
-                    middleware=_Attempt(name, spec, auth, url, target, self.verb, version),
+                    middleware=_Attempt(name, spec, auth, url, target, self.verb, secrets),
                 )
-            except LimitError:
-                build_error: Exception = LimitError(f"{name}: {k}")
-            except Exception:
-                build_error = ValueError(f"{name}: {k}")
+            except Exception as exc:
+                error = LimitError if isinstance(exc, LimitError) else ValueError
+                cause = secrets.cause(exc)
             else:
+
+                async def parse(response: Response) -> Any:
+                    return await parse_response(response, name, self.verb, spec, inner, secrets, with_meta=with_meta)
+
                 return Call(req, parse)
-            raise build_error
+            raise error(f"{name}: {k}") from cause
 
-        async def parse(response: Response) -> Any:
-            return await parse_response(response, name, self.verb, spec, inner, with_meta=with_meta)
+        def build(account: Any, /, *args: Any, **kw: Any) -> Call[T]:
+            return build_at(spec.base_url, account, *args, **kw)
 
-        build.__qualname__ = name
+        build_at.__qualname__ = build.__qualname__ = name
         # The scheduler inspects the runtime signature to inject callback arguments.
         factory: Any = build
         factory.__signature__ = sig.replace(
             parameters=[inspect.Parameter("account", inspect.Parameter.POSITIONAL_ONLY), *params]
         )
-        cls.__api_endpoints__[self] = build
+        cls.__api_endpoints__[self] = (build, build_at)
 
     @overload
     def __get__(self, obj: None, owner: type[Api[A]]) -> Callable[Concatenate[A, P], Call[T]]: ...
     @overload
     def __get__(self, obj: Api[Any], owner: type[Api[Any]]) -> Bound[P, T]: ...
     def __get__(self, obj: Any, owner: type[Api[Any]]) -> Any:
-        factory = owner.__api_endpoints__[self]
-        return factory if obj is None else obj.__api_bind__(factory)
+        factory, build_at = owner.__api_endpoints__[self]
+        return factory if obj is None else obj.__api_bind__(build_at)
 
 
 @dataclass(frozen=True, repr=False)
@@ -248,7 +266,8 @@ class Bound(Generic[P, T]):
     _factory: Callable[..., Call[T]]
     _client: Client
     _account: Any
-    _renew: Callable[[Client, Any, int], Awaitable[None]] | None
+    _renew: Callable[[Client, Any], Awaitable[None]] | None
+    _base_url: str
     _priority: int = 0
     _timeout: float | None = None
     _retryable: bool | None = None
@@ -265,14 +284,16 @@ class Bound(Generic[P, T]):
         )
 
     async def __call__(self, *args: P.args, **kwargs: P.kwargs) -> T:
-        last = 0
+        shared: Flight | None = None
+        secrets = Secrets()
 
         def build() -> Call[T]:
-            nonlocal last
-            call = self._factory(self._account, *args, **kwargs)
+            nonlocal shared, secrets
+            call = self._factory(self._base_url, self._account, *args, **kwargs)
             req = call.request
-            if isinstance(req.middleware, _Attempt):
-                last = req.middleware.version
+            if self._renew and isinstance(req.middleware, _Attempt):
+                shared = flight(self._client, self._account)
+                secrets = req.middleware.secrets
             req.timeout = self._timeout
             req.priority = self._priority
             if self._retryable is not None:
@@ -282,16 +303,15 @@ class Bound(Generic[P, T]):
         try:
             return await self._client.fetch(build)
         except ApiError as err:
-            renew = self._renew
-            if not renew or not err.renew_allowed:
+            if err.status_code != HTTPStatus.UNAUTHORIZED or not self._renew or not shared:
                 raise
         try:
-            await renew(self._client, self._account, last)
-        except Exception:
-            error = RuntimeError(f"{self._factory.__qualname__}: token refresh failed")
+            await shared.refresh(self._client, self._account, self._renew)
+        except Exception as exc:
+            cause = secrets.cause(exc)
         else:
             return await self._client.fetch(build)
-        raise error
+        raise RuntimeError(f"{self._factory.__qualname__}: token refresh failed") from cause
 
 
 class Decorator(Protocol):
@@ -309,4 +329,4 @@ class _Verb:
         return wrap
 
 
-get, post, delete = _Verb("GET"), _Verb("POST"), _Verb("DELETE")
+get, post, put, patch, delete = (_Verb(v) for v in ("GET", "POST", "PUT", "PATCH", "DELETE"))

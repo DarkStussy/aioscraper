@@ -169,7 +169,7 @@ Account-bound APIs
 ------------------
 
 The public names in ``recadero.api`` are ``Api``, ``PublicApi``, ``Settings``,
-``Codec``, ``get``, ``post``, ``delete``, ``Endpoint``, ``Bound``, ``Query``,
+``Codec``, ``get``, ``post``, ``put``, ``patch``, ``delete``, ``Endpoint``, ``Bound``, ``Query``,
 ``Header``, ``Body``, ``Form``, ``Reply``, ``Problem``, ``ApiError``,
-``DecodeError``, ``oauth_retry`` and ``NoCookies``.
+``DecodeError`` and ``NoCookies``.
 See :doc:`concepts/account-api` for declarations, error handling and session isolation.
