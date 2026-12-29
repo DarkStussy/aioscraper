@@ -7,8 +7,11 @@
 
 <p align="center">
   <a href="https://recadero.readthedocs.io/en/latest/installation.html"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-624BD3?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=27253B"></a>
+  <a href="https://pypi.org/project/recadero/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/recadero?label=PyPI&amp;color=624BD3&amp;style=flat-square&amp;logo=pypi&amp;logoColor=white&amp;labelColor=27253B"></a>
+  <a href="https://pypistats.org/packages/recadero"><img alt="Monthly PyPI downloads" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fshieldcn.dev%2Fpypi%2Fdm%2Frecadero.json&amp;query=%24.value&amp;label=Downloads&amp;color=624BD3&amp;style=flat-square&amp;logo=pypi&amp;logoColor=white&amp;labelColor=27253B"></a>
   <a href="https://github.com/darkstussy/recadero/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-624BD3?style=flat-square&amp;logo=opensourceinitiative&amp;logoColor=white&amp;labelColor=27253B"></a>
   <a href="https://github.com/darkstussy/recadero/actions/workflows/tests.yml"><img alt="Test status" src="https://img.shields.io/github/actions/workflow/status/darkstussy/recadero/tests.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=Tests&amp;labelColor=27253B"></a>
+  <a href="https://codecov.io/gh/darkstussy/recadero"><img alt="Code coverage" src="https://img.shields.io/codecov/c/github/darkstussy/recadero/main?label=Coverage&amp;style=flat-square&amp;logo=codecov&amp;logoColor=white&amp;labelColor=27253B"></a>
   <a href="https://recadero.readthedocs.io/en/latest/"><img alt="Documentation build" src="https://img.shields.io/readthedocs/recadero?style=flat-square&amp;logo=readthedocs&amp;logoColor=white&amp;label=Docs&amp;labelColor=27253B"></a>
 </p>
 
@@ -53,9 +56,7 @@ app = Recadero()
 @app.entrypoint
 async def fetch_repos(schedule_request: ScheduleRequest):
     for name in ("python/cpython", "django/django", "pallets/flask"):
-        await schedule_request(
-            Request(f"https://api.github.com/repos/{name}", callback=print_stars)
-        )
+        await schedule_request(Request(f"https://api.github.com/repos/{name}", callback=print_stars))
 
 
 async def print_stars(response: Response):
