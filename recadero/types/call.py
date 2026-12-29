@@ -1,8 +1,9 @@
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Generic, ParamSpec, Protocol, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, Generic, ParamSpec, Protocol, TypeVar
 
 from .session import Request, Response
 
+T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
 EndpointParams = ParamSpec("EndpointParams")
 
@@ -15,15 +16,15 @@ class Call(Generic[T_co]):
     """What an endpoint returns: one request and how to read its response.
 
     An endpoint is a regular function or method. It runs when the call is scheduled and again for
-    every attempt, so a retry gets the current token or signature. One case can send an older
-    request: with ``per_group``, when the endpoint keeps picking another rate limit group, the request
-    that waited for its turn in the group is sent.
+    every attempt, so a retry gets the current token or signature. With ``per_group``, if the
+    endpoint keeps changing groups, ``schedule`` sends the request that waited for its turn.
+    A ``fetch`` call fails if the endpoint changes the group key or HTTP method.
 
     Args:
         request (Request): The request to send. Handlers belong to the endpoint, so it cannot carry
             ``callback``, ``errback`` or ``cb_kwargs``.
-        parse (Callable[[Response], Awaitable[T]]): Turns the response into the result passed to the
-            handler. Runs after the middleware chain, and a failure in it can be retried.
+        parse (Callable[[Response], Awaitable[T]]): Turns the response into the value returned by
+            ``fetch`` or passed to the handler. Runs after middleware. A failure here can be retried.
 
     Raises:
         ValueError: The request has a ``callback``, an ``errback`` or ``cb_kwargs``.
@@ -43,6 +44,28 @@ class Call(Generic[T_co]):
                 f"A request inside a Call cannot have {', '.join(taken)}: "
                 "register handlers with on and on_error, and pass values as endpoint arguments or with using",
             )
+
+
+class Fetch(Protocol):
+    """Await a call on the run's scheduler and HTTP session.
+
+    Available in entrypoints and, with positive ``SchedulerConfig.concurrent_handlers``,
+    in buffered handlers and error handlers.
+    """
+
+    def __call__(
+        self,
+        endpoint: Callable[EndpointParams, Call[T]],
+        /,
+        *args: EndpointParams.args,
+        **kwargs: EndpointParams.kwargs,
+    ) -> Coroutine[Any, Any, T]:
+        """Return a coroutine that yields the parsed result or raises the final failure.
+
+        This call bypasses endpoint handlers. Use ``asyncio.timeout()`` to bound the entire
+        call, including admission and retries. Cancellation stops further attempts.
+        """
+        ...
 
 
 class Schedule(Protocol):

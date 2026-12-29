@@ -11,6 +11,12 @@ then ``httpx``, then ``httpx2``. To select a client, set
 ``SESSION_HTTP_BACKEND``, configure ``SessionConfig.http_backend`` or
 :ref:`pass an existing client <own-http-client>`.
 
+On a disconnect, Recadero handles the :ref:`retry decision <retry-config>`.
+Its ``aiohttp`` adapter intercepts disconnects before the HTTP client can
+silently send another PUT or DELETE. This also applies to a borrowed
+``ClientSession``. Its own middleware still runs and can explicitly issue
+additional requests.
+
 Request fields
 --------------
 

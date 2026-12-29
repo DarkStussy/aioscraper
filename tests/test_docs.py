@@ -8,6 +8,8 @@ from typing import Iterator, NamedTuple
 
 import pytest
 
+from examples.stars import main as run_batch
+from examples.stars import stars
 from recadero import run
 from tests.mocks import MockResponse, MockServer
 from tests.mocks.client import patch_aiohttp
@@ -131,18 +133,17 @@ def test_documentation_snippet_compiles(snippet: Snippet):
                 assert hasattr(module, name.name), f"{node.module} does not export {name.name}"
 
 
-def _example(path: str, tmp_path: Path, *blocks: int):
+def _example(path: str, tmp_path: Path, *blocks: int, name: str = "app"):
     snippets = [s for s in SNIPPETS if s.path == ROOT / path]
     script = tmp_path / "example.py"
     script.write_text("\n".join(snippets[i].source for i in blocks), encoding="utf-8")
-    return runpy.run_path(str(script))["app"]
+    return runpy.run_path(str(script))[name]
 
 
 @pytest.mark.parametrize(
     ("path", "blocks", "records"),
     [
-        ("README.md", (0,), 0),
-        ("docs/quickstart.rst", (0,), 3),
+        ("docs/application.rst", (0,), 3),
         ("docs/concepts/pipelines.rst", (0, 1), 2),
     ],
 )
@@ -153,7 +154,7 @@ async def test_repository_examples(path, blocks, records, tmp_path, monkeypatch,
     repos = ["python/cpython", "django/django", "pallets/flask"]
     async with MockServer(patch_aiohttp) as server:
         server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=503))
-        for name in repos[: records or 3]:
+        for name in repos[:records]:
             server.add(
                 f"https://api.github.com/repos/{name}",
                 handler=lambda _, repo=name: {"full_name": repo, "stargazers_count": 9},
@@ -165,10 +166,41 @@ async def test_repository_examples(path, blocks, records, tmp_path, monkeypatch,
     assert result.requests_retried == 1
     assert result.items_processed == records
     output = capsys.readouterr().out
-    if path == "docs/quickstart.rst":
+    if path == "docs/application.rst":
         assert "3/3 repositories, 27 stars" in output
-    elif path == "README.md":
-        assert set(output.splitlines()) == {f"{name} 9" for name in repos}
+
+
+async def test_quickstart_skips_missing_repo_and_counts_retried_result_once(monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    monkeypatch.setenv("SESSION_RETRY_BASE_DELAY", "0.001")
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=503))
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: {"stargazers_count": 9})
+        server.add("https://api.github.com/repos/django/django", handler=lambda _: MockResponse(status=404))
+        server.add("https://api.github.com/repos/pallets/flask", handler=lambda _: {"stargazers_count": 4})
+        await run_batch()
+        server.assert_all_routes_handled()
+
+    *lines, summary = capsys.readouterr().out.splitlines()
+    assert sorted(lines) == ["Skipped django/django", "pallets/flask 4", "python/cpython 9"]
+    assert summary == "2/3 repositories, 13 stars"
+
+
+async def test_middleware_example(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    client = _example("docs/concepts/middlewares.rst", tmp_path, 0, name="client")
+    url = "https://api.github.com/repos/python/cpython"
+
+    def check_headers(request):
+        assert request.headers["User-Agent"] == "catalog-sync"
+        return {"stargazers_count": 9}
+
+    async with MockServer(patch_aiohttp) as server:
+        server.add(url, handler=check_headers)
+        async with client:
+            assert await client.fetch(stars, "python/cpython") == 9
+        server.assert_all_routes_handled()
+    assert capsys.readouterr().out.splitlines() == [f"Sending {url}", f"Received 200 {url}"]
 
 
 async def test_errback_example(tmp_path, monkeypatch):
@@ -184,9 +216,22 @@ async def test_errback_example(tmp_path, monkeypatch):
     assert not result.all_requests_succeeded
 
 
-async def test_endpoint_example(tmp_path, monkeypatch, capsys):
+async def test_awaited_endpoint_example(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
-    app = _example("docs/concepts/endpoints.rst", tmp_path, 0)
+    main = _example("docs/concepts/endpoints.rst", tmp_path, 0, name="main")
+    async with MockServer(patch_aiohttp) as server:
+        server.add(
+            "https://api.github.com/repos/python/cpython",
+            handler=lambda _: {"full_name": "python/cpython", "stargazers_count": 9},
+        )
+        await main()
+        server.assert_all_routes_handled()
+    assert capsys.readouterr().out.strip() == "python/cpython 9"
+
+
+async def test_scheduled_endpoint_example(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    app = _example("docs/concepts/endpoints.rst", tmp_path, 0, 2)
     async with MockServer(patch_aiohttp) as server:
         server.add("https://api.github.com/repos/python/cpython", handler=lambda _: MockResponse(status=404))
         server.add(
@@ -200,3 +245,54 @@ async def test_endpoint_example(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "django/django 9" in output
     assert "Skipped python/cpython" in output
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+async def test_readme_client_example(batch, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    blocks = (0, 1) if batch else (0,)
+    main = _example("README.md", tmp_path, *blocks, name="main")
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: {"stargazers_count": 9})
+        if batch:
+            server.add("https://api.github.com/repos/django/django", handler=lambda _: {"stargazers_count": 5})
+            server.add("https://api.github.com/repos/pallets/flask", handler=lambda _: {"stargazers_count": 4})
+        await main()
+        server.assert_all_routes_handled()
+
+    lines = capsys.readouterr().out.splitlines()
+    if batch:
+        assert sorted(lines) == ["django/django 5", "pallets/flask 4", "python/cpython 9"]
+    else:
+        assert lines == ["9"]
+
+
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [((0,), "python/typeshed 2"), ((0, 1), "5 2")],
+    ids=["entrypoint", "handler"],
+)
+async def test_mixed_fetch_examples(blocks, expected, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    monkeypatch.setenv("SCHEDULER_CONCURRENT_REQUESTS", "1")
+    app = _example("docs/concepts/wiring.rst", tmp_path, *blocks)
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.github.com/repos/python/cpython", handler=lambda _: {"open_issues_count": 5})
+        server.add("https://api.github.com/repos/python/typeshed", handler=lambda _: {"open_issues_count": 2})
+        result = await run(app, install_signal_handlers=False)
+        server.assert_all_routes_handled()
+    assert result.ok
+    assert result.requests_started == result.requests_succeeded == 2
+    assert capsys.readouterr().out.strip() == expected
+
+
+async def test_each_client_example_skips_one_account_and_finishes_the_other(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_HTTP_BACKEND", "aiohttp")
+    main = _example("docs/concepts/client.rst", tmp_path, 0, 1, name="main")
+    async with MockServer(patch_aiohttp) as server:
+        server.add("https://api.example.com/accounts/north/items", handler=lambda _: MockResponse(status=401))
+        server.add("https://api.example.com/accounts/south/items", handler=lambda _: [{"id": 9}])
+        server.add("https://api.example.com/accounts/south/items", handler=lambda _: [])
+        await main()
+        server.assert_all_routes_handled()
+    assert sorted(capsys.readouterr().out.splitlines()) == ["Skipped north", "south [9]"]

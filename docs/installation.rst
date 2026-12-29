@@ -1,9 +1,16 @@
 Installation
 ============
 
-Recadero requires Python 3.11 or later and an HTTP client. Install
-Recadero from `PyPI <https://pypi.org/project/recadero/>`_ with the
-``aiohttp`` extra to run the :doc:`quickstart`.
+Recadero requires Python 3.11 or later and an HTTP client. The
+:doc:`quickstart` uses ``Client`` and ``each``, both new since 0.19.0.
+For this development version, run the following in the project directory.
+
+.. code-block:: bash
+
+   python -m pip install -e ".[aiohttp]"
+
+For a published release from `PyPI <https://pypi.org/project/recadero/>`_,
+install the package with your preferred HTTP client.
 
 .. code-block:: bash
 

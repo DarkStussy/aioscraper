@@ -54,7 +54,7 @@ class RetryPolicy:
         if not self._enabled or retries >= self._attempts:
             return None
 
-        if not self._is_retryable(request) or not self._triggers(request, exc, retries):
+        if not self.is_retryable(request) or not self._triggers(request, exc, retries):
             return None
 
         if retry_after := parse_retry_after(exc):
@@ -62,10 +62,10 @@ class RetryPolicy:
 
         return round(self._delay_factory(retries + 1), 6)
 
-    def _is_retryable(self, request: Request) -> bool:
+    def is_retryable(self, request: Request) -> bool:
         # a replayed non-idempotent request can duplicate a server-side effect
         if request.retryable is not None:
-            return request.retryable
+            return request.retryable is True
 
         return request.method.upper() in self._methods
 

@@ -2,22 +2,21 @@ Request middleware
 ==================
 
 Use request middleware to add headers, measure latency or inspect responses
-before callbacks or :doc:`endpoint handlers <endpoints>` run. Recadero calls
-each ``@app.middleware`` factory once at startup and supplies its
-:doc:`dependencies <wiring>` by name. The factory returns an async function
-that runs on each attempt, including retries.
+before an :doc:`endpoint parser <endpoints>` or callback runs. Register
+each factory with ``@client.middleware`` before entering the client. The
+factory runs once on entry and returns an async function that runs on
+each attempt, including retries.
 
 .. code-block:: python
 
-   from recadero import Recadero, Request, Response
+   from recadero import Client, Request, Response
    from recadero.exceptions import HTTPException
    from recadero.types import RequestHandler, RequestMiddleware
 
-   app = Recadero()
-   app.add_dependencies(client_name="catalog-sync")
+   client = Client()
 
 
-   @app.middleware
+   @client.middleware
    def log_requests() -> RequestMiddleware:
        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
            print("Sending", request.url)
@@ -33,11 +32,18 @@ that runs on each attempt, including retries.
        return middleware
 
 
-   @app.middleware
-   def identify_client(client_name: str) -> RequestMiddleware:
+   @client.middleware
+   def identify_client() -> RequestMiddleware:
        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
-           request.headers = {**(request.headers or {}), "User-Agent": client_name}
+           request.headers = {**(request.headers or {}), "User-Agent": "catalog-sync"}
            return await call_next(request)
+
+       return middleware
+
+Use ``async with client:`` to run calls through both middleware functions.
+In a :doc:`Recadero application </application>`, register the same factories
+with ``@app.middleware``. An application can also supply factory arguments
+as :doc:`dependencies <wiring>` by name.
 
 Execution order
 ---------------
@@ -50,12 +56,13 @@ the same functions in reverse order.
 - Call ``await call_next(request)`` to continue. You can read the response
   body before returning it to the caller. When streaming, remember that
   :ref:`a stream can only be consumed once <response-body>`.
-- HTTP statuses of ``400`` and above raise
+- HTTP statuses of ``400`` and above and blocked redirects on writes raise
   :class:`HTTPException <recadero.exceptions.HTTPException>`.
   Uncaught exceptions go through the :ref:`retry policy <retry-config>`
-  before reaching the errback.
-- Return a response to invoke the callback, or return ``None`` from the
-  outermost middleware to skip both the callback and the errback.
+  before reaching the caller or error handler.
+- Return a response to the parser or callback. If the outermost middleware
+  returns ``None``, ``fetch`` raises ``RecaderoError``. A scheduled request skips
+  both the callback and the errback.
 - For a :doc:`call to an endpoint <endpoints>`, ``parse`` runs after the whole
   chain, on the response it returned. Middleware never sees a ``parse`` failure.
   Setting ``callback``, ``errback`` or ``cb_kwargs`` on its request has no effect.
@@ -65,7 +72,7 @@ the same functions in reverse order.
 Paused groups
 -------------
 
-With :ref:`adaptive rate limiting <adaptive-rate-limiting>`, another request
+With group pauses enabled in fixed or adaptive mode, another request
 can receive a ``Retry-After`` while your middleware is still preparing a
 request for the same group. If the HTTP client has yet to receive the
 request, Recadero releases the scheduler slot and reruns the entire chain

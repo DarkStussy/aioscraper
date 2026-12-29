@@ -21,6 +21,7 @@ from recadero.holders import MiddlewareHolder
 from recadero.types import Request, RequestHandler, Response, ScheduleRequest
 from recadero.types.session import Attempt
 from tests.helpers import wait_and_settle, wait_for
+from tests.manager import make_manager
 from tests.mocks import MockRecadero, MockResponse, make_response
 
 # never over within a test: whatever is sent under it was let through
@@ -84,7 +85,7 @@ def _manager(
     for middleware in middlewares:
         holder(lambda middleware=middleware: middleware)
 
-    manager = RequestManager(
+    manager = make_manager(
         scheduler_config=SchedulerConfig(
             concurrent_requests=concurrent_requests,
             pending_requests=1,
@@ -97,9 +98,7 @@ def _manager(
             adaptive=AdaptiveRateLimitConfig(custom_trigger_statuses=(429,)),
         ),
         retry_config=retry,
-        shutdown_check_interval=0.01,
         sessionmaker=lambda: session,
-        dependencies={},
         middleware_holder=holder,
         stats=stats,
     )
@@ -126,18 +125,18 @@ async def test_a_pause_reaches_attempts_already_handed_to_the_scheduler():
     for i in range(4):
         await _send(manager, f"next-{i}")
 
-    await wait_for(lambda: manager._scheduler.pending_count == 1)
+    await wait_for(lambda: manager._pending.qsize() == 1)
     session.answer("first")
 
     group = manager._rate_limiter_manager._groups["api.test.com"]
-    await wait_and_settle(lambda: len(manager._scheduler) == 0 and group._queue.qsize() == 4)
+    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(group._queue) == 4)
 
     assert session.paths == ["first"]
     # held before their middlewares, which have nothing to do for them yet
     assert entered == ["first"]
     assert group.in_flight == 0
     # held back, they count against the admission limit again
-    assert manager._pending_slots.count == 4
+    assert manager._admission_slots.count == 4
 
     # the only scheduler slot is free for everyone else
     await manager.sender(Request("https://other.test.com/other"))
@@ -157,7 +156,7 @@ async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(group_co
 
     # the least urgent one gets into the scheduler ahead of the others
     await _send(manager, "last", priority=3)
-    await wait_for(lambda: manager._scheduler.pending_count == 1)
+    await wait_for(lambda: manager._pending.qsize() == 1)
     for path, priority in (("urgent-1", 1), ("middle", 2), ("urgent-2", 1)):
         await _send(manager, path, priority=priority)
 
@@ -170,8 +169,7 @@ async def test_held_attempts_are_sent_once_and_in_order_after_the_pause(group_co
     assert session.sent[1][1] - session.pushed_back_at >= 0.18
     assert (stats.requests_started, stats.requests_succeeded, stats.requests_failed) == (5, 4, 1)
     assert group.in_flight == 0
-    assert group._permits is None or group._permits._value == group_concurrency
-    assert manager._pending_slots.count == 0
+    assert manager._admission_slots.count == 0
     await manager.close()
 
 
@@ -211,12 +209,11 @@ async def _close(manager: RequestManager, session: PushbackSession):
     groups = tuple(manager._rate_limiter_manager._groups.values())
     await asyncio.wait_for(manager.close(), timeout=2.0)
 
-    assert manager._scheduler.closed
-    assert len(manager._scheduler) == 0
+    assert not manager._running
+    assert manager._pending.empty()
     assert session.closed
     for group in groups:
         assert group.in_flight == 0
-        assert group._permits is None or group._permits._value == group.concurrency
 
 
 async def _plain(call_next: RequestHandler, request: Request) -> Response | None:
@@ -256,7 +253,7 @@ HOLDING = pytest.mark.parametrize("body", [_plain, _swallowing, _in_a_task_group
 async def test_a_pause_reaches_an_attempt_inside_a_middleware(body: MiddlewareBody):
     session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
 
-    await wait_and_settle(lambda: len(manager._scheduler) == 0 and group._queue.qsize() == 1)
+    await wait_and_settle(lambda: not manager._running and manager._pending.empty() and len(group._queue) == 1)
 
     assert session.paths == ["first"]
     assert group.in_flight == 0
@@ -272,7 +269,7 @@ async def test_an_attempt_held_inside_a_middleware_is_sent_and_counted_once(body
 
     assert session.paths == ["first", "second"]
     assert (stats.requests_started, stats.requests_succeeded, stats.requests_failed) == (2, 1, 1)
-    assert manager._pending_slots.count == 0
+    assert manager._admission_slots.count == 0
     await _close(manager, session)
 
 
@@ -350,7 +347,7 @@ async def test_a_middleware_failing_as_it_unwinds_ends_the_attempt(body: Middlew
     assert session.paths == ["first"]
     assert (stats.requests_started, stats.requests_succeeded, stats.requests_failed) == (2, 0, 2)
     assert not group.active
-    assert manager._pending_slots.count == 0
+    assert manager._admission_slots.count == 0
     await _close(manager, session)
 
 
@@ -375,7 +372,7 @@ async def test_a_middleware_failing_as_it_unwinds_is_up_to_the_retry_policy():
     await _close(manager, session)
 
 
-@pytest.mark.parametrize("by", ["close", "job"])
+@pytest.mark.parametrize("by", ["close", "task"])
 async def test_a_cancellation_as_the_middlewares_unwind_is_not_taken_for_the_pause(by: str):
     unwinding = asyncio.Event()
     canceled: list[bool] = []
@@ -394,16 +391,15 @@ async def test_a_cancellation_as_the_middlewares_unwind_is_not_taken_for_the_pau
     session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
     await asyncio.wait_for(unwinding.wait(), timeout=2.0)
 
-    if by == "job":
-        (job,) = manager._scheduler
-        assert job._task is not None
-        job._task.cancel()
+    if by == "task":
+        (task,) = manager._running
+        task.cancel()
         await asyncio.wait_for(manager.wait(), timeout=2.0)
 
     await _close(manager, session)
 
     assert canceled == [True]
-    assert group._queue.qsize() <= group._stopping
+    assert not group._queue
     assert session.paths == ["first"]
 
 
@@ -419,14 +415,14 @@ async def test_an_interruption_as_the_middlewares_unwind_is_raised(interruption:
             raise interruption
 
     session, manager, group = await _hold_inside_a_middleware(body, FOREVER)
-    await wait_for(lambda: group._queue.qsize() == 1)
+    await wait_for(lambda: len(group._queue) == 1)
 
     # called directly: raised from a task, the first two would stop the event loop of the tests
     attempt = Attempt(priority=0, request=Request(f"{API}/third"), group_key="api.test.com")
     with pytest.raises(interruption):
         await manager._send_request(attempt)
 
-    assert group._queue.qsize() == 1
+    assert len(group._queue) == 1
     await _close(manager, session)
 
 
@@ -535,7 +531,7 @@ async def test_a_later_retry_after_extends_the_pause():
 
 
 def _configure(app: MockRecadero, *, retry: RequestRetryConfig):
-    # the interval has the worker asleep when the 429 lands, so that the pause comes before the sentinel
+    # Exercise shutdown with an outstanding dispatch interval and a server pause.
     rate_limit = RateLimitConfig(per_group=True, default_interval=0.05, adaptive=AdaptiveRateLimitConfig())
     app.config = Config(
         session=SessionConfig(retry=retry, rate_limit=rate_limit),

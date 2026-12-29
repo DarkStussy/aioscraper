@@ -414,24 +414,13 @@ class TestAdaptiveRateLimiterIntegration:
         await manager.close()
 
     @pytest.mark.asyncio
-    async def test_non_adaptive_mode_unchanged(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that without adaptive the pause between requests stays the same, failures or not."""
-        events: list[str | float] = []
-        test_task = asyncio.current_task()
-        real_sleep = asyncio.sleep
-
-        # The patch reaches every asyncio.sleep, the polling below included; the limiter sleeps in its own task.
-        # What it asks for is checked, not the time that passes: a sleep has no upper bound.
-        async def fake_sleep(delay: float):
-            if asyncio.current_task() is test_task:
-                await real_sleep(delay)
-                return
-
-            events.append(delay)
-            await real_sleep(0)
+    async def test_non_adaptive_mode_unchanged(self):
+        """A 503 leaves the configured interval and the actual spacing intact."""
+        events: list[tuple[str, float]] = []
 
         async def mock_schedule(attempt: Attempt):
-            events.append(attempt.request.url)
+            events.append((str(attempt.request.url), monotonic()))
+            attempt.release_permit()
             # a failure the adaptive strategy would slow down on
             manager.on_request_outcome(
                 RequestOutcome(
@@ -444,8 +433,6 @@ class TestAdaptiveRateLimiterIntegration:
                 ),
             )
 
-        monkeypatch.setattr("recadero.core.rate_limiter.asyncio.sleep", fake_sleep)
-
         config = RateLimitConfig(per_group=True, default_interval=0.05)
         manager: RateLimitManager = RateLimitManager(config, retry_config=RequestRetryConfig(), schedule=mock_schedule)
 
@@ -453,16 +440,11 @@ class TestAdaptiveRateLimiterIntegration:
             for i in range(3):
                 await manager(Attempt(priority=i, request=Request(url=f"https://example.com/{i}")))
 
-            await wait_for(lambda: len(events) >= 6)
-
-            assert events == [
-                "https://example.com/0",
-                0.05,
-                "https://example.com/1",
-                0.05,
-                "https://example.com/2",
-                0.05,
-            ]
+            await wait_for(lambda: len(events) == 3)
+            assert manager._groups["example.com"].interval == config.default_interval
+            assert [url for url, _ in events] == [f"https://example.com/{i}" for i in range(3)]
+            times = [t for _, t in events]
+            assert min(times[1] - times[0], times[2] - times[1]) >= config.default_interval - 0.001
         finally:
             await manager.close()
 
@@ -578,13 +560,13 @@ async def test_a_burst_of_429_pauses_the_group_and_backs_off_once(
     sent: list[float] = []
     failed: list[float] = []
     intervals: list[float] = []
-    set_intervals = RequestGroup.set_intervals
+    set_interval = RequestGroup.set_interval
 
-    def capture(self: RequestGroup, interval: float, cleanup_timeout: float):
+    def capture(self: RequestGroup, interval: float):
         intervals.append(interval)
-        set_intervals(self, interval, cleanup_timeout)
+        set_interval(self, interval)
 
-    monkeypatch.setattr(RequestGroup, "set_intervals", capture)
+    monkeypatch.setattr(RequestGroup, "set_interval", capture)
 
     async def handler(_: object) -> MockResponse:
         sent.append(monotonic())

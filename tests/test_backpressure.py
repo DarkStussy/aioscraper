@@ -8,7 +8,9 @@ from recadero.core.request_manager import RequestManager
 from recadero.core.session import BaseSession
 from recadero.holders import MiddlewareHolder
 from recadero.types import Request, ScheduleRequest
-from tests.test_request_manager import FakeSession, FixedStatusSession
+from tests.helpers import wait_and_settle
+from tests.manager import make_manager
+from tests.test_request_manager import FakeSession, FixedStatusSession, attempt
 
 
 def _manager(
@@ -19,20 +21,20 @@ def _manager(
     retry_config: RequestRetryConfig | None = None,
     rate_limit_config: RateLimitConfig | None = None,
     concurrent_requests: int = 64,
+    concurrent_handlers: int = 0,
     pending_requests: int = 1,
 ) -> RequestManager:
-    return RequestManager(
+    return make_manager(
         scheduler_config=SchedulerConfig(
             ready_queue_max_size=max_pending,
             concurrent_requests=concurrent_requests,
+            concurrent_handlers=concurrent_handlers,
             pending_requests=pending_requests,
         ),
-        rate_limit_config=rate_limit_config or RateLimitConfig(),
+        rate_limit_config=rate_limit_config,
         retry_config=retry_config or RequestRetryConfig(),
-        shutdown_check_interval=0.01,
         sessionmaker=session_factory,
-        dependencies={},
-        middleware_holder=middleware_holder or MiddlewareHolder(),
+        middleware_holder=middleware_holder,
     )
 
 
@@ -54,8 +56,8 @@ async def test_delayed_requests_count_towards_the_limit():
 
     await manager.sender(Request(url="https://api.test.com/1", delay=30.0))
 
-    assert len(manager._delayed_heap) == 1
-    assert manager._ready_queue.empty()
+    assert len(manager._queue.delayed) == 1
+    assert manager._queue.pop_ready() is None
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(manager.sender(Request(url="https://api.test.com/2")), timeout=0.1)
@@ -88,7 +90,7 @@ async def test_unlimited_by_default():
     for i in range(50):
         await asyncio.wait_for(manager.sender(Request(url=f"https://api.test.com/{i}")), timeout=1.0)
 
-    assert manager._ready_queue.qsize() == 50
+    assert len(manager._queue) == 50
 
     await manager.close()
 
@@ -114,8 +116,8 @@ async def test_retry_storm_does_not_deadlock():
 
     await asyncio.wait_for(manager.shutdown(), timeout=30.0)
 
-    assert manager._ready_queue.empty()
-    assert not manager._delayed_heap
+    assert not manager._queue
+    assert not manager._queue.delayed
 
     await manager.close()
 
@@ -198,12 +200,12 @@ async def test_resending_the_same_request_object_frees_both_slots():
 
     await manager.sender(request)
     await manager.sender(request)
-    assert manager._pending_slots.count == 2
+    assert manager._admission_slots.count == 2
 
     manager.start_listening()
     await asyncio.wait_for(manager.shutdown(), timeout=5.0)
 
-    assert manager._pending_slots.count == 0
+    assert manager._admission_slots.count == 0
 
     await manager.close()
 
@@ -213,9 +215,171 @@ async def test_job_sends_are_counted_although_they_do_not_wait():
     manager = _manager(max_pending=1)
 
     await manager._job_sender(Request(url="https://api.test.com/1", delay=30.0))
-    assert manager._pending_slots.count == 1
+    assert manager._admission_slots.count == 1
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(manager.sender(Request(url="https://api.test.com/2")), timeout=0.1)
 
     await manager.close()
+
+
+@pytest.mark.parametrize("per_group", [False, True])
+async def test_pending_requests_bound_the_fifo_and_pass_backpressure_to_the_producer(per_group: bool):
+    manager = _manager(
+        max_pending=1,
+        concurrent_requests=2,
+        pending_requests=2,
+        rate_limit_config=RateLimitConfig(per_group=per_group),
+    )
+    release = asyncio.Event()
+    started: list[int] = []
+
+    async def hold(index: int):
+        started.append(index)
+        await release.wait()
+
+    async def produce():
+        for i in range(10):
+            await manager.sender(Request("https://api.test.com", callback=hold, cb_kwargs={"index": i}))
+
+    manager.start_listening()
+    producer = asyncio.create_task(produce())
+    try:
+        # Two callbacks run, two attempts have left the priority queues, one waits for admission.
+        await wait_and_settle(lambda: len(started) == 2 and manager._pending.full())
+        assert not producer.done()
+        assert len(manager._running) == 2
+        assert manager._admission_slots.count == 1
+
+        # Both slots open together while the next put is blocked.
+        release.set()
+        async with asyncio.timeout(5):
+            await producer
+            await manager.wait()
+        assert started == list(range(10))
+        assert not manager._running
+        assert manager._pending.empty()
+        assert manager._admission_slots.count == 0
+    finally:
+        await manager.close()
+        await producer
+
+
+async def test_cancel_before_first_step_returns_the_permit_and_starts_the_next_attempt():
+    manager = _manager(max_pending=1, concurrent_requests=1)
+    released = asyncio.Event()
+    sent: list[str] = []
+
+    async def record(request: Request):
+        sent.append(request.url)
+
+    first = attempt(Request("https://api.test.com/first", callback=record))
+    first.permit_release = released.set
+    second = attempt(Request("https://api.test.com/second", callback=record))
+    await manager._schedule(first)
+    await manager._schedule(second)
+    (task,) = manager._running
+    task.cancel()
+
+    manager.start_listening()
+    try:
+        await asyncio.wait_for(manager.wait(), timeout=2.0)
+        assert released.is_set()
+        assert sent == [second.request.url]
+    finally:
+        await manager.close()
+
+
+async def test_admission_reserves_the_next_slot_in_fifo_order():
+    manager = _manager(max_pending=1)
+    first, second, third = (Request(f"https://api.test.com/{i}") for i in range(3))
+    await manager.sender(first)
+    waiting = [asyncio.ensure_future(manager.sender(request)) for request in (second, third)]
+    try:
+        await asyncio.sleep(0)
+        for index, expected in enumerate((first, second, third)):
+            queued = manager._queue.pop_ready()
+            assert queued is not None
+            assert queued.request is expected
+            manager._admission_slots.release(queued)
+            if index < 2:
+                # The next producer owns the slot even before its task resumes.
+                assert manager._admission_slots.count == 1
+                await waiting[index]
+        assert manager._admission_slots.count == 0
+    finally:
+        await manager.close()
+        await asyncio.gather(*waiting)
+
+
+@pytest.mark.parametrize("after_grant", [False, True])
+async def test_cancelled_producer_passes_its_turn_to_the_next(after_grant: bool):
+    manager = _manager(max_pending=1)
+    await manager.sender(Request("https://api.test.com/first"))
+    cancelled = asyncio.ensure_future(manager.sender(Request("https://api.test.com/cancel")))
+    last = asyncio.ensure_future(manager.sender(Request("https://api.test.com/last")))
+    try:
+        await asyncio.sleep(0)
+        first = manager._queue.pop_ready()
+        assert first is not None
+        if after_grant:
+            manager._admission_slots.release(first)
+        cancelled.cancel()
+        if not after_grant:
+            manager._admission_slots.release(first)
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        async with asyncio.timeout(1):
+            await last
+        remaining = manager._queue.pop_ready()
+        assert remaining is not None
+        assert remaining.request.url.endswith("/last")
+        manager._admission_slots.release(remaining)
+        assert not manager._queue
+        assert manager._admission_slots.count == 0
+    finally:
+        await manager.close()
+        await asyncio.gather(cancelled, last, return_exceptions=True)
+
+
+async def test_stop_accepting_reclaims_granted_slots_and_wakes_all_waiters():
+    manager = _manager(max_pending=1)
+    await manager.sender(Request("https://api.test.com/first"))
+    waiting = [asyncio.ensure_future(manager.sender(Request(f"https://api.test.com/{i}"))) for i in range(10)]
+    try:
+        await asyncio.sleep(0)
+        first = manager._queue.pop_ready()
+        assert first is not None
+        manager._admission_slots.release(first)
+        manager.stop_accepting()
+        async with asyncio.timeout(1):
+            await asyncio.gather(*waiting)
+        assert not manager._queue
+        assert manager._admission_slots.count == 0
+        await manager._job_sender(Request("https://api.test.com/follow-up"))
+        assert manager._admission_slots.count == 1
+    finally:
+        await manager.close()
+
+
+async def test_follow_up_above_the_cap_does_not_wake_a_waiting_producer():
+    manager = _manager(max_pending=1)
+    await manager.sender(Request("https://api.test.com/first"))
+    waiting = asyncio.ensure_future(manager.sender(Request("https://api.test.com/last")))
+    try:
+        await asyncio.sleep(0)
+        await manager._job_sender(Request("https://api.test.com/follow-up"))
+        first = manager._queue.pop_ready()
+        assert first is not None
+        manager._admission_slots.release(first)
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        follow_up = manager._queue.pop_ready()
+        assert follow_up is not None
+        manager._admission_slots.release(follow_up)
+        async with asyncio.timeout(1):
+            await waiting
+        assert manager._admission_slots.count == 1
+    finally:
+        await manager.close()
+        await waiting

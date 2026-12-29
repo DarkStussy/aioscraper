@@ -1,7 +1,7 @@
 Command line
 ============
 
-Run the :doc:`quickstart` app from the directory containing ``app.py``.
+Run the :doc:`example app <application>` from the directory containing ``app.py``.
 
 .. code-block:: bash
 
@@ -106,8 +106,9 @@ Running without the CLI
 
 Use :func:`run <recadero.core.runner.run>` to get a
 :class:`RunResult <recadero.core.errors.RunResult>` and decide which
-outcomes your application accepts. Save this example next to the quickstart's
-``app.py``. It requires every request to succeed, including those with an errback.
+outcomes your application accepts. Save this example next to ``app.py`` from
+:doc:`application`. It requires every request to succeed, including those
+with an errback.
 
 .. code-block:: python
 
@@ -180,6 +181,7 @@ Set ``SESSION_RATE_LIMIT_PER_GROUP=true`` before setting a positive
 - ``SESSION_RATE_LIMIT_INTERVAL`` → ``default_interval``
 - ``SESSION_RATE_LIMIT_CLEANUP_TIMEOUT`` → ``cleanup_timeout``
 - ``SESSION_RATE_LIMIT_GROUP_CONCURRENCY`` → ``group_concurrency``
+- ``SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER`` → ``respect_retry_after`` for fixed-rate groups
 
 :class:`AdaptiveRateLimitConfig <recadero.config.models.AdaptiveRateLimitConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -204,6 +206,7 @@ Recadero ignores these options while adaptive rate limiting is off.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 - ``SCHEDULER_CONCURRENT_REQUESTS`` → ``concurrent_requests``
+- ``SCHEDULER_CONCURRENT_HANDLERS`` → ``concurrent_handlers`` (:ref:`handler-fetch`)
 - ``SCHEDULER_PENDING_REQUESTS`` → ``pending_requests``
 - ``SCHEDULER_CLOSE_TIMEOUT`` → ``close_timeout``
 - ``SCHEDULER_READY_QUEUE_MAX_SIZE`` → ``ready_queue_max_size`` (:ref:`queue limits <scheduler-config>`)

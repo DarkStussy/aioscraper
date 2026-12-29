@@ -1398,6 +1398,81 @@ async def test_parse_gets_what_the_middlewares_return(mock_app: MockRecadero, an
     mock_app.server.assert_all_routes_handled()
 
 
+async def test_a_parsed_none_is_delivered_but_a_missing_response_is_not():
+    session = MemorySession()
+    app = _app(session)
+    parsed: list[str] = []
+    delivered: list[tuple[str, None]] = []
+
+    @app.middleware
+    def factory() -> RequestMiddleware:
+        async def middleware(call_next: RequestHandler, request: Request) -> Response | None:
+            response = await call_next(request)
+            return None if request.url.endswith("/suppressed") else response
+
+        return middleware
+
+    def endpoint(path: str) -> Call[None]:
+        async def parse(response: Response) -> None:
+            parsed.append(response.url)
+
+        return Call(Request(f"{API}/{path}"), parse)
+
+    @app.on(endpoint)
+    async def on_result(value: None, path: str):
+        delivered.append((path, value))
+
+    @app.entrypoint
+    async def start(schedule: Schedule):
+        await schedule(endpoint, "suppressed")
+        await schedule(endpoint, "empty")
+
+    result = await _run(app)
+
+    assert parsed == [f"{API}/empty"]
+    assert delivered == [("empty", None)]
+    assert (result.requests_started, result.requests_succeeded, result.requests_failed) == (2, 1, 0)
+    assert result.ok
+
+
+async def test_only_the_parse_failure_retries_and_the_handler_runs_before_the_response_closes():
+    events: list[str] = []
+
+    class Session(MemorySession):
+        def make_request(self, request: Request) -> BaseRequestContextManager:
+            context = super().make_request(request)
+            context._exit_stack.callback(events.append, "close")
+            return context
+
+    session = Session()
+    app = _app(session, retry=replace(RETRIES, exceptions=(ApiError,)))
+
+    async def parse(response: Response) -> str:
+        events.append("parse")
+        if len(session.sent) == 1:
+            raise ApiError("retry")
+
+        return "ok"
+
+    def endpoint() -> Call[str]:
+        return Call(Request(f"{API}/data"), parse)
+
+    @app.on(endpoint)
+    async def on_result(value: str):
+        events.append(value)
+        raise ApiError("handler failed")
+
+    @app.on_error(endpoint)
+    async def on_error(exc: Exception):
+        events.append(str(exc))
+
+    result = await _run(app, endpoint)
+
+    assert events == ["parse", "close", "parse", "ok", "close", "handler failed"]
+    assert (result.requests_started, result.requests_retried, result.requests_failed) == (2, 1, 1)
+    assert result.ok
+
+
 async def test_a_parse_failure_is_no_outcome_for_the_adaptive_rate_limiter(monkeypatch: pytest.MonkeyPatch):
     outcomes: list[RequestOutcome] = []
     monkeypatch.setattr(RateLimitManager, "on_request_outcome", lambda self, outcome: outcomes.append(outcome))

@@ -80,6 +80,10 @@ def load_config() -> Config:
                     "SESSION_RATE_LIMIT_GROUP_CONCURRENCY",
                     default_config.session.rate_limit.group_concurrency,
                 ),
+                respect_retry_after=env.parse(
+                    "SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER",
+                    default_config.session.rate_limit.respect_retry_after,
+                ),
                 adaptive=(
                     AdaptiveRateLimitConfig(
                         min_interval=env.parse(
@@ -124,6 +128,10 @@ def load_config() -> Config:
             concurrent_requests=env.parse(
                 "SCHEDULER_CONCURRENT_REQUESTS",
                 default_config.scheduler.concurrent_requests,
+            ),
+            concurrent_handlers=env.parse(
+                "SCHEDULER_CONCURRENT_HANDLERS",
+                default_config.scheduler.concurrent_handlers,
             ),
             pending_requests=env.parse(
                 "SCHEDULER_PENDING_REQUESTS",

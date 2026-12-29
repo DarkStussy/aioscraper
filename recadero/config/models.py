@@ -74,6 +74,8 @@ class RateLimitConfig:
             Not a reservation: groups still compete for ``SchedulerConfig.concurrent_requests``.
             Requires ``per_group``; a ``Recadero(group_by=...)`` of your own can override it
             per group.
+        respect_retry_after (bool): Pause fixed-rate groups on a 429 or 503 with Retry-After.
+            Off by default. Adaptive groups use their own setting.
         adaptive (AdaptiveRateLimitConfig | None): Adjust the intervals from how the requests
             actually go; ``None`` keeps them fixed. Requires ``per_group``, since it paces a group
             at a time.
@@ -83,9 +85,13 @@ class RateLimitConfig:
     default_interval: float = field(default=0.0, validator=RangeValidator(min_value=0.0))
     cleanup_timeout: float = field(default=60.0, validator=RangeValidator(min_value=0.1))
     group_concurrency: int = field(default=0, validator=RangeValidator(min_value=0))
+    respect_retry_after: bool = False
     adaptive: AdaptiveRateLimitConfig | None = None
 
     def __post_init__(self):
+        if self.respect_retry_after and not self.per_group:
+            raise ConfigValidationError("RateLimitConfig.respect_retry_after: needs per_group")
+
         if self.adaptive is not None and not self.per_group:
             raise ConfigValidationError(
                 "RateLimitConfig.adaptive: needs per_group, since it paces a group at a time",
@@ -218,11 +224,13 @@ class SessionConfig:
 @dataclass(slots=True, frozen=True, kw_only=True)
 @validate
 class SchedulerConfig:
-    """Limits on the ``aiojobs`` scheduler that runs the requests.
+    """Limits on active and queued requests.
 
     Args:
         concurrent_requests (int): Requests allowed in flight at once, across every rate limit
             group.
+        concurrent_handlers (int): Run buffered callbacks and endpoint handlers outside request
+            slots, up to this many at a time. Zero keeps handlers inside their request slots.
         pending_requests (int): How many attempts may sit inside the scheduler waiting for a free
             slot.
         close_timeout (float | None): Grace period a job gets when the scheduler is closed.
@@ -231,6 +239,7 @@ class SchedulerConfig:
     """
 
     concurrent_requests: int = field(default=64, validator=RangeValidator(min_value=1))
+    concurrent_handlers: int = field(default=0, validator=RangeValidator(min_value=0))
     pending_requests: int = field(default=1, validator=RangeValidator(min_value=1))
     close_timeout: float | None = field(default=0.1, validator=RangeValidator(min_value=0.01))
     ready_queue_max_size: int = field(default=0, validator=RangeValidator(min_value=0))

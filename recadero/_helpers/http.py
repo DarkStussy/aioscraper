@@ -46,13 +46,17 @@ def parse_cookies(v: RequestCookies) -> dict[str, str]:
 
 def parse_retry_after(exc: Exception) -> float | None:
     "Seconds the server asked for, from a 429 or 503 that carried a Retry-After. Others give None."
-    if not isinstance(exc, HTTPException) or exc.status_code not in (
+    return retry_after_seconds(exc.status_code, exc.headers) if isinstance(exc, HTTPException) else None
+
+
+def retry_after_seconds(status: int, headers: Mapping[str, str]) -> float | None:
+    if status not in (
         HTTPStatus.TOO_MANY_REQUESTS,
         HTTPStatus.SERVICE_UNAVAILABLE,
     ):
         return None
 
-    retry_after = exc.headers.get("Retry-After") or exc.headers.get("retry-after")
+    retry_after = headers.get("Retry-After") or headers.get("retry-after")
     if not retry_after:
         return None
 
@@ -69,5 +73,5 @@ def parse_retry_after(exc: Exception) -> float | None:
         now = datetime.now(UTC)
         delay = (retry_date - now).total_seconds()
         return max(0.0, delay)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None

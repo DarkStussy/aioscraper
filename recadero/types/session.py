@@ -22,7 +22,10 @@ from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero.exceptions import ResponseTooLarge, StreamConsumed
 
 if TYPE_CHECKING:
+    from asyncio import Future
+
     from recadero.core.calls import ScheduledCall
+    from recadero.core.ticket import Ticket
     from recadero.exceptions import RecaderoError
 
     from .app import GroupPolicy
@@ -94,7 +97,8 @@ class Request:
         timeout (float | None): Budget in seconds for the whole response, positive; ``None`` uses
             :attr:`SessionConfig.timeout <recadero.config.models.SessionConfig>`. Anything else
             raises :class:`~recadero.exceptions.InvalidRequestData`
-        allow_redirects (bool): Whether to follow HTTP redirects
+        allow_redirects (bool): Follow HTTP redirects by default. A write whose policy prohibits
+            replay raises HTTPException on a redirect instead. Set False to inspect the 3xx response.
         max_redirects (int): Maximum number of redirects to follow. Only ``aiohttp`` accepts a
             per-request value; on ``httpx`` the limit is the client's, so any value other than the
             default here is rejected
@@ -107,8 +111,8 @@ class Request:
             finite and non-negative, or :class:`~recadero.exceptions.InvalidRequestData` is raised
         retryable (bool | None): Overrides the retry policy's method check; ``None`` defers to
             :attr:`RequestRetryConfig.methods <recadero.config.models.RequestRetryConfig.methods>`
-        priority (int): Order among requests ready at the same time; the lowest goes first, and equal
-            ones go in the order they were scheduled
+        priority (int): Lower integers go first, with ties in scheduling order. Admission rejects
+            booleans and non-integers and preserves the priority during a delay.
         callback (Callable[..., Awaitable] | None): Awaited on a successful response, with the
             arguments it names - ``response``, ``request``, the run's dependencies, and the entries
             of ``cb_kwargs``
@@ -163,10 +167,12 @@ class Attempt:
     request object can be sent more than once, and a retry admits a new attempt of it.
 
     Attributes:
-        priority (float): Ordering key: the request's priority, or its deadline while on the delayed heap.
+        priority (int): The request priority captured at admission, including during a delay.
         request (Request): The request to send.
         holds_slot (bool): Whether this entry reserved a scheduler admission slot.
         retries (int): How many times this request was already re-admitted by the retry policy.
+        retry_blocked (bool): Admission, a rebuild or a dispatch forbids automatic replay.
+        dispatch_ready (Future[bool] | None): Notify a paced producer on transport start or withdrawal.
         permit_release (Callable[[], None] | None): Gives back the concurrency permit of the rate
             limit group that admitted this attempt, when the group has a ceiling.
         group_key (Hashable | None): The rate limit group this attempt was routed to, kept because
@@ -182,14 +188,17 @@ class Attempt:
             endpoint builds something for yet another one.
         built (Request | None): A copy of the last request handed to the middlewares, as the endpoint built it.
             They change ``request`` in place, and an endpoint failing after that is reported with this one.
+        ticket (Ticket[Any] | None): The awaiting caller, shared across attempts of a submitted call.
         call (ScheduledCall | None): Builds ``request`` anew for every attempt, when it came from an endpoint.
         seq (int): Admission number, the tiebreaker that keeps equal priorities first in, first out.
     """
 
-    priority: float
+    priority: int
     request: Request = field(compare=False)
     holds_slot: bool = field(default=False, compare=False)
     retries: int = field(default=0, compare=False)
+    retry_blocked: bool = field(default=False, compare=False)
+    dispatch_ready: "Future[bool] | None" = field(default=None, compare=False)
     permit_release: Callable[[], None] | None = field(default=None, compare=False)
     group_key: Hashable | None = field(default=None, compare=False)
     policy: "GroupPolicy | None" = field(default=None, compare=False)
@@ -198,10 +207,23 @@ class Attempt:
     rerouted: "Call[Any] | None" = field(default=None, compare=False)
     built: Request | None = field(default=None, compare=False)
     call: "ScheduledCall | None" = field(default=None, compare=False)
+    ticket: "Ticket[Any] | None" = field(default=None, compare=False)
     seq: int = field(default_factory=count().__next__)
+
+    @property
+    def cancelled(self) -> bool:
+        "A waiting caller can cancel before its worker gets to dispatch."
+        return self.ticket is not None and self.ticket.done
+
+    def notify_dispatch(self, *, sent: bool):
+        ready, self.dispatch_ready = self.dispatch_ready, None
+        if ready is not None and not ready.done():
+            ready.set_result(sent)
 
     def release_permit(self):
         "Give the group's permit back, at most once for this attempt."
+        # Cancellation, a pause or a middleware can finish the attempt without a send.
+        self.notify_dispatch(sent=False)
         if self.permit_release is None:
             return
 

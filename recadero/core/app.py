@@ -1,7 +1,6 @@
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from enum import Enum, auto
-from functools import partial
 from logging import getLogger
 from types import TracebackType
 from typing import Any, AsyncGenerator, Callable, Mapping, Self
@@ -16,7 +15,7 @@ from .errors import ErrorCollector, RunError, RunResult
 from .executor import Executor
 from .pipeline import PipelineDispatcher, close_pipelines
 from .router import Router
-from .session import HttpClient, SessionMakerFactory, get_sessionmaker
+from .session.factory import HttpClient, SessionMakerFactory, resolve_sessionmaker_factory
 from .stats import RunStats
 
 logger = getLogger(__name__)
@@ -84,8 +83,7 @@ class Recadero(Router):
         group_by: GroupBy | None = None,
         should_retry: ShouldRetry | None = None,
     ):
-        if http_client is not None and sessionmaker_factory is not None:
-            raise ValueError("http_client and sessionmaker_factory are mutually exclusive")
+        self._sessionmaker_factory = resolve_sessionmaker_factory(http_client, sessionmaker_factory)
 
         super().__init__()
         self.entrypoints = [*entrypoints]
@@ -95,8 +93,6 @@ class Recadero(Router):
         self.dependencies: dict[str, Any] = {}
         self._error_collector = ErrorCollector()
         self._stats = RunStats()
-
-        self._sessionmaker_factory = sessionmaker_factory or partial(get_sessionmaker, client=http_client)
 
         @asynccontextmanager
         async def default_lifespan(_: Self):
@@ -127,7 +123,7 @@ class Recadero(Router):
         middleware factories. A pipeline gets what its own constructor was given, nothing more.
 
         Raises:
-            ValueError: A name is one the framework injects. Only ``config`` may be replaced.
+            ValueError: A name is one the framework injects. Both ``config`` and ``fetch`` may be replaced.
         """
         reject_reserved(kwargs, RESERVED_DEPENDENCIES, "Dependency names")
         self.dependencies.update(kwargs)

@@ -5,16 +5,15 @@ import pytest
 from recadero.config import (
     BackoffStrategy,
     Config,
-    RateLimitConfig,
     RequestRetryConfig,
-    SchedulerConfig,
     SessionConfig,
 )
 from recadero.core.request_manager import RequestManager
 from recadero.core.session import BaseSession
-from recadero.holders import MiddlewareHolder
 from recadero.types import Request, Response, ScheduleRequest
 from recadero.types.session import Attempt
+from tests.helpers import wait_for
+from tests.manager import make_manager
 from tests.mocks import MockRecadero, MockResponse
 from tests.test_request_manager import FixedStatusSession
 
@@ -28,14 +27,9 @@ def _manager(
     retry_config: RequestRetryConfig,
     session_factory: type[BaseSession] | None = None,
 ) -> RequestManager:
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
+    manager = make_manager(
         retry_config=retry_config,
-        shutdown_check_interval=0.01,
         sessionmaker=session_factory or (lambda: FixedStatusSession(status=503, body="unavailable")),
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
     return manager
@@ -80,11 +74,11 @@ async def test_concurrent_sends_of_one_object_get_their_own_retry_budget():
         await asyncio.wait_for(decided.wait(), timeout=5.0)
 
         # One parked retry per send, each on its first retry.
-        assert [parked.retries for parked in manager._delayed_heap] == [1, 1]
+        assert [parked.retries for parked in manager._queue.delayed] == [1, 1]
         assert request.state == {}
         assert request.delay is None
     finally:
-        manager._delayed_heap.clear()
+        manager._queue.delayed.clear()
         await asyncio.wait_for(manager.shutdown(), timeout=5.0)
         await manager.close()
 
@@ -108,9 +102,9 @@ async def test_a_later_send_does_not_inherit_the_previous_budget():
             await manager.sender(request)
             await asyncio.wait_for(decided.wait(), timeout=5.0)
 
-            assert [parked.retries for parked in manager._delayed_heap] == [1]
+            assert [parked.retries for parked in manager._queue.delayed] == [1]
         finally:
-            manager._delayed_heap.clear()
+            manager._queue.delayed.clear()
             await asyncio.wait_for(manager.shutdown(), timeout=5.0)
             await manager.close()
 
@@ -122,19 +116,15 @@ async def test_user_delay_applies_to_every_send():
 
     try:
         await manager.sender(request)
-        assert len(manager._delayed_heap) == 1
+        assert len(manager._queue.delayed) == 1
 
-        # comfortably past the ~15.6ms granularity of monotonic() on Windows, where a 10ms sleep
-        # can leave the clock, and with it the entry's due time, where it was
-        await asyncio.sleep(0.1)
-        await manager._pop_due_delayed()
-        assert not manager._delayed_heap
+        await wait_for(lambda: not manager._queue.delayed)
         assert request.delay == 0.001
 
         await manager.sender(request)
-        assert len(manager._delayed_heap) == 1
+        assert len(manager._queue.delayed) == 1
     finally:
-        manager._delayed_heap.clear()
+        manager._queue.delayed.clear()
         await manager.close()
 
 

@@ -10,12 +10,13 @@ Entrypoint = Callable[..., Awaitable[Any]]
 class GroupPolicy:
     """How one request is paced and how much of the concurrency its group may take.
 
-    What a ``group_by`` returns. An invalid value fails the run.
+    What a ``group_by`` returns. An invalid policy during initial routing stops the scheduler.
+    An invalid policy while rechecking a ``fetch`` attempt fails only that call.
 
     Args:
         key (Hashable): What the request is grouped by.
-        interval (float): Seconds to wait after handing off one request of the group, ``0`` for
-            no pause.
+        interval (float): Minimum seconds between starts of HTTP attempts in this group.
+            A value of ``0`` allows immediate dispatch.
         concurrency (int | None): Ceiling on the group's requests in flight; ``None`` takes
             ``RateLimitConfig.group_concurrency``, ``0`` is no ceiling.
     """

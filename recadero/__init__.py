@@ -4,11 +4,13 @@ __author__ = "darkstussy"
 
 __copyright__ = f"Copyright (c) 2025 {__author__}"
 
-from .core import Recadero, Router, RunResult, run
-from .types import Call, File, Pipeline, Request, Response, Schedule, ScheduleRequest
+from .core import Client, Recadero, Router, RunResult, each, run
+from .types import Call, Fetch, File, Pipeline, Request, Response, Schedule, ScheduleRequest
 
 __all__ = (
     "Call",
+    "Client",
+    "Fetch",
     "File",
     "Pipeline",
     "Recadero",
@@ -18,5 +20,6 @@ __all__ = (
     "RunResult",
     "Schedule",
     "ScheduleRequest",
+    "each",
     "run",
 )

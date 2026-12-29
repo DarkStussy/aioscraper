@@ -1,9 +1,11 @@
 import asyncio
+import heapq
 import logging
-from contextlib import suppress
+from collections import OrderedDict
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
-from math import inf, isfinite
+from math import isfinite
 from time import monotonic
 from typing import Any, Awaitable, Callable, Hashable, Self
 
@@ -15,11 +17,9 @@ from recadero.types import GroupBy, GroupPolicy
 from recadero.types.session import Attempt, Request
 
 from .errors import ErrorCollector
+from .request_queue import ReadyQueue
 
 logger = logging.getLogger(__name__)
-
-# told apart by identity: any URL can come from a user
-_STOP_REQUEST = Request(url="stop")
 
 
 @dataclass(slots=True)
@@ -244,258 +244,338 @@ def default_group_by_factory(default_interval: float) -> GroupBy:
     return _group_by
 
 
-class RequestGroup:
-    """One rate-limited stream of requests.
+class Handoffs:
+    """Bound the number of tasks passing attempts to the scheduler.
 
-    A worker task takes attempts off the group's queue one at a time and sleeps ``interval``
-    between them, so the requests of a group never overlap in dispatch. The worker exits once the
-    group has been idle for ``cleanup_timeout``, and the manager drops the group with it.
-
-    :meth:`pause` holds everything back for a while. An attempt already handed off and not sent yet
-    comes back through :meth:`take_back`, so waiting out a pause occupies no scheduler slot either. A
-    paused group is not collected: the requests waiting for a retry are not in its queue, and the
-    pause would be lost with it.
-
-    With a ``concurrency`` ceiling the worker takes a permit before handing an attempt off, and
-    blocks while the group has that many in flight. Held back here, at admission, rather than
-    inside the request job: an attempt waiting on a permit occupies no scheduler slot.
-
-    Args:
-        key (Hashable): What the requests were grouped by, a hostname by default.
-        interval (float): Seconds to wait after handing off one attempt; ``0`` for no pause.
-        cleanup_timeout (float): Idle time before the group gives up its worker. Raised to twice
-            ``interval`` when that is longer, so a slow group is not collected mid-stream.
-        schedule (Callable[[Attempt], Awaitable[None]]): Hands an attempt to the scheduler.
-        on_finished (Callable[[Hashable, RequestGroup], None]): Called when the worker stops, idle
-            or crashed.
-        concurrency (int): Ceiling on the group's requests in flight; ``0`` for no ceiling.
+    A ready group waits in insertion order and has a priority key in the heap.
+    Every eighth grant from this backlog goes to the oldest ready group.
     """
+
+    _OLDEST_EVERY = 8
+
+    def __init__(self, limit: int, drop: Callable[[Attempt], None] = Attempt.release_permit):
+        self.drop = drop
+        self.limit = limit
+        self.busy = self.peak = 0
+        self.waiting: OrderedDict[int, RequestGroup] = OrderedDict()
+        self.grants = 0
+        self.heap: list[tuple[float, int]] = []
+        self.turn = 0
+        self.closed = False
+
+    def request(self, group: "RequestGroup", priority: float):
+        if self.closed:
+            return
+        if self.busy < self.limit:
+            self._start(group)
+            return
+        if group.position is None:
+            self.turn += 1
+            turn = self.turn
+            self.waiting[turn] = group
+        else:
+            previous, turn = group.position
+            if previous == priority:
+                return
+        # A new or cancelled head changes the priority, not the age of a waiting group.
+        group.position = priority, turn
+        heapq.heappush(self.heap, group.position)
+        self._compact()
+
+    def withdraw(self, group: "RequestGroup"):
+        if group.position is not None:
+            self.waiting.pop(group.position[1], None)
+            group.position = None
+            self._compact()
+
+    def _compact(self):
+        # Stale keys contain no group, request or result.
+        if len(self.heap) > 2 * len(self.waiting):
+            self.heap = [g.position for g in self.waiting.values() if g.position is not None]
+            heapq.heapify(self.heap)
+
+    def _start(self, group: "RequestGroup") -> bool:
+        self.busy += 1
+        self.peak = max(self.peak, self.busy)
+        started = False
+        try:
+            started = group.launch()
+            return started
+        finally:
+            if not started:
+                self.busy -= 1
+
+    def release(self):
+        self.busy -= 1
+        while self.waiting and self.busy < self.limit:
+            if self.grants == self._OLDEST_EVERY - 1:
+                _, group = self.waiting.popitem(last=False)
+            else:
+                entry = heapq.heappop(self.heap)
+                group = self.waiting.get(entry[1])
+                if group is None or group.position != entry:
+                    continue
+                del self.waiting[entry[1]]
+            group.position = None
+            if self._start(group):
+                self.grants = (self.grants + 1) % self._OLDEST_EVERY
+        self._compact()
+
+    def close(self):
+        self.closed = True
+        self.waiting.clear()
+        self.heap.clear()
+
+
+class RequestGroup:
+    """One rate-limited stream of requests, woken by a timer or a permit release.
+
+    Waiting attempts stay in priority order until the group can send. At most
+    one task per group can be handing an attempt to the scheduler or waiting
+    for its dispatch. Idle groups keep a cleanup timer and no tasks.
+    """
+
+    __slots__ = (
+        "_admitted",
+        "_admitting",
+        "_cleanup_timeout",
+        "_context",
+        "_deferred",
+        "_error_collector",
+        "_last_dispatch",
+        "_loop",
+        "_next",
+        "_on_finished",
+        "_paused_until",
+        "_queue",
+        "_schedule",
+        "_stopping",
+        "_timer",
+        "_window",
+        "concurrency",
+        "initial_interval",
+        "interval",
+        "key",
+        "listening",
+        "position",
+    )
 
     def __init__(
         self,
         key: Hashable,
         interval: float,
         cleanup_timeout: float,
-        schedule: Callable[[Attempt], Awaitable[None]],
+        schedule: Callable[[Attempt], Awaitable[Any]],
         on_finished: Callable[[Hashable, "RequestGroup"], None],
         error_collector: ErrorCollector | None = None,
         concurrency: int = 0,
+        window: Handoffs | None = None,
     ):
-        self._key = key
-        self._interval = interval
-        self._cleanup_timeout = max(cleanup_timeout, self._interval * 2)
+        self.position: tuple[float, int] | None = None
+        self._window = window or Handoffs(1)
+        self.key = key
+        self.concurrency = concurrency
         self._schedule = schedule
         self._on_finished = on_finished
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
-        self._queue: asyncio.PriorityQueue[Attempt] = asyncio.PriorityQueue()
-        self._task: asyncio.Task[None] | None = None
-        self._paused_until = 0.0
-        self._stopping = False
-        self._concurrency = concurrency
-        self._permits = asyncio.Semaphore(concurrency) if concurrency else None
-        self._in_flight = 0
-        # keyed by identity: Attempt is not hashable
+        self._timer: asyncio.Handle | None = None
+        self._admitting: asyncio.Task[bool] | None = None
+        self._deferred: list[Attempt] = []
+        self._queue = ReadyQueue()
+        self._paused_until = self._next = self._last_dispatch = 0.0
+        self._stopping = self.listening = False
         self._admitted: dict[int, Attempt] = {}
-        self._admission: asyncio.Task[None] | None = None
+        self.initial_interval = self.interval = interval
+        self._cleanup_timeout = cleanup_timeout
 
-    @property
-    def key(self) -> Hashable:
-        return self._key
-
-    @property
-    def active(self) -> bool:
-        "Whether anything is still queued or in flight."
-        # the stop sentinel is no work: a paused worker gets to it only once the pause is over
-        return self._queue.qsize() > self._stopping or self._in_flight > 0
+    def set_interval(self, interval: float):
+        "Apply the new interval to future dispatches, preserving any outstanding deadline."
+        self.interval = interval
+        if self._last_dispatch and self._last_dispatch + interval > self._next:
+            self._next = self._last_dispatch + interval
+            if self._next > monotonic():
+                self._window.withdraw(self)
+                self._wake()
 
     @property
     def in_flight(self) -> int:
-        "Attempts handed off and not yet finished, plus the one the worker is admitting."
-        return self._in_flight
+        return len(self._admitted)
 
     @property
-    def concurrency(self) -> int:
-        return self._concurrency
-
-    @property
-    def interval(self) -> float:
-        return self._interval
-
-    @property
-    def worker_alive(self) -> bool:
-        if self._task is None:
-            return False
-
-        return not self._task.done() and not self._task.cancelled()
-
-    def set_intervals(self, interval: float, cleanup_timeout: float):
-        "Retune the group. The worker picks the new values up on its next turn."
-        self._interval = interval
-        self._cleanup_timeout = cleanup_timeout
+    def active(self) -> bool:
+        return bool(self._queue or self._admitted or self._admitting or self._deferred)
 
     @property
     def paused(self) -> bool:
-        return self._paused_until > monotonic()
+        return monotonic() < self._paused_until
+
+    @property
+    def blocked(self) -> bool:
+        # Feedback can move the next start even after admission to the HTTP FIFO.
+        return monotonic() < max(self._paused_until, self._next)
 
     def pause(self, seconds: float):
-        "Hand nothing off for this long. A pause already running is extended, never cut short."
+        self._window.withdraw(self)
         self._paused_until = max(self._paused_until, monotonic() + seconds)
+        self._wake()
 
-    async def _wait_out_pause(self):
-        # rechecked: the pause can be extended meanwhile
-        while (remaining := self._paused_until - monotonic()) > 0:  # noqa: ASYNC110
-            await asyncio.sleep(remaining)
+    def defer(self, attempt: Attempt):
+        # Only higher priority scheduled work can pass a deferred head. The
+        # global queue consequently returns these attempts in reverse order.
+        self._deferred.append(attempt)
 
-    async def put(self, attempt: Attempt):
-        await self._queue.put(attempt)
+    def put(self, attempt: Attempt):
+        if self._deferred and self._deferred[-1] is attempt:
+            self._deferred.pop()
+        self._queue.put(attempt, self._discard)
+        self._wake()
+
+    def _discard(self, attempt: Attempt):
+        self._queue.discard(attempt)
+        self._wake()
+
+    @property
+    def _before(self) -> Attempt | None:
+        return self._deferred[-1] if self._deferred else None
 
     def take_back(self, attempt: Attempt):
-        "Queue an attempt handed off before a pause again, in its old place, and free its permit."
-        # queued first: in neither place, it would let the run finish without it
-        self._queue.put_nowait(attempt)
+        self.put(attempt)
         attempt.release_permit()
 
-    def stop(self):
-        "Queue a stop sentinel behind whatever the group still holds."
-        self._stopping = True
-        self._queue.put_nowait(Attempt(priority=inf, request=_STOP_REQUEST))
-
     def start_listening(self):
-        if self._task is not None:
+        if not self.listening:
+            self.listening = True
+            self._loop = asyncio.get_running_loop()
+            self._context = copy_context()
+            self._wake()
+
+    def _wake(self):
+        if not self.listening or self._admitting is not None:
             return
+        if self.position is not None:
+            # A release can be queued ahead of the next tick. Refresh both
+            # promotion and withdrawal synchronously, keeping the group's age.
+            if (head := self._queue.peek(before=self._before)) is not None:
+                self._window.request(self, head.priority)
+                return
+            self._window.withdraw(self)
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = self._loop.call_soon(self._tick, context=self._context)
 
-        self._task = asyncio.create_task(self._listen_queue())
-        self._task.add_done_callback(self._on_task_done_factory())
-
-    async def close(self):
-        """Cancel the worker and settle what it was admitting. Anything still queued is dropped.
-
-        A closed group holds no permits, including for a job the scheduler accepted but canceled
-        before it could run.
-        """
-        if self._task is None:
+    def _tick(self):
+        self._timer = None
+        if not self.listening or self._admitting is not None:
             return
-
-        self._task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self._task
-
-        await self._settle_admission()
-
-        for attempt in tuple(self._admitted.values()):
-            attempt.release_permit()
-
-    async def _settle_admission(self):
-        "Finish the hand-off the canceled worker left running, so no coroutine is left unawaited."
-        admission, self._admission = self._admission, None
-        if admission is None:
-            return
-
-        admission.cancel()
-        try:
-            await admission
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.exception("Rate limiter scheduler failed for %r while closing", self._key)
-            self._error_collector.record("rate_limiter", exc)
-
-    async def _listen_queue(self):
-        while True:
-            await self._wait_out_pause()
-
-            try:
-                # An idle group is cleaned up after cleanup_timeout. Not wait_for: on
-                # Python <= 3.11 it can swallow a close() cancellation arriving at the same time.
-                async with asyncio.timeout(self._cleanup_timeout):
-                    attempt = await self._queue.get()
-            except asyncio.TimeoutError:
-                # something may have been queued while the timeout was firing; collecting a group
-                # with requests in flight would hand the next group of that key a full ceiling
-                # beside them
-                if not self._queue.empty() or self._in_flight or self.paused:
-                    continue
-
-                # the worker's done callback reports it: breaking here is not a cancellation
-                break
-
-            # the sentinel stop() queues behind the real work
-            if attempt.request is _STOP_REQUEST:
-                break
-
-            await self._acquire_permit(attempt)
-
-            # The pause can start while the worker waits for a request or a permit. The attempt goes
-            # back to the queue, so that what is sent first after the pause is up to the priorities.
-            if self.paused:
-                self.take_back(attempt)
-                continue
-
-            # kept on the group: the shield leaves it running when the worker is canceled, and
-            # close() has to settle it
-            admission = asyncio.ensure_future(self._schedule(attempt))
-            self._admission = admission
-
-            try:
-                await asyncio.shield(admission)
-            except Exception as exc:
-                logger.exception("Rate limiter scheduler failed for %r", self._key)
-                self._error_collector.record("rate_limiter", exc)
-                # the job never started, so nothing downstream will give the permit back
-                attempt.release_permit()
-
-            # skipped when the worker is canceled, leaving close() the admission to settle
-            self._admission = None
-
-            await asyncio.sleep(self._interval)
-
-    async def _acquire_permit(self, attempt: Attempt):
-        "Take the group's permit for this attempt, waiting while the group is at its ceiling."
-        # Counted and reclaimable from here rather than from the acquire below: an attempt
-        # waiting for a permit sits in no queue and no scheduler, so a run that cannot see it
-        # declares itself finished.
-        self._in_flight += 1
-        self._admitted[id(attempt)] = attempt
-        attempt.permit_release = partial(self._drop_attempt, attempt)
-
-        if self._permits is not None:
-            if self._permits.locked():
-                logger.debug(
-                    "Rate limit group %r at its concurrency ceiling of %d, waiting for a permit",
-                    self._key,
-                    self._concurrency,
+        wait = max(self._next, self._paused_until) - monotonic()
+        if not self.active:
+            if self._stopping:
+                self._retire()
+            else:
+                self._admitted.clear()
+                self._queue = ReadyQueue()
+                self._timer = self._loop.call_later(
+                    max(self._cleanup_timeout, self.interval * 2, wait), self._retire, context=self._context
                 )
+        elif self.concurrency and self.in_flight >= self.concurrency:
+            # Leave every waiting attempt in the priority queue until release.
+            return
+        elif (head := self._queue.peek(before=self._before)) is not None:
+            if wait > 0:
+                self._timer = self._loop.call_later(wait, self._tick, context=self._context)
+            else:
+                self._window.request(self, head.priority)
 
-            await self._permits.acquire()
+    def launch(self) -> bool:
+        attempt = self._queue.pop(before=self._before)
+        if attempt is None:
+            return False
+        # A synchronous response can adjust the interval before the done
+        # callback runs, even before create_task returns with eager execution.
+        interval = self.interval
+        coro = self._admit(attempt)
+        try:
+            self._admitting = self._context.copy().run(self._loop.create_task, coro)
+        except BaseException as exc:
+            coro.close()
+            self._failed(attempt, exc)
+            self._wake()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+                raise
+            return False
+        self._admitting.add_done_callback(partial(self._done, attempt, interval), context=self._context)
+        return True
 
+    def _failed(self, attempt: Attempt, exc: BaseException):
+        if attempt.ticket is not None:
+            attempt.ticket.fail(exc)
+        self._window.drop(attempt)
+        attempt.release_permit()
+        logger.error("Rate limiter scheduler failed for %r", self.key, exc_info=exc)
+        self._error_collector.record("rate_limiter", exc)
+
+    async def _admit(self, attempt: Attempt) -> bool:
+        if attempt.cancelled or self._window.closed:
+            self._window.drop(attempt)
+            return False
+        if self.blocked:
+            self.put(attempt)
+            return False
+        self._admitted[attempt.seq] = attempt
         attempt.permit_release = partial(self._release_permit, attempt)
-
-    def _drop_attempt(self, attempt: Attempt):
-        "Let go of an attempt that never got as far as taking a permit."
-        self._admitted.pop(id(attempt), None)
-        self._in_flight -= 1
+        return await self._schedule(attempt) is not False
 
     def _release_permit(self, attempt: Attempt):
-        self._drop_attempt(attempt)
-        if self._permits is not None:
-            self._permits.release()
+        self._admitted.pop(attempt.seq, None)
+        self._wake()
 
-    def _on_task_done_factory(self) -> Callable[[asyncio.Task[None]], None]:
-        def _on_task_done(task: asyncio.Task[None]):
-            if task.cancelled():
-                logger.debug("Rate limiter group %r canceled", self._key)
-                return
+    def _done(self, attempt: Attempt, interval: float, task: asyncio.Task[bool]):
+        self._admitting = None
+        self._window.release()
+        if task.cancelled():
+            if attempt.ticket is not None:
+                attempt.ticket.cancel()
+            self._window.drop(attempt)
+            attempt.release_permit()
+        else:
+            error = task.exception()
+            if error is not None:
+                self._failed(attempt, error)
+            # Even a failed scheduler may already have sent the request.
+            if error is not None or task.result():
+                self._last_dispatch = monotonic()
+                self._next = self._last_dispatch + max(interval, self.interval)
+        self._wake()
 
-            with suppress(asyncio.CancelledError):
-                exc = task.exception()
+    def _retire(self):
+        self._timer = None
+        if self.active or (not self._stopping and monotonic() < max(self._next, self._paused_until)):
+            self._wake()
+            return
+        self.listening = False
+        self._on_finished(self.key, self)
 
-            if exc is not None:
-                logger.error("Rate limiter group %r crashed: %s", self._key, exc, exc_info=exc)
-                self._error_collector.record("rate_limiter", exc)
+    def stop(self):
+        self._stopping = True
+        self._wake()
 
-            self._on_finished(self._key, self)
+    def cancel(self) -> asyncio.Task[bool] | None:
+        self.listening = False
+        self._window.withdraw(self)
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._queue.clear(self._window.drop)
+        self._deferred.clear()
+        if self._admitting is not None:
+            self._admitting.cancel()
+        for attempt in tuple(self._admitted.values()):
+            attempt.release_permit()
+        return self._admitting
 
-        return _on_task_done
+    async def close(self):
+        if (task := self.cancel()) is not None:
+            await asyncio.wait((task,))
 
 
 class RateLimitManager:
@@ -510,9 +590,11 @@ class RateLimitManager:
         retry_config (RequestRetryConfig): Read for its triggers when
             ``adaptive.inherit_retry_triggers`` is on, and for ``max_retry_after``.
         schedule (Callable[[Attempt], Awaitable[Any]]): Hands an attempt to the scheduler.
-        error_collector (ErrorCollector | None): Records what a group's worker failed with.
+        error_collector (ErrorCollector | None): Records failed admissions.
         group_by (GroupBy | None): Maps a request to its group key, that group's interval and its
             concurrency ceiling; ``None`` groups by hostname at ``config.default_interval``.
+        handoff_limit (int): Maximum concurrent admissions across all groups.
+        drop (Callable[[Attempt], None]): Release the admission slot of a discarded attempt.
     """
 
     def __init__(
@@ -522,15 +604,20 @@ class RateLimitManager:
         schedule: Callable[[Attempt], Awaitable[Any]],
         error_collector: ErrorCollector | None = None,
         group_by: GroupBy | None = None,
+        handoff_limit: int = 1,
+        drop: Callable[[Attempt], None] = Attempt.release_permit,
     ):
+        self._window = Handoffs(handoff_limit, drop)
         self._schedule = schedule
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
-        self._group_by = group_by or default_group_by_factory(config.default_interval)
+        self._group_by = group_by if group_by is not None else default_group_by_factory(config.default_interval)
         self._default_interval = config.default_interval
+        self._next_global = 0.0
         self._cleanup_timeout = config.cleanup_timeout
         self._group_concurrency = config.group_concurrency
         self._groups: dict[Hashable, RequestGroup] = {}
         self._enabled = config.per_group
+        self._fixed_pause_cap = retry_config.max_retry_after if config.respect_retry_after else 0.0
         self._stopped = False
 
         self._adaptive_strategy: AdaptiveStrategy | None = None
@@ -560,7 +647,7 @@ class RateLimitManager:
             logger.info(
                 "Rate limiting per group: grouping=%s, default_interval=%0.10g, cleanup_timeout=%0.10g, "
                 "group_concurrency=%s",
-                "custom" if group_by else "by hostname",
+                "custom" if group_by is not None else "by hostname",
                 self._default_interval,
                 self._cleanup_timeout,
                 self._group_concurrency or "unlimited",
@@ -600,9 +687,9 @@ class RateLimitManager:
         "Whether any group still has work queued."
         return any(group.active for group in self._groups.values())
 
-    async def __call__(self, attempt: Attempt):
+    def __call__(self, attempt: Attempt) -> Awaitable[None]:
         "Route an attempt to its group, or straight to the scheduler when grouping is off."
-        await self._handle(attempt)
+        return self._handle(attempt)
 
     async def __aenter__(self) -> Self:
         return self
@@ -614,7 +701,7 @@ class RateLimitManager:
             await self.close()
 
     async def shutdown(self) -> bool:
-        """Queue a stop sentinel behind whatever each group still holds.
+        """Retire each group once its remaining work finishes.
 
         Returns:
             bool: ``True`` from the call that stopped it, ``False`` from every later one.
@@ -635,19 +722,28 @@ class RateLimitManager:
         return not self._stopped
 
     async def close(self):
-        "Cancel every group's worker, dropping whatever is still queued."
-        groups = list(self._groups.values())
+        "Cancel outstanding admissions and drop all queued work."
+        self._window.close()
+        # Disarm every group before the first await. Even cancellation during
+        # shutdown must leave no producer able to refill the pending FIFO.
+        tasks = [task for group in self._groups.values() if (task := group.cancel()) is not None]
         self._groups.clear()
+        if tasks:
+            # Run the registered completion callbacks even for tasks that
+            # finished eagerly. They return capacity and record errors.
+            await asyncio.wait(tasks)
 
-        for group in groups:
-            await group.close()
+    def paced(self, attempt: Attempt) -> bool:
+        if not self._enabled:
+            return self._default_interval > 0
+        return self._adaptive_strategy is not None or self._groups[attempt.group_key].interval > 0
 
-    def is_paused(self, attempt: Attempt) -> bool:
-        "Whether the group this attempt was routed to is waiting out a ``Retry-After``."
+    def blocked(self, attempt: Attempt) -> bool:
+        "Whether a pause or increased interval now prevents dispatch."
         group = self._groups.get(attempt.group_key)
-        return group is not None and group.paused
+        return group is not None and group.blocked
 
-    def find_reroute(self, attempt: Attempt) -> GroupPolicy | RecaderoError | None:
+    def find_reroute(self, attempt: Attempt, request: Request) -> GroupPolicy | RecaderoError | None:
         """Check the request built for an attempt against the group that let the attempt through.
 
         Returns:
@@ -658,35 +754,46 @@ class RateLimitManager:
             return None
 
         try:
-            policy = self._resolve_policy(attempt.request)
+            policy = self._resolve_policy(request)
         except RecaderoError as exc:
             return exc
 
         return None if policy.key == attempt.group_key else policy
 
+    def defer(self, attempt: Attempt):
+        if self._enabled:
+            self._groups[attempt.group_key].defer(attempt)
+
     def take_back(self, attempt: Attempt):
         "Return an attempt to its group, which is not retired while it has one in flight."
         self._groups[attempt.group_key].take_back(attempt)
 
-    def on_request_outcome(self, outcome: RequestOutcome):
-        "Retune the group this request belongs to. A group already retired is left alone."
-        if not self._adaptive_strategy:
-            return
-
+    def pause_group(self, outcome: RequestOutcome):
+        """Apply the server's deadline independently of reading the response body."""
         group = self._groups.get(outcome.group_key)
-        if not group:
+        if group is None:
             return
 
-        if (pause := self._adaptive_strategy.calculate_pause(outcome)) > 0:
+        if self._adaptive_strategy is None:
+            pause = min(self._fixed_pause_cap, outcome.retry_after or 0.0)
+        else:
+            pause = self._adaptive_strategy.calculate_pause(outcome)
+        if pause > 0:
             if not group.paused:
                 logger.info(
-                    "Adaptive rate limit: Retry-After for group %r, pausing it for %.4f (status=%s)",
-                    outcome.group_key,
-                    pause,
-                    outcome.status_code,
+                    "Pausing group %r for %.4f seconds (status=%s)", outcome.group_key, pause, outcome.status_code
                 )
-
             group.pause(pause)
+
+    def on_request_outcome(self, outcome: RequestOutcome):
+        "Retune the group this request belongs to. A group already retired is left alone."
+        if outcome.retry_after:
+            self.pause_group(outcome)
+        if self._adaptive_strategy is None:
+            return
+        group = self._groups.get(outcome.group_key)
+        if group is None:
+            return
 
         new_interval = self._adaptive_strategy.calculate_interval(
             group_key=outcome.group_key,
@@ -694,7 +801,7 @@ class RateLimitManager:
             outcome=outcome,
         )
         if new_interval != group.interval:
-            group.set_intervals(interval=new_interval, cleanup_timeout=max(self._cleanup_timeout, new_interval * 2))
+            group.set_interval(new_interval)
 
     def _resolve_policy(self, request: Request) -> GroupPolicy:
         "Call group_by and validate its result."
@@ -731,22 +838,29 @@ class RateLimitManager:
 
         return policy
 
-    async def _handle_with_group(self, attempt: Attempt):
+    def _policy_for(self, attempt: Attempt) -> GroupPolicy:
         # not resolved twice: a hook that failed once could answer the next time, and hide the failure
         policy, attempt.reroute = attempt.reroute, None
         if isinstance(policy, RecaderoError):
             raise policy
+        if policy is not None:
+            return policy
+        if attempt.ticket is None:
+            return self._resolve_policy(attempt.request)
+        return attempt.ticket.context.copy().run(self._resolve_policy, attempt.request)
 
-        if policy is None:
-            policy = self._resolve_policy(attempt.request)
+    async def _handle_with_group(self, attempt: Attempt):
+        try:
+            policy = self._policy_for(attempt)
+        except BaseException:
+            self._window.drop(attempt)
+            raise
 
         group_key, interval = policy.key, policy.interval
         concurrency = self._group_concurrency if policy.concurrency is None else policy.concurrency
 
-        # a retired group outlives its worker: the done callback removes it a tick later, and an
-        # attempt queued in between would have nothing to read it
         group = self._groups.get(group_key)
-        if group is None or not group.worker_alive:
+        if group is None or not group.listening:
             group = self._groups[group_key] = self._create_group(group_key, interval, concurrency)
             logger.debug(
                 "Created rate limit group %r: interval=%0.10g, cleanup_timeout=%0.10g, concurrency=%d",
@@ -756,6 +870,14 @@ class RateLimitManager:
                 concurrency,
             )
         else:
+            if interval != group.initial_interval:
+                logger.warning(
+                    "Rate limit group %r runs with interval=%s; the %s from group_by applies "
+                    "only to a group created later",
+                    group_key,
+                    group.initial_interval,
+                    interval,
+                )
             if concurrency != group.concurrency:
                 # resizing it under the requests already counted against it would let the group
                 # exceed both the old ceiling and the new one
@@ -771,11 +893,21 @@ class RateLimitManager:
 
         attempt.group_key = group_key
         attempt.policy = policy
-        await group.put(attempt)
+        group.put(attempt)
+        # Neither queue blocks when a large ready backlog feeds an unbounded group queue.
+        await asyncio.sleep(0)
+
+    @property
+    def global_delay(self) -> float:
+        return max(0.0, self._next_global - monotonic()) if self._next_global else 0.0
 
     async def _handle_without_group(self, attempt: Attempt):
-        await self._schedule(attempt)
-        await asyncio.sleep(self._default_interval)
+        if delay := self.global_delay:
+            await asyncio.sleep(delay)
+        admitted = await self._schedule(attempt)
+        if admitted is not False and self._default_interval:
+            self._next_global = monotonic() + self._default_interval
+        await asyncio.sleep(0)
 
     def _create_group(self, key: Hashable, interval: float, concurrency: int) -> RequestGroup:
         group = RequestGroup(
@@ -786,6 +918,7 @@ class RateLimitManager:
             on_finished=self._on_group_finished,
             error_collector=self._error_collector,
             concurrency=concurrency,
+            window=self._window,
         )
         group.start_listening()
         return group

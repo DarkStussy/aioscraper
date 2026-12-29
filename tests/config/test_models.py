@@ -260,6 +260,7 @@ class TestSchedulerConfig:
         config = SchedulerConfig()
 
         assert config.concurrent_requests == 64
+        assert config.concurrent_handlers == 0
         assert config.pending_requests == 1
         assert config.close_timeout == 0.1
         assert config.ready_queue_max_size == 0
@@ -267,6 +268,10 @@ class TestSchedulerConfig:
     def test_validates_concurrent_requests_min(self):
         with pytest.raises(ConfigValidationError, match=r"concurrent_requests.*minimum is 1"):
             SchedulerConfig(concurrent_requests=0)
+
+    def test_validates_concurrent_handlers_min(self):
+        with pytest.raises(ConfigValidationError, match=r"concurrent_handlers.*minimum is 0"):
+            SchedulerConfig(concurrent_handlers=-1)
 
     def test_validates_pending_requests_min(self):
         with pytest.raises(ConfigValidationError, match=r"pending_requests.*minimum is 1"):
@@ -297,6 +302,7 @@ class TestSchedulerConfig:
         config = SchedulerConfig(concurrent_requests="20", pending_requests="10", close_timeout="2.5")  # type: ignore[reportArgumentType]
 
         assert config.concurrent_requests == 20
+        assert config.concurrent_handlers == 0
         assert config.pending_requests == 10
         assert config.close_timeout == 2.5
 
@@ -422,3 +428,8 @@ def test_every_config_is_keyword_only(config_type: type):
 
     with pytest.raises(TypeError, match="positional argument"):
         config_type(object())
+
+
+def test_fixed_group_pause_requires_grouping():
+    with pytest.raises(ConfigValidationError, match="respect_retry_after: needs per_group"):
+        RateLimitConfig(respect_retry_after=True)

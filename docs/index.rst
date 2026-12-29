@@ -1,32 +1,31 @@
 Recadero
 ========
 
-Recadero is an asyncio framework for collecting data from HTTP APIs in bulk.
-It combines a priority queue, concurrency limits, rate limiting and retries
-with a choice of :doc:`HTTP backends <backends>`. Applications run from
-the :doc:`command line <cli>` or on an existing asyncio event loop.
+Recadero collects data from HTTP APIs with asyncio. Define a request and
+a parser once, then await the parsed value wherever you need it.
 
-How a run works
----------------
+.. code-block:: python
 
-1. An **entrypoint** queues requests. Each request can specify a callback
-   to handle the response.
-2. Recadero takes ready requests in priority order, applies the rate and
-   concurrency limits and sends them through your HTTP client. It schedules
-   retries for transient failures.
-3. A **callback** reads the response. It can queue the next page, request
-   details for each ID or pass records to a **pipeline** for storage.
-4. Once the entrypoints finish and all requests complete, Recadero closes the
-   pipelines. The CLI reports an exit code. In Python, ``await run(app)``
-   returns a :class:`RunResult <recadero.core.errors.RunResult>` with request,
-   item and error counts.
+   async with Client() as client:
+       count = await client.fetch(stars, "python/cpython")
 
-Start with :doc:`installation` and :doc:`quickstart` to fetch repository
-statistics from GitHub.
+Start with :doc:`installation` and the :doc:`quickstart` for the complete
+example, including the ``stars`` endpoint and a batch of repositories.
+
+Tasks that share a :doc:`client <concepts/client>` share its HTTP session,
+priority queue, rate limits and retries. Recadero sends requests through
+:doc:`aiohttp, httpx or httpx2 <backends>`. A failed call raises an exception
+where you await it.
+
+For jobs that run from the :doc:`command line <cli>`, a :doc:`Recadero
+application <application>` can also route results to callbacks and records
+to pipelines. Its :ref:`entrypoints <entrypoint-fetch>` can await endpoints
+on the same scheduler.
 
 Common tasks
 ------------
 
+- :ref:`Process a large input with bounded concurrency <bounded-each>`.
 - :doc:`Sync a paginated catalog to PostgreSQL <catalog>`.
 - :ref:`Set different limits for each API <rate-limit-config>` or
   :ref:`slow down automatically after a 429 <adaptive-rate-limiting>`.
@@ -47,15 +46,17 @@ Common tasks
 
    installation
    quickstart
-   cli
+   concepts/client
+   concepts/endpoints
 
 .. toctree::
    :maxdepth: 2
    :caption: Guides
 
-   catalog
    concepts/config
-   concepts/endpoints
+   application
+   cli
+   catalog
    concepts/callbacks
    concepts/pipelines
    concepts/middlewares

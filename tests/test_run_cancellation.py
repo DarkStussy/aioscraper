@@ -246,7 +246,7 @@ async def test_a_close_during_teardown_does_not_mark_a_complete_run_canceled():
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks are new in Python 3.12")
 @pytest.mark.parametrize("per_group", [False, True])
 async def test_closing_runs_no_pending_request_under_eager_tasks(per_group: bool):
-    """The scheduler starts its pending jobs to cancel them, and an eager one would run its request."""
+    """Creating a task for a pending request during close would run it under an eager task factory."""
 
     class InstantSession(SlowSession):
         def make_request(self, request: Request) -> BaseRequestContextManager:
@@ -505,3 +505,30 @@ async def test_stopping_the_drain_after_a_failure_does_not_depend_on_grouping(st
     assert result.timed_out is (stop == "timeout")
     assert result.canceled is True
     assert len(session.sent) < REQUESTS / 2
+
+
+async def test_close_timeout_interrupts_stalled_callback_cleanup():
+    started = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    async def callback():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    app = _app(SlowSession(), RateLimitConfig())
+
+    @app.entrypoint
+    async def entrypoint(schedule_request: ScheduleRequest):
+        await schedule_request(Request("https://api.test.com/1", callback=callback))
+
+    async with asyncio.timeout(3), app:
+        await started.wait()
+
+    assert interrupted.is_set()

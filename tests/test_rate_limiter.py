@@ -81,9 +81,9 @@ class TestRequestGroup:
         attempt2 = Attempt(priority=2, request=Request(url="https://example.com/2"))
         attempt3 = Attempt(priority=3, request=Request(url="https://example.com/3"))
 
-        await group.put(attempt1)
-        await group.put(attempt2)
-        await group.put(attempt3)
+        group.put(attempt1)
+        group.put(attempt2)
+        group.put(attempt3)
 
         # Wait for all requests to be processed
         await asyncio.sleep(interval * 3 + 0.2)
@@ -117,22 +117,21 @@ class TestRequestGroup:
         group.start_listening()
 
         attempt = Attempt(priority=1, request=Request(url="https://example.com/idle"))
-        await group.put(attempt)
+        group.put(attempt)
 
         await asyncio.sleep(0.05)
         assert mock_schedule.call_count == 1
 
         await asyncio.sleep(cleanup_timeout + 0.1)
 
-        # exactly once: the idle exit is reported by the worker's done callback and nothing else
         assert calls == [("finished", "idle-group")]
         assert "idle-group" in captured_groups
 
         await group.close()
 
     @pytest.mark.asyncio
-    async def test_request_group_close_cancels_worker(self, mock_schedule, on_group_finished_factory):
-        """Test that closing RequestGroup cancels its worker task."""
+    async def test_request_group_close_cancels_wakeup(self, mock_schedule, on_group_finished_factory):
+        """Closing the group cancels its scheduled wake-up."""
         on_finished = on_group_finished_factory()
 
         group = RequestGroup(
@@ -144,11 +143,12 @@ class TestRequestGroup:
         )
         group.start_listening()
 
-        assert group.worker_alive
+        assert group.listening
 
         await group.close()
 
-        assert not group.worker_alive
+        assert not group.listening
+        assert group._timer is None
 
     @pytest.mark.asyncio
     async def test_request_group_handles_schedule_error(self, captured_groups):
@@ -173,13 +173,13 @@ class TestRequestGroup:
         group.start_listening()
 
         attempt = Attempt(priority=1, request=Request(url="https://example.com/fail"))
-        await group.put(attempt)
+        group.put(attempt)
 
         await asyncio.sleep(0.05)
 
         # Error should be logged but group should continue
         assert len(errors_logged) == 1
-        assert group.worker_alive
+        assert group.listening
 
         await group.close()
 
@@ -200,7 +200,7 @@ class TestRequestGroup:
         assert not group.active
 
         attempt = Attempt(priority=1, request=Request(url="https://example.com/active"))
-        await group.put(attempt)
+        group.put(attempt)
 
         assert group.active
 
@@ -225,8 +225,9 @@ class TestRequestGroup:
         )
         group.start_listening()
 
-        # cleanup_timeout should be adjusted to at least 2x interval
-        assert group._cleanup_timeout >= interval * 2
+        start = monotonic()
+        await wait_for(lambda: not group.listening)
+        assert monotonic() - start >= interval * 2 - 0.01
 
         await group.close()
 
@@ -262,7 +263,7 @@ class TestGroupConcurrency:
         group = self._group(schedule, on_group_finished_factory(), concurrency=2)
 
         for priority in range(5):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
         await wait_and_settle(lambda: len(in_flight) == 2)
 
@@ -282,7 +283,7 @@ class TestGroupConcurrency:
         group = self._group(schedule, on_group_finished_factory(), concurrency=0)
 
         for priority in range(5):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
         await wait_for(lambda: len(in_flight) == 5)
 
@@ -295,7 +296,7 @@ class TestGroupConcurrency:
         group = self._group(schedule, on_group_finished_factory(), concurrency=1)
 
         for priority in range(3):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
         await wait_and_settle(lambda: len(in_flight) == 1)
 
@@ -321,7 +322,7 @@ class TestGroupConcurrency:
         group = self._group(AsyncMock(side_effect=schedule), on_group_finished_factory(), concurrency=1)
 
         for priority in range(3):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
         await wait_for(lambda: len(scheduled) == 3)
         await wait_for(lambda: group.in_flight == 0)
@@ -334,11 +335,11 @@ class TestGroupConcurrency:
         schedule, in_flight = self._held_schedule()
         group = self._group(schedule, on_group_finished_factory(), concurrency=1)
 
-        await group.put(Attempt(priority=1, request=Request(url="https://example.com/page")))
-        await group.put(Attempt(priority=2, request=Request(url="https://example.com/page")))
+        group.put(Attempt(priority=1, request=Request(url="https://example.com/page")))
+        group.put(Attempt(priority=2, request=Request(url="https://example.com/page")))
 
-        # one dispatched, one popped and waiting on the permit: nothing is left in the queue
-        await wait_for(group._queue.empty)
+        await wait_for(lambda: len(in_flight) == 1)
+        assert len(group._queue) == 1
         assert group.active
 
         in_flight[0].release_permit()
@@ -366,7 +367,7 @@ class TestGroupConcurrency:
         )
         group.start_listening()
 
-        await group.put(Attempt(priority=1, request=Request(url="https://example.com/page")))
+        group.put(Attempt(priority=1, request=Request(url="https://example.com/page")))
         await wait_for(lambda: len(in_flight) == 1)
 
         # well past the idle timeout, but the request has not come back yet
@@ -385,7 +386,7 @@ class TestGroupConcurrency:
         group = self._group(schedule, on_group_finished_factory(), concurrency=2)
 
         for priority in range(4):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
         await wait_and_settle(lambda: len(in_flight) == 2)
 
@@ -404,17 +405,16 @@ class TestGroupConcurrency:
         group = self._group(schedule, on_group_finished_factory(), concurrency=2)
 
         for priority in range(4):
-            await group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
+            group.put(Attempt(priority=priority, request=Request(url="https://example.com/page")))
 
-        # two dispatched and never finished, one held by the worker waiting for a permit
-        await wait_for(lambda: group.in_flight == 3)
+        await wait_for(lambda: len(in_flight) == 2)
+        assert group.in_flight == len(group._queue) == 2
         assert len(in_flight) == 2
 
         await group.close()
 
         assert group.in_flight == 0
-        assert group._permits is not None
-        assert group._permits._value == 2
+        assert not group.active
 
 
 class TestGroupPause:
@@ -429,15 +429,15 @@ class TestGroupPause:
 
         group = _group(schedule)
         group.start_listening()
-        # let the worker block on the empty queue: the pause has to reach it there
+        # A pause also applies to a group that is currently idle.
         await asyncio.sleep(0.01)
 
         paused_at = monotonic()
         group.pause(0.2)
-        await group.put(Attempt(priority=2, request=Request(url="https://example.com/late")))
+        group.put(Attempt(priority=2, request=Request(url="https://example.com/late")))
         await asyncio.sleep(0.05)
         assert group.active
-        await group.put(Attempt(priority=1, request=Request(url="https://example.com/urgent")))
+        group.put(Attempt(priority=1, request=Request(url="https://example.com/urgent")))
 
         await wait_for(lambda: len(sent) == 2)
         await group.close()
@@ -457,9 +457,9 @@ class TestGroupPause:
         group = _group(schedule, concurrency=1)
         group.start_listening()
         for i in range(2):
-            await group.put(Attempt(priority=i, request=Request(url=f"https://example.com/{i}")))
+            group.put(Attempt(priority=i, request=Request(url=f"https://example.com/{i}")))
 
-        await wait_for(lambda: group.in_flight == 2)
+        await wait_for(lambda: group.in_flight == 1 and len(group._queue) == 1)
 
         paused_at = monotonic()
         group.pause(0.2)
@@ -491,7 +491,7 @@ class TestGroupPause:
 
         group.pause(0.4)
         await asyncio.sleep(0.2)
-        assert group.worker_alive
+        assert group.listening
         assert not finished
 
         await wait_for(lambda: finished == ["group"])
@@ -501,7 +501,7 @@ class TestGroupPause:
         group = _group(mock_schedule)
         group.pause(60.0)
         group.start_listening()
-        await group.put(Attempt(priority=1, request=Request(url="https://example.com/1")))
+        group.put(Attempt(priority=1, request=Request(url="https://example.com/1")))
         await asyncio.sleep(0.01)
 
         await asyncio.wait_for(group.close(), timeout=1.0)
@@ -691,12 +691,8 @@ class TestRateLimitManager:
         assert len(manager._groups) == 0
 
     @pytest.mark.asyncio
-    async def test_a_group_whose_worker_is_gone_is_replaced(self, mock_schedule):
-        """Test that a request never lands in a group with nothing left to read its queue.
-
-        close() reproduces the window: it kills the worker and, the task being canceled rather
-        than finished, reports nothing.
-        """
+    async def test_a_closed_group_is_replaced(self, mock_schedule):
+        """An explicitly closed group can still be registered when the next request arrives."""
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True, default_interval=0.001),
             retry_config=RequestRetryConfig(),
@@ -707,7 +703,7 @@ class TestRateLimitManager:
 
             retired = manager._groups["example.com"]
             await retired.close()
-            assert not retired.worker_alive
+            assert not retired.listening
             assert manager._groups["example.com"] is retired
 
             await manager(Attempt(priority=2, request=Request(url="https://example.com/2")))
@@ -800,7 +796,7 @@ class TestRateLimitManager:
 
     @pytest.mark.asyncio
     async def test_shutdown_stops_a_group_behind_any_priority(self, mock_schedule):
-        """Test that the stop sentinel sorts after every request, whatever its priority."""
+        """Shutdown drains the group even if a request has the lowest priority."""
         async with RateLimitManager(
             config=RateLimitConfig(per_group=True),
             retry_config=RequestRetryConfig(),

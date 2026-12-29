@@ -1,11 +1,11 @@
 import asyncio
+import inspect
 from functools import partial
 from logging import getLogger
 from typing import Any
 
 from recadero._helpers.asyncio import execute_coroutines
 from recadero._helpers.deps import RESERVED_DEPENDENCIES, reject_reserved
-from recadero._helpers.func import get_func_kwargs
 from recadero.config import Config
 from recadero.holders import HandlerHolder, MiddlewareHolder
 from recadero.types import Entrypoint, GroupBy, ShouldRetry
@@ -37,7 +37,6 @@ class Executor:
         handler_holder: HandlerHolder | None = None,
     ):
         self._error_collector = ErrorCollector() if error_collector is None else error_collector
-        self._config = config
         self._entrypoints = entrypoints
         self._entrypoint_tasks: list[asyncio.Future[None]] = []
         self._entrypoints_canceled = False
@@ -46,12 +45,7 @@ class Executor:
         self._dependencies = {"config": config, "pipeline": pipeline_dispatcher.put_item, **dependencies}
         self._pipeline_dispatcher = pipeline_dispatcher
         self._request_manager = RequestManager(
-            scheduler_config=self._config.scheduler,
-            rate_limit_config=self._config.session.rate_limit,
-            retry_config=self._config.session.retry,
-            shutdown_check_interval=self._config.execution.shutdown_check_interval,
-            max_error_body_size=self._config.session.max_error_body_size,
-            buffer_body=self._config.session.buffer_body,
+            config,
             group_by=group_by,
             should_retry=should_retry,
             sessionmaker=sessionmaker,
@@ -61,7 +55,7 @@ class Executor:
             error_collector=self._error_collector,
             stats=stats,
         )
-        # the entrypoint senders wait for a free admission slot; the callbacks' do not
+        # Entrypoints can wait for admission and results. Handlers already hold a slot.
         self._entrypoint_dependencies = {
             "schedule_request": self._request_manager.sender,
             "schedule": self._request_manager.call_sender,
@@ -71,8 +65,8 @@ class Executor:
     async def run(self):
         """Run every entrypoint at once, then wait for the requests they scheduled, retries included.
 
-        A failed entrypoint cancels the others, and what is already queued is still sent. A canceled run
-        drops it. No entrypoint outlives the call either way.
+        A failed entrypoint cancels its peers and their awaited calls. Accepted work from
+        ``schedule`` and ``schedule_request`` drains. Cancelling the run drops that work too.
         """
         self._request_manager.start_listening()
         try:
@@ -104,7 +98,20 @@ class Executor:
     async def _run_entrypoints(self):
         "Run the entrypoints until all are done, or raise what the first of them, or the listener, failed with."
         for entrypoint in self._entrypoints:
-            kwargs = get_func_kwargs(entrypoint, **self._entrypoint_dependencies)
+            parameters = inspect.signature(entrypoint).parameters
+            kwargs = {
+                name: self._entrypoint_dependencies[name]
+                for name in parameters
+                if name in self._entrypoint_dependencies
+            }
+            # Preserve optional flags named fetch and explicitly registered dependencies.
+            param = parameters.get("fetch")
+            if (
+                param is not None
+                and param.default is inspect.Parameter.empty
+                and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            ):
+                kwargs.setdefault("fetch", self._request_manager.fetch)
             self._entrypoint_tasks.append(asyncio.ensure_future(entrypoint(**kwargs)))
 
         listener = self._request_manager.listener

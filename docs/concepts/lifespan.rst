@@ -1,7 +1,12 @@
 Application lifecycle
 =====================
 
-Each ``Recadero`` instance runs once. The CLI and ``await run(app)``
+For a service that awaits the result in a route, open a :doc:`Client <client>`
+in the service's lifespan. The `FastAPI client example
+<https://github.com/darkstussy/recadero/blob/main/examples/web_client.py>`_
+shows this pattern.
+
+For a background worker, each ``Recadero`` instance runs once. The CLI and ``await run(app)``
 manage startup and shutdown for you. Use ``async with app`` when a service
 needs to control how long the worker runs.
 
@@ -62,7 +67,7 @@ call ``wait()`` inside the context to let all requests finish.
 
 For a continuous worker, keep the context open for the life of the service
 and call ``await app.shutdown()`` when the service stops. The
-`FastAPI example <https://github.com/darkstussy/recadero/blob/main/examples/web_service.py>`_
+`FastAPI worker example <https://github.com/darkstussy/recadero/blob/main/examples/web_service.py>`_
 uses ``app.start()`` because the host manages its resources. Calling
 ``app.start()`` directly skips the Recadero lifespan. If the host handles
 signals, use ``run(app, install_signal_handlers=False)`` for a finite batch.

@@ -1,15 +1,21 @@
 from aiohttp import (
     ClientConnectionError,
     ClientConnectorDNSError,
+    ClientConnectorError,
+    ClientHandlerType,
     ClientHttpProxyError,
+    ClientOSError,
     ClientPayloadError,
     ClientProxyConnectionError,
+    ClientRequest,
+    ClientResponse,
     ClientSession,
     ClientSSLError,
     ClientTimeout,
     FormData,
     InvalidURL,
     NonHttpUrlClientError,
+    ServerDisconnectedError,
     ServerFingerprintMismatch,
     TCPConnector,
     TooManyRedirects,
@@ -74,6 +80,17 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
             async with within_deadline(deadline, self._request.url, self._request.method):
                 return await self._send(deadline)
 
+    async def _send_once(self, request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+        # aiohttp catches disconnects outside the middleware chain and can silently
+        # replay PUT and DELETE. Translate them here so only Recadero decides on retries.
+        try:
+            return await handler(request)
+        except (ClientOSError, ServerDisconnectedError) as exc:
+            if isinstance(exc, ClientConnectorError):
+                # aiohttp already excludes connector errors, including DNS, TLS and proxy failures.
+                raise
+            raise ConnectionFailed(self._request.url, self._request.method, str(exc) or type(exc).__name__) from exc
+
     async def _send(self, deadline: float | None) -> Response:
         data = self._request.data
 
@@ -93,6 +110,9 @@ class AiohttpRequestContextManager(BaseRequestContextManager):
             self._session.request(
                 url=self._request.url,
                 method=self._request.method,
+                # Per-request middleware replaces the session chain. Preserve a
+                # borrowed client's middleware without modifying the shared session.
+                middlewares=(self._send_once, *self._session._middlewares),
                 params=self._request.params,
                 data=data,
                 json=self._request.json_data,

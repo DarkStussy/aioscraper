@@ -28,9 +28,8 @@ from recadero.exceptions import (
 from recadero.holders import MiddlewareHolder
 from recadero.types import File, GroupPolicy, Request, RequestHandler, RequestMiddleware, Response
 from recadero.types.session import Attempt
+from tests.manager import make_manager
 from tests.mocks import make_response
-
-NO_RETRIES = RequestRetryConfig(enabled=False)
 
 
 def _http_error(status: int = 503) -> HTTPException:
@@ -104,13 +103,9 @@ def middleware_holder() -> MiddlewareHolder:
 @pytest.fixture
 def base_manager_factory(middleware_holder: MiddlewareHolder):
     def factory(*, session_factory, default_interval=0.0):
-        manager = RequestManager(
-            scheduler_config=SchedulerConfig(),
+        manager = make_manager(
             rate_limit_config=RateLimitConfig(default_interval=default_interval),
-            retry_config=NO_RETRIES,
-            shutdown_check_interval=0.01,
             sessionmaker=session_factory,
-            dependencies={},
             middleware_holder=middleware_holder,
         )
         manager.start_listening()
@@ -126,19 +121,13 @@ async def test_errback_failure_wrapped_in_exception_group():
     async def errback(exc: Exception):
         raise ValueError("errback failed")
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
     with pytest.raises(ExceptionGroup) as excinfo:
-        await manager._handle_exception(
+        await manager._delivery.failure(
             Request(url="https://api.test.com/errback", errback=errback),
             RuntimeError("boom"),
         )
@@ -280,13 +269,8 @@ async def test_dispatch_rejects_what_a_middleware_broke():
     middleware_holder = MiddlewareHolder()
     middleware_holder.add(factory)
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
-        dependencies={},
         middleware_holder=middleware_holder,
     )
     manager.start_listening()
@@ -333,14 +317,9 @@ async def test_dependencies_injected_into_callback():
         captured["response"] = response
         captured["custom_dep"] = custom_dep
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
         dependencies={"custom_dep": "injected_value"},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -369,11 +348,7 @@ async def test_dependencies_injected_into_middleware():
     middleware_holder = MiddlewareHolder()
     middleware_holder.add(factory)
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
         dependencies={"custom_dep": "middleware_value"},
         middleware_holder=middleware_holder,
@@ -397,14 +372,8 @@ async def test_schedule_request_available_in_dependencies():
         captured["response"] = response
         captured["schedule_request"] = schedule_request
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -421,29 +390,24 @@ async def test_schedule_request_available_in_dependencies():
 @pytest.mark.asyncio
 async def test_queue_processes_requests():
     """Test that queue processes requests correctly."""
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=RateLimitConfig(per_group=False, default_interval=0.05),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
-    assert manager._ready_queue.empty()
+    assert not manager._queue
 
     await manager.sender(Request(url="https://api.test.com/test"))
 
     # Queue should have items
-    assert not manager._ready_queue.empty()
+    assert manager._queue
 
     # Get item from queue
-    await manager._ready_queue.get()
+    assert manager._queue.pop_ready() is not None
 
     # Queue should be empty again
-    assert manager._ready_queue.empty()
+    assert not manager._queue
 
     await manager.close()
 
@@ -451,14 +415,8 @@ async def test_queue_processes_requests():
 @pytest.mark.asyncio
 async def test_exception_logged_when_no_errback(caplog):
     """Test that exception is logged when errback is not provided."""
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=lambda: FixedStatusSession(status=500, body="server error"),
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -480,14 +438,8 @@ async def test_url_with_params_is_parsed():
     async def callback(response: Response):
         captured["url"] = response.url
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -547,14 +499,10 @@ async def test_retried_request_is_reported_to_adaptive_limiter():
         base_delay=10.0,
     )
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
         retry_config=retry_config,
-        shutdown_check_interval=0.01,
         sessionmaker=lambda: FixedStatusSession(status=503, body="unavailable"),
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
     outcomes = _spy_on_outcomes(manager)
@@ -574,13 +522,13 @@ async def test_retried_request_is_reported_to_adaptive_limiter():
         assert group.interval == pytest.approx(0.1)
     finally:
         # Drop the parked retry so the listener drains instead of waiting 10s.
-        manager._delayed_heap.clear()
+        manager._queue.delayed.clear()
         await asyncio.wait_for(manager.shutdown(), timeout=5.0)
         await manager.close()
 
     assert manager._task is not None
     assert manager._task.done()
-    assert not manager._delayed_heap
+    assert not manager._queue.delayed
 
 
 @pytest.mark.asyncio
@@ -592,14 +540,9 @@ async def test_unsupported_option_reaches_errback_without_an_outcome():
         captured["exc"] = exc
         captured["request"] = request
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=lambda: HttpxSession(timeout=1.0, verify=True, proxy=None),
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     outcomes = _spy_on_outcomes(manager)
 
@@ -632,13 +575,9 @@ async def test_outcome_goes_to_the_group_that_paced_the_request():
     middleware_holder = MiddlewareHolder()
     middleware_holder.add(rewrite_host)
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
         middleware_holder=middleware_holder,
     )
     outcomes = _spy_on_outcomes(manager)
@@ -653,14 +592,9 @@ async def test_outcome_goes_to_the_group_that_paced_the_request():
 @pytest.mark.asyncio
 async def test_none_is_a_group_key_like_any_other():
     """None is Hashable, so a group_by may return it and its outcomes must still arrive."""
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
         group_by=lambda request: GroupPolicy(key=None, interval=0.001),
     )
     outcomes = _spy_on_outcomes(manager)
@@ -682,14 +616,9 @@ async def test_callback_failure_is_not_reported_as_transport_failure():
         # a trigger type, so the outcome below is missing because it was never recorded
         raise TransportTimeout("https://api.test.com/ok", "GET", "callback boom")
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     outcomes = _spy_on_outcomes(manager)
 
@@ -715,14 +644,9 @@ async def test_errback_failure_is_not_reported_as_transport_failure():
     async def errback(exc: Exception):
         raise ValueError("errback boom")
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=_adaptive_rate_limit_config(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     outcomes = _spy_on_outcomes(manager)
 
@@ -744,8 +668,8 @@ async def test_next_timeout_uses_shutdown_check_interval(base_manager_factory):
     """The queue poll timeout comes from shutdown_check_interval, not a constant."""
     manager = base_manager_factory(session_factory=FakeSession)
 
-    assert not manager._delayed_heap
-    assert manager._next_timeout() == 0.01
+    assert not manager._queue.delayed
+    assert manager._queue.next_timeout() == 0.01
 
     await manager.close()
 
@@ -760,7 +684,7 @@ async def test_shutdown_is_not_delayed_by_a_parked_request(base_manager_factory)
     # Let the listener reach the wait while the entry is still in the heap.
     await asyncio.sleep(0.05)
 
-    manager._delayed_heap.clear()
+    manager._queue.delayed.clear()
     await asyncio.wait_for(manager.shutdown(), timeout=2.0)
 
     await manager.close()
@@ -776,14 +700,8 @@ async def test_close_stops_queue_processing():
         calls.append("callback")
         finished.set()
 
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    manager = make_manager(
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -808,7 +726,7 @@ async def test_a_retry_that_never_reached_the_queue_is_not_counted(base_manager_
     async def failing_admit(*args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr("recadero.core.request_manager._admit", failing_admit)
+    monkeypatch.setattr(manager, "_admit", failing_admit)
 
     with pytest.raises(asyncio.CancelledError):
         await manager._retry(attempt(Request(url="https://api.test.com/flaky")), _http_error())
@@ -818,18 +736,34 @@ async def test_a_retry_that_never_reached_the_queue_is_not_counted(base_manager_
     await manager.close()
 
 
-def _idle_manager(**kwargs: Any) -> RequestManager:
+def _idle_manager(*, shutdown_check_interval: float = 0.01, **kwargs: Any) -> RequestManager:
     "Listener not started, so the queues hold still."
-    return RequestManager(
-        scheduler_config=SchedulerConfig(),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
+    return make_manager(
+        shutdown_check_interval=shutdown_check_interval,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
         **kwargs,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_waiting", [False, True])
+async def test_new_earliest_deadline_wakes_the_listener(already_waiting: bool):
+    manager = _idle_manager(shutdown_check_interval=60)
+    sent = asyncio.Event()
+
+    async def record():
+        sent.set()
+
+    try:
+        if already_waiting:
+            await manager.sender(Request("https://api.test.com/later", delay=30))
+        manager.start_listening()
+        await asyncio.sleep(0)
+        await manager.sender(Request("https://api.test.com/soon", delay=0.01, callback=record))
+        async with asyncio.timeout(1):
+            await sent.wait()
+    finally:
+        await manager.close()
 
 
 class SlowRequestContextManager(BaseRequestContextManager):
@@ -856,14 +790,9 @@ async def test_a_due_delayed_request_competes_by_its_own_priority():
         if request.url.endswith("/delayed"):
             delayed_sent.set()
 
-    manager = RequestManager(
+    manager = make_manager(
         scheduler_config=SchedulerConfig(concurrent_requests=1),
-        rate_limit_config=RateLimitConfig(),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=SlowSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
     )
     manager.start_listening()
 
@@ -882,22 +811,21 @@ async def test_a_due_delayed_request_competes_by_its_own_priority():
         await manager.sender(Request(url="https://api.test.com/delayed", delay=0.05, priority=-1, callback=callback))
         await asyncio.wait_for(produce(), timeout=10.0)
     finally:
-        manager._ready_queue = asyncio.PriorityQueue()
         await manager.close()
 
     assert "https://api.test.com/delayed" in sent
 
 
 @pytest.mark.asyncio
-async def test_pop_due_delayed_restores_the_request_priority():
+async def test_pop_due_delayed_keeps_the_admitted_priority():
     manager = _idle_manager()
     request = Request(url="https://api.test.com/delayed", priority=-100)
-    manager._delayed_heap.append(Attempt(priority=0.0, request=request))
-    manager._ready_queue.put_nowait(Attempt(priority=0, request=Request(url="https://api.test.com/normal")))
+    manager._queue.put(Attempt(priority=request.priority, request=request), deadline=0.0)
+    request.priority = 100
+    manager._queue.put(Attempt(priority=0, request=Request(url="https://api.test.com/normal")))
 
-    await manager._pop_due_delayed()
-
-    first = manager._ready_queue.get_nowait()
+    first = manager._queue.pop_ready()
+    assert first is not None
     assert first.request is request
     assert first.priority == -100
 
@@ -912,8 +840,8 @@ async def test_a_delay_that_never_comes_due_is_rejected(delay: float):
     with pytest.raises(InvalidRequestData, match="delay"):
         await manager.sender(Request(url="https://api.test.com/x", delay=delay))
 
-    assert not manager._delayed_heap
-    assert manager._ready_queue.empty()
+    assert not manager._queue.delayed
+    assert not manager._queue
     await manager.close()
 
 
@@ -923,8 +851,8 @@ async def test_a_zero_delay_queues_the_request_ready():
 
     await manager.sender(Request(url="https://api.test.com/x", delay=0))
 
-    assert not manager._delayed_heap
-    assert manager._ready_queue.qsize() == 1
+    assert not manager._queue.delayed
+    assert len(manager._queue) == 1
     await manager.close()
 
 
@@ -969,14 +897,10 @@ def _policy(**overrides: Any) -> GroupPolicy:
     ],
 )
 async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any, message: str):
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
+        scheduler_config=SchedulerConfig(ready_queue_max_size=1),
         rate_limit_config=RateLimitConfig(per_group=True),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
         group_by=group_by,
     )
     manager.start_listening()
@@ -985,20 +909,16 @@ async def test_a_broken_group_by_fails_the_wait_instead_of_hanging(group_by: Any
         await manager.sender(Request(url="https://api.test.com/x"))
         with pytest.raises(RecaderoError, match=message):
             await asyncio.wait_for(manager.wait(), timeout=5.0)
+        assert manager._admission_slots.count == 0
     finally:
         await manager.close()
 
 
 @pytest.mark.asyncio
 async def test_a_failing_group_by_keeps_its_cause():
-    manager = RequestManager(
-        scheduler_config=SchedulerConfig(),
+    manager = make_manager(
         rate_limit_config=RateLimitConfig(per_group=True),
-        retry_config=NO_RETRIES,
-        shutdown_check_interval=0.01,
         sessionmaker=FakeSession,
-        dependencies={},
-        middleware_holder=MiddlewareHolder(),
         group_by=_broken_group_by,
     )
     manager.start_listening()
@@ -1027,13 +947,8 @@ def test_a_failing_middleware_factory_leaves_no_session():
     holder.add(broken_factory)
 
     with pytest.raises(RecaderoError, match="Failed to instantiate"):
-        RequestManager(
-            scheduler_config=SchedulerConfig(),
-            rate_limit_config=RateLimitConfig(),
-            retry_config=NO_RETRIES,
-            shutdown_check_interval=0.01,
+        make_manager(
             sessionmaker=sessionmaker,
-            dependencies={},
             middleware_holder=holder,
         )
 

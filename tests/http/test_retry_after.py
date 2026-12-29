@@ -29,3 +29,14 @@ def test_parse_retry_after_case_insensitive():
 
     retry_after = parse_retry_after(exc)
     assert retry_after == 60.0
+
+
+def test_unrepresentable_retry_date_is_ignored():
+    exc = HTTPException(
+        url="https://example.com",
+        method="GET",
+        status_code=503,
+        headers={"Retry-After": "Sun, 06 Nov 111111111111111111111111111 08:49:37 GMT"},
+        message="Unavailable",
+    )
+    assert parse_retry_after(exc) is None

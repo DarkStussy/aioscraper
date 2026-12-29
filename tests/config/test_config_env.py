@@ -13,6 +13,7 @@ def test_load_config_reads_env_overrides(monkeypatch):
     monkeypatch.setenv("SESSION_TRUST_ENV", "true")
 
     monkeypatch.setenv("SCHEDULER_CONCURRENT_REQUESTS", "2")
+    monkeypatch.setenv("SCHEDULER_CONCURRENT_HANDLERS", "5")
     monkeypatch.setenv("SCHEDULER_PENDING_REQUESTS", "3")
     monkeypatch.setenv("SCHEDULER_CLOSE_TIMEOUT", "0.7")
     monkeypatch.setenv("SCHEDULER_READY_QUEUE_MAX_SIZE", "128")
@@ -32,6 +33,7 @@ def test_load_config_reads_env_overrides(monkeypatch):
     assert config.session.trust_env is True
 
     assert config.scheduler.concurrent_requests == 2
+    assert config.scheduler.concurrent_handlers == 5
     assert config.scheduler.pending_requests == 3
     assert config.scheduler.close_timeout == 0.7
     assert config.scheduler.ready_queue_max_size == 128
@@ -131,11 +133,13 @@ def test_load_config_raises_on_invalid_proxy_url(monkeypatch):
 def test_load_config_reads_per_group(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SESSION_RATE_LIMIT_PER_GROUP", "true")
     monkeypatch.setenv("SESSION_RATE_LIMIT_INTERVAL", "0.25")
+    monkeypatch.setenv("SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER", "true")
 
     config = load_config()
 
     assert config.session.rate_limit.per_group is True
     assert config.session.rate_limit.default_interval == 0.25
+    assert config.session.rate_limit.respect_retry_after
 
 
 def test_load_config_rejects_adaptive_without_per_group(monkeypatch: pytest.MonkeyPatch):
