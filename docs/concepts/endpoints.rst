@@ -59,16 +59,11 @@ token, timestamp or signature. An endpoint should be quick and free of side
 effects. It cannot be ``async``, so refresh tokens elsewhere and read the
 current one here.
 
-With ``fetch``, keep the HTTP method and group key stable. Changing either
-during a rebuild fails the call without another retry.
-
-With ``schedule`` and :ref:`per-group limits <rate-limit-config>`, the new request can belong to
-another group, for example after switching to a different host or account.
-Recadero then queues the attempt again, so it waits for its turn there. If
-the endpoint picks yet another group by then, Recadero sends the request it
-queued. That request was built before the wait, so its token or signature can
-be out of date. To avoid both the extra wait and the older request, pick the
-host or account before scheduling and pass it as an argument.
+Both ``fetch`` and ``schedule`` require the same :ref:`limits <rate-limit-config>`
+on every build and middleware dispatch. A change fails the call with
+``LimitError`` and skips retries. Pick the account before scheduling and
+pass it to the endpoint. To switch accounts, create a new call.
+``fetch`` also requires the same HTTP method.
 
 Recadero keeps references to the arguments until the call finishes, retries included,
 so do not change a ``dict`` or ``list`` you passed to either function.
@@ -317,8 +312,7 @@ body of a ``200``. Raise it from ``parse`` and accept it in ``should_retry``.
 - The :ref:`adaptive rate limiter <adaptive-rate-limiting>` ignores ``parse``
   failures on purpose. It follows HTTP statuses and transport errors, so an
   error in the body of a ``200`` counts as a success. If an API reports its
-  limits that way, set a fixed interval for its :ref:`group
-  <rate-limit-config>`.
+  limits that way, use a :ref:`fixed interval <rate-limit-config>`.
 
 With :ref:`buffer_body=False <body-buffering>`, consume the stream inside
 ``parse`` for ``fetch``. For a scheduled call, ``parse`` can return the

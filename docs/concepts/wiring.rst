@@ -88,7 +88,7 @@ buffered handlers separately from HTTP requests. For example, use the
        other = await fetch(count, "python/typeshed")
        print(total, other)
 
-The first response is buffered and its connection and group permit are
+The first response is buffered and its connection and concurrency permit are
 released before ``compare`` starts. The second call returns directly to
 ``compare``, so it needs no handler slot. The run waits for handlers,
 their pipeline writes and any follow-up requests before closing resources.

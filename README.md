@@ -97,21 +97,25 @@ shows how to skip a missing repository and total the successful results.
 
 ## Control the request rate
 
-A fast API can receive many requests per second even with two tasks.
-To space requests to each host 250 ms apart and honor a group-wide
-`Retry-After` on 429 or 503, run the batch with these settings.
+Declare the quota where you build the request. This version of `stars` spaces
+starts at least 250 ms apart across all repositories on the same client.
 
-```bash
-export SESSION_RATE_LIMIT_PER_GROUP=true
-export SESSION_RATE_LIMIT_INTERVAL=0.25
-export SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER=true
-python stars.py
+```python
+from recadero import Limit
+
+github = Limit.every("github", seconds=0.25)
+
+
+def stars(repo: str) -> Call[int]:
+    url = f"https://api.github.com/repos/{repo}"
+    return Call(Request(url, limit=github.by("public")), parse_stars)
 ```
 
-Use [group_by](https://recadero.readthedocs.io/en/latest/concepts/client.html#shared-limits)
-to share a quota by account or method. With
-[adaptive rate limiting](https://recadero.readthedocs.io/en/latest/concepts/config.html#adaptive-rate-limiting),
-a 429 can slow down one group while the others continue at their own rates.
+Use `.by(account_id)` to give each account its own quota. Pass a tuple
+to enforce several [limits](https://recadero.readthedocs.io/en/latest/concepts/config.html#rate-limiting)
+together. A `429` pauses the request's keys. Other accounts can continue.
+Keep one client per quota owner. Workers in separate processes cannot
+coordinate a shared quota in this beta.
 
 ## Integrate with an application
 

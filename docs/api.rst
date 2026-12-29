@@ -9,8 +9,8 @@ is defined.
 
    from recadero import Call, Client, Fetch, File, Pipeline, Recadero, Request, Response, Router, RunResult
    from recadero import Limit, Schedule, ScheduleRequest, each, run
-   from recadero.config import Config, RateLimitConfig, SchedulerConfig, SessionConfig
-   from recadero.types import GroupPolicy, ItemHandler, RequestHandler
+   from recadero.config import Config, SchedulerConfig, SessionConfig
+   from recadero.types import ItemHandler, RequestHandler
 
 See :doc:`compatibility` for the versioning policy.
 
@@ -50,8 +50,6 @@ Configuration
 .. autoclass:: recadero.config.models.PipelineConfig
 .. autoclass:: recadero.config.models.HttpBackend
 .. autoclass:: recadero.config.models.BackoffStrategy
-.. autoclass:: recadero.config.models.RateLimitConfig
-.. autoclass:: recadero.config.models.AdaptiveRateLimitConfig
 .. autoclass:: recadero.config.models.ErrorPolicy
 .. autofunction:: recadero.config.loader.load_config
 
@@ -63,6 +61,8 @@ Request limits
    :members: every, window, concurrent, adaptive, by
 
 .. autoclass:: recadero.limits.Bound
+.. autodata:: recadero.limits.Rule
+.. autodata:: recadero.limits.Limits
 .. autoexception:: recadero.limits.LimitError
 .. autoexception:: recadero.limits.LimitConflict
 .. autoexception:: recadero.limits.LimitCapacity
@@ -85,8 +85,6 @@ Session
 .. autodata:: recadero.core.session.factory.HttpClient
 .. autoclass:: recadero.types.session.BasicAuth
 .. autoclass:: recadero.types.session.File
-.. autoclass:: recadero.types.app.GroupPolicy
-.. autodata:: recadero.types.app.GroupBy
 .. autodata:: recadero.types.app.ShouldRetry
 .. autofunction:: recadero.config.converters.parse_exception
 .. autofunction:: recadero.config.converters.parse_ssl

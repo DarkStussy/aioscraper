@@ -53,6 +53,10 @@ exit with code ``0``. Omit ``errback`` to have Recadero log the failure and
 record it in :ref:`RunResult <unhandled-errors>`. If the errback itself raises,
 Recadero records an ``ExceptionGroup`` containing both errors.
 
+A limit error during admission raises on ``await schedule_request(...)``.
+After admission, a refusal such as ``LimitCapacity`` or ``RetryAfterTooLong``
+reaches the errback. Limit errors bypass automatic retries.
+
 .. _pagination:
 
 Request the next page

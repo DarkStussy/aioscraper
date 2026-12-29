@@ -25,9 +25,11 @@ A 401 stops that task while the others continue.
 
    import asyncio
 
-   from recadero import Call, Client, Request, Response, each
+   from recadero import Call, Client, Limit, Request, Response, each
    from recadero.exceptions import HTTPException
-   from recadero.types import GroupPolicy
+
+   pages = Limit.every("pages", seconds=0.1)
+   accounts = Limit.concurrent("accounts", max_in_flight=1)
 
 
    async def parse_ids(response: Response) -> list[int]:
@@ -38,13 +40,9 @@ A 401 stops that task while the others continue.
        request = Request(
            f"https://api.example.com/accounts/{account}/items",
            params={"page": page},
-           state={"account": account},
+           limit=(pages.by(account), accounts.by(account)),
        )
        return Call(request, parse_ids)
-
-
-   def limits(request: Request) -> GroupPolicy:
-       return GroupPolicy(key=request.state["account"], interval=0.1, concurrency=1)
 
 
    async def collect(client: Client, account: str) -> None:
@@ -59,7 +57,7 @@ A 401 stops that task while the others continue.
 
 
    async def main() -> None:
-       async with Client(group_by=limits) as client:
+       async with Client() as client:
            async def sync_account(account: str) -> None:
                try:
                    await collect(client, account)
@@ -120,16 +118,15 @@ for the client's queue.
 Shared limits
 -------------
 
-Passing ``group_by`` to ``Client`` enables grouping. Methods share a quota
-when they return the same key. Return a tuple such as ``(account, family)``
-to give each family of methods a separate quota. For automatic grouping by
-hostname set ``RateLimitConfig(per_group=True)`` and omit the hook.
-Keep the same initial interval and concurrency for every use of a key.
-The first request sets them until the group expires. If another request
-joins that group with different settings, Recadero logs a warning.
-Rebuilding a request does not reconfigure its group. Adaptive pacing
-can still change the current interval.
-See :ref:`rate-limit-config` for adaptive pacing and concurrency settings.
+Bind a named limit to the account that owns the quota. In the example,
+other methods can use ``accounts.by(account)`` without sharing the page
+interval. A tuple requires every limit to admit the attempt at once.
+A client-wide ``rule`` adds limits to the endpoint's own bindings.
+See :ref:`rate-limit-config` for windows, server pauses and migration.
+
+Descriptions carry no counters. You can reuse them across event loops,
+but each client needs its own loop and keeps independent counters.
+Sharing one account across processes is unsupported in this beta.
 
 The client reads :doc:`configuration <config>` from the environment by
 default. Pass ``config=Config(...)`` to set it directly. Session and scheduler
@@ -141,11 +138,9 @@ Attempts and failures
 ---------------------
 
 - The endpoint runs once before admission and again before each attempt.
-  Keep the HTTP method and group key stable. Changing either during a rebuild
-  fails the call, even if a retry hook accepts all errors. Middleware
-  must preserve both values too. Keep ``group_by`` free of side effects.
-  It can run again before each middleware dispatch. A retry can refresh
-  headers or a signature without changing the account.
+  Keep the method, request limits and rule bindings stable. Recadero checks
+  them again before each send, including requests passed by middleware.
+  A retry can refresh headers or a signature. Keep ``rule`` free of side effects.
 - Each attempt starts with a copy of the calling task's context. Middleware
   factories registered with ``@client.middleware`` run once at entry.
   Consume a streaming body inside the parser while the connection is open.
@@ -165,11 +160,9 @@ Attempts and failures
   cannot detect that dependency and both tasks may wait for the same slot.
 - Catch ``HTTPException`` inside an account task to handle a 401 locally.
   An uncaught exception in a ``TaskGroup`` cancels its siblings.
-- If ``group_by`` fails during initial routing, the shared listener stops,
-  pending calls fail and active attempts are cancelled. Use a new client
-  after correcting the hook. If the hook fails while validating a rebuilt
-  call or a middleware dispatch, only that call fails. Recadero preserves
-  the cause and skips automatic retries.
+- A failed rule raises ``LimitError`` on that call. Its ``__cause__`` holds
+  the original exception. The client continues serving other calls.
+  A limit error skips automatic retries.
 
 Timeouts and shutdown
 ---------------------
@@ -181,7 +174,7 @@ endpoint, including a keyword named ``timeout``.
 
 Cancelling a caller removes its pending work or interrupts its active attempt.
 A server may already have applied a write. Cancelling one retry leaves any
-shared group pause in effect.
+shared server pause in effect.
 
 Enter a client once on one event loop. Keep the task group inside the client
 block to wait for all results. On exit, the client cancels accepted calls,

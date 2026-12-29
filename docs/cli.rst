@@ -65,8 +65,8 @@ See :doc:`/concepts/config` for examples and defaults.
 CLI flags
 ~~~~~~~~~
 
-- ``--concurrent-requests N`` limits the number of active attempts across all
-  groups. It overrides ``SCHEDULER_CONCURRENT_REQUESTS``.
+- ``--concurrent-requests N`` limits the total number of active attempts.
+  It overrides ``SCHEDULER_CONCURRENT_REQUESTS``.
 - ``--pending-requests N`` sets the number of attempts that can wait inside
   the scheduler. It overrides ``SCHEDULER_PENDING_REQUESTS``.
 - ``--allow-partial-success`` overrides ``EXECUTION_ON_ERROR`` for completed
@@ -169,38 +169,13 @@ See :ref:`retry-config`.
 - ``SESSION_RETRY_EXCEPTIONS`` → ``exceptions``
 - ``SESSION_RETRY_METHODS`` → ``methods``
 
-:class:`RateLimitConfig <recadero.config.models.RateLimitConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Request limits
+~~~~~~~~~~~~~~
 
-See :ref:`rate-limit-config`.
-
-Set ``SESSION_RATE_LIMIT_PER_GROUP=true`` before setting a positive
-``SESSION_RATE_LIMIT_GROUP_CONCURRENCY``.
-
-- ``SESSION_RATE_LIMIT_PER_GROUP`` → ``per_group``
-- ``SESSION_RATE_LIMIT_INTERVAL`` → ``default_interval``
-- ``SESSION_RATE_LIMIT_CLEANUP_TIMEOUT`` → ``cleanup_timeout``
-- ``SESSION_RATE_LIMIT_GROUP_CONCURRENCY`` → ``group_concurrency``
-- ``SESSION_RATE_LIMIT_RESPECT_RETRY_AFTER`` → ``respect_retry_after`` for fixed-rate groups
-
-:class:`AdaptiveRateLimitConfig <recadero.config.models.AdaptiveRateLimitConfig>`
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-See :ref:`adaptive-rate-limiting`.
-
-Set both ``SESSION_RATE_LIMIT_PER_GROUP=true`` and
-``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED=true`` to use the following options.
-Recadero ignores these options while adaptive rate limiting is off.
-
-- ``SESSION_RATE_LIMIT_ADAPTIVE_ENABLED`` → enables ``rate_limit.adaptive``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_MIN_INTERVAL`` → ``min_interval``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_MAX_INTERVAL`` → ``max_interval``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_INCREASE_FACTOR`` → ``increase_factor``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_DECREASE_STEP`` → ``decrease_step``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_SUCCESS_THRESHOLD`` → ``success_threshold``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_EWMA_ALPHA`` → ``ewma_alpha``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_RESPECT_RETRY_AFTER`` → ``respect_retry_after``
-- ``SESSION_RATE_LIMIT_ADAPTIVE_INHERIT_RETRY_TRIGGERS`` → ``inherit_retry_triggers``
+Set :ref:`request limits <rate-limit-config>` on the request or pass a
+``rule`` to the application. Remove old ``SESSION_RATE_LIMIT_*`` variables
+after migrating the quota. ``load_config()`` rejects them to prevent
+running without the intended limits.
 
 :class:`SchedulerConfig <recadero.config.models.SchedulerConfig>`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

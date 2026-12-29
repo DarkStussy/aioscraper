@@ -69,14 +69,15 @@ the same functions in reverse order.
 
 .. _middleware-pause:
 
-Paused groups
+Server pauses
 -------------
 
-With group pauses enabled in fixed or adaptive mode, another request
-can receive a ``Retry-After`` while your middleware is still preparing a
-request for the same group. If the HTTP client has yet to receive the
-request, Recadero releases the scheduler slot and reruns the entire chain
-after the pause. Make sure setup code can run more than once.
+Preserve the request's limit bindings. A response to another request can
+pause a shared key during middleware or a wait for a connection.
+Recadero checks again before writing. If paused, it returns the reservation
+and runs the chain again after the pause. Setup code must tolerate this.
+If a streaming upload has yielded data before the first write, Recadero
+fails the call to avoid replaying a potentially exhausted stream.
 
 Recadero signals the pause through ``call_next`` with an internal
 ``BaseException``. Let it propagate. An ``except Exception`` block leaves
@@ -84,9 +85,8 @@ it alone, and ``finally`` blocks and async context managers still run.
 You can use ``asyncio.TaskGroup`` around ``call_next``. If cleanup raises a
 new exception, the retry policy handles it as a failure.
 
-Once a request has reached the client, calling ``call_next`` a second
-time in the same attempt bypasses the pause. To respect the pause, raise
-an exception that the retry policy handles.
+Dispatch a limited attempt only once. A second dispatch raises ``LimitError``.
+Use the retry policy to obtain fresh capacity for another attempt.
 
 Sharing data with the callback
 ------------------------------
