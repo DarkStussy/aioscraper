@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass, field
 from http import HTTPMethod
+from http.cookiejar import CookieJar
 from http.cookies import BaseCookie, Morsel, SimpleCookie
 from itertools import count
 from typing import (
@@ -20,6 +21,7 @@ from multidict import MultiMapping
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero.exceptions import ResponseTooLarge, StreamConsumed
 from recadero.limits import LimitError, Limits
+from recadero.types import middleware as _middleware
 
 if TYPE_CHECKING:
     from recadero.core.calls import ScheduledCall
@@ -42,6 +44,13 @@ DEFAULT_CHUNK_SIZE = 65536
 DEFAULT_MAX_ERROR_BODY_SIZE = 65536
 # bounds what 64 concurrent bodies hold at 2 GiB, and no API payload reaches it by accident
 DEFAULT_MAX_RESPONSE_BODY_SIZE = 32 * 1024 * 1024
+
+
+class NoCookies(CookieJar):
+    """Cookie jar for an httpx or httpx2 client that must not store any cookies."""
+
+    def set_cookie(self, cookie, *args, **kwargs):
+        return
 
 
 class File(NamedTuple):
@@ -110,6 +119,12 @@ class Request:
             :attr:`RequestRetryConfig.methods <recadero.config.models.RequestRetryConfig.methods>`
         priority (int): Lower integers go first, with ties in scheduling order. Admission rejects
             booleans and non-integers and preserves the priority during a delay.
+        same_origin_redirects (bool): Follow GET redirects only to the same scheme, host and
+            effective port. Overrides allow_redirects and checks each hop before sending.
+        stateless (bool): Use a cookie-free session. Custom sessions must also honor this flag.
+        middleware (RequestMiddleware | None): A request-specific middleware, run after the
+            registered middleware and before the transport. Captured from the freshly built
+            request for each attempt, even if an outer middleware passes a replacement.
         callback (Callable[..., Awaitable] | None): Awaited on a successful response, with the
             arguments it names - ``response``, ``request``, the run's dependencies, and the entries
             of ``cb_kwargs``
@@ -149,6 +164,9 @@ class Request:
     delay: float | None = None
     retryable: bool | None = None
     priority: int = 0
+    same_origin_redirects: bool = False
+    stateless: bool = False
+    middleware: "_middleware.RequestMiddleware | None" = field(default=None, repr=False)
     callback: Callable[..., Awaitable[Any]] | None = None
     cb_kwargs: dict[str, Any] = field(default_factory=dict)
     errback: Callable[..., Awaitable[Any]] | None = None

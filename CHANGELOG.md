@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Declare public and authenticated endpoints with the experimental `recadero.api.ServiceBuilder`. Use one mapper or override conversion by destination. Each method can require credentials, accept a guest or skip authentication. Bound calls support shared token renewal through `Auth.renew`. Class-level factories work with `fetch`, `schedule` and registered callbacks. The scheduler applies request-specific middleware on every attempt. Typed requests use cookie-free sessions and GET follows same-origin redirects.
+- [#14](https://github.com/DarkStussy/recadero/pull/14) Recadero sizes its connection pools to allow `SchedulerConfig.concurrent_requests` above 100 on all HTTP backends. A supplied `http_client` keeps its own pool limits, which can still cap concurrency.
+
 ## 0.20.0 (2026-12-29)
 
 **Breaking change.** This release removes `group_by`, `GroupPolicy` and the `SESSION_RATE_LIMIT_*` environment variables. Follow the [migration guide](https://recadero.readthedocs.io/en/latest/concepts/config.html#migrating-from-group-settings) before upgrading. Use `Request.limit` for endpoint quotas and `rule` for additional client-wide limits.

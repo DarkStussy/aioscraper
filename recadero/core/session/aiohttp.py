@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterable
 from contextvars import ContextVar
+from dataclasses import replace
 from types import SimpleNamespace
+from urllib.request import getproxies, proxy_bypass
 
 from aiohttp import (
     ClientConnectionError,
@@ -16,6 +18,7 @@ from aiohttp import (
     ClientSession,
     ClientSSLError,
     ClientTimeout,
+    DummyCookieJar,
     FormData,
     InvalidURL,
     NonHttpUrlClientError,
@@ -26,6 +29,7 @@ from aiohttp import (
     TraceConfig,
 )
 from aiohttp.helpers import BasicAuth
+from yarl import URL
 
 from recadero import exceptions
 from recadero.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TLSError, TransportTimeout
@@ -272,25 +276,65 @@ class AiohttpSession(BaseSession):
         )
 
         self._trace = None
+        self._borrowed = client is not None
+        self._proxy = proxy
+        self._stateless: ClientSession | None = None
+
+    def _without_cookies(self) -> ClientSession:
+        if self._borrowed:
+            if (
+                not isinstance(self._session.cookie_jar, DummyCookieJar)
+                or self._session.auth is not None
+                or any(name in self._session.headers for name in ("Authorization", "Cookie", "Host"))
+            ):
+                raise exceptions.UnsupportedRequestOption(
+                    "aiohttp",
+                    "stateless",
+                    "Supply a cookie-free ClientSession with DummyCookieJar and no default credentials.",
+                )
+            if not self._session.trust_env:
+                return self._session
+        if self._stateless is None:
+            # One connector and pool, two independent cookie policies.
+            self._stateless = ClientSession(
+                timeout=self._session.timeout,
+                connector=self._session.connector,
+                connector_owner=False,
+                cookie_jar=DummyCookieJar(),
+                proxy=self._proxy,
+                headers=self._session.headers,
+                trust_env=False,
+            )
+        return self._stateless
 
     def watch(self, ctx, before_write, sent, feedback):
         if self._trace is None:
             self._trace = _RequestTrace()
-            self._session.trace_configs.append(self._trace)
+        if self._trace not in ctx._session.trace_configs:
+            ctx._session.trace_configs.append(self._trace)
         ctx.trace = self._trace
         ctx.signal = TransportSignals(before_write, sent, feedback)
 
     async def close(self):
         if self._trace is not None and self._trace in self._session.trace_configs:
             self._session.trace_configs.remove(self._trace)
+        if self._stateless is not None:
+            await self._stateless.close()
         await super().close()
 
     def make_request(self, request: Request) -> AiohttpRequestContextManager:
         # aiohttp starts no timer for a non-positive total, which is how a client says "no budget"
         total = self._session.timeout.total
+        if request.stateless and self._session.trust_env and not self._proxy and not request.proxy:
+            # aiohttp's trust_env also reads .netrc for both origins and proxies.
+            # Resolve only the environment proxy; keep the isolated session credential-free.
+            url = URL(request.url)
+            proxies = getproxies()
+            if not proxy_bypass(url.host or ""):
+                request = replace(request, proxy=proxies.get(url.scheme) or proxies.get("all"))
         return AiohttpRequestContextManager(
             request,
-            self._session,
+            self._without_cookies() if request.stateless else self._session,
             self._max_body_size,
             total if total is not None and total > 0 else None,
         )

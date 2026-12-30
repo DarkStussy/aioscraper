@@ -2,7 +2,6 @@ import ast
 import re
 import runpy
 import textwrap
-from importlib import import_module
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
@@ -128,7 +127,9 @@ def test_documentation_snippet_compiles(snippet: Snippet):
     # Even partial snippets should use importable names.
     for node in ast.walk(ast.parse(snippet.source)):
         if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "recadero":
-            module = import_module(node.module)
+            # Match Python's from-import semantics, including submodules that
+            # have not yet been imported by another test.
+            module = __import__(node.module, fromlist=[name.name for name in node.names])
             for name in node.names:
                 assert hasattr(module, name.name), f"{node.module} does not export {name.name}"
 

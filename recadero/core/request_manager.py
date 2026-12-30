@@ -15,12 +15,21 @@ from operator import index
 from time import perf_counter
 from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
 
+from yarl import URL
+
 from recadero._helpers.asyncio import execute_coroutines
 from recadero._helpers.deps import reject_reserved_cb_kwargs
 from recadero._helpers.func import get_func_kwargs
 from recadero._helpers.http import parse_url, retry_after_seconds
 from recadero.config import Config, SchedulerConfig
-from recadero.exceptions import ClientClosed, HTTPException, InvalidRequestData, InvalidURL, RecaderoError
+from recadero.exceptions import (
+    ClientClosed,
+    HTTPException,
+    InvalidRequestData,
+    InvalidURL,
+    RecaderoError,
+    TooManyRedirects,
+)
 from recadero.holders import HandlerHolder, MiddlewareHolder
 from recadero.limits import DEFAULT_MAX_LIVE_KEYS, LimitError, RetryAfterTooLong, Rule, contains_limit_error
 from recadero.types import (
@@ -814,7 +823,11 @@ class RequestManager:
 
     def _check_dispatch(self, attempt: Attempt, request: Request) -> bool:
         """Check the final target and report whether automatic redirects must be blocked."""
-        if self._middlewares or (attempt.ticket is None and attempt.call is None):
+        if (
+            self._middlewares
+            or attempt.request.middleware is not None
+            or (attempt.ticket is None and attempt.call is None)
+        ):
             self._check_attempt_request(attempt, request, "Middleware")
         # A backend following a 307/308 can replay a write behind the retry policy's back.
         return (
@@ -846,7 +859,7 @@ class RequestManager:
                 if sent:
                     raise LimitError("middleware dispatched a limited attempt twice")
                 _check_reservation(attempt)
-            if blocked_redirect:
+            if blocked_redirect or request.same_origin_redirects:
                 request = replace(request, allow_redirects=False)
             request_ctx = self._session.make_request(request)
             guard = None
@@ -859,6 +872,14 @@ class RequestManager:
             return await self._transport(stack, attempt, request, request_ctx, guard, blocked_redirect=blocked_redirect)
 
         handler: RequestHandler = dispatch
+        # Capture the endpoint's own middleware before any outer middleware can replace the request.
+        local = attempt.request.middleware
+        if local is not None:
+
+            async def inner(request: Request) -> Response | None:
+                return await local(dispatch, request)
+
+            handler = inner
         for middleware in reversed(self._middlewares):
             next_handler = handler
 
@@ -878,9 +899,43 @@ class RequestManager:
         if error := RetryAfterTooLong.if_excessive(delay, self._gate.max_retry_after, perf_counter()):
             raise error
 
+    async def _follow_get(self, stack: AsyncExitStack, request: Request, request_ctx) -> tuple[Request, Response]:
+        # Keep one scheduler lease as for native redirects. Explicitly close intermediate
+        # responses before acquiring the next connection, even with a pool of one.
+        url = parse_url(request.url, request.params)
+        origin = (url.scheme, url.raw_host, url.port)
+        for hop in range(request.max_redirects + 1):
+            current = await stack.enter_async_context(AsyncExitStack())
+            response = await current.enter_async_context(request_ctx)
+            location = response.headers.get("Location")
+            if response.status not in (301, 302, 303, 307, 308) or not location:
+                return request, response
+            try:
+                target = url.join(URL(location)).with_fragment(None)
+                allowed = (
+                    target.user is None
+                    and target.password is None
+                    and (target.scheme, target.raw_host, target.port) == origin
+                    and "\\" not in location
+                )
+            except ValueError:
+                return request, response
+            if not allowed:
+                return request, response
+            if hop == request.max_redirects:
+                break
+            await current.aclose()
+            url = target
+            request = replace(request, url=str(url), params=None)
+            request_ctx = self._session.make_request(request)
+        raise TooManyRedirects(request.url, request.method, "too many redirects")
+
     async def _transport(self, stack, attempt, request, request_ctx, guard, *, blocked_redirect) -> Response:
         try:
-            response = await stack.enter_async_context(request_ctx)
+            if request.same_origin_redirects and request.method == "GET":
+                request, response = await self._follow_get(stack, request, request_ctx)
+            else:
+                response = await stack.enter_async_context(request_ctx)
             if guard:
                 guard.response(response)
             elif not attempt.retry_blocked and response.status in (429, 503):
@@ -933,11 +988,11 @@ class RequestManager:
     async def _execute_attempt(self, attempt: Attempt, stack: AsyncExitStack) -> Received | _Skipped:
         """Build, dispatch and parse once. The caller owns the response lifetime and any retry."""
         start_time = perf_counter()
-        handler = self._build_handler(stack, attempt)
         try:
             _check_reservation(attempt)
             # Even after a pause, build again. If that fails, attempt.request is the last valid request.
             call = self._build_call(attempt)
+            handler = self._build_handler(stack, attempt)
             request = attempt.request
             url = _log_url(request) if logger.isEnabledFor(DEBUG) else None
             logger.debug("Sending request: %s %s", request.method, url)

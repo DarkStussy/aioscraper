@@ -94,16 +94,18 @@ async def test_pair_and_window(net, backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_redirect_and_actual_retry(net, backend):
+async def test_redirect_and_actual_retry(net, backend, charge_times):
     x = Limit.every("redirects", seconds=0.075).by(1)
     net.replies["retry"] = [(503, None)]
     async with Client(config=cfg(backend)) as c:
         for limit in ((), x):
             assert await c.fetch(net.ep, "redirect", limit) == "ok"
+        assert len(charge_times[x]) == 1
         await c.fetch(net.ep, "retry", x)
         assert net.counts == Counter(redirect=2, dest=2, retry=2)
-        assert net.times("dest")[-1] - net.times("redirect")[-1] < 0.06
-        check_spacing(net.times("redirect", "retry")[1:], 0.075)
+        assert [path for path, _ in net.log] == ["redirect", "dest"] * 2 + ["retry"] * 2
+        assert len(charge_times[x]) == 3
+        check_spacing(charge_times[x], 0.075)
         clear(gate_of(c))
 
 

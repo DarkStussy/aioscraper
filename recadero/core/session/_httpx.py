@@ -1,5 +1,6 @@
 import codecs
 import socket
+from functools import partial
 from ssl import SSLContext
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, NamedTuple, cast
@@ -17,7 +18,7 @@ from recadero.exceptions import (
     UnsupportedRequestOption,
 )
 from recadero.types import Request, Response
-from recadero.types.session import DEFAULT_MAX_REDIRECTS
+from recadero.types.session import DEFAULT_MAX_REDIRECTS, NoCookies
 
 from ._errors import (
     Classifier,
@@ -303,10 +304,18 @@ class BaseHttpxSession(BaseSession):
         self._max_body_size = max_body_size
         # a provided client carries no total to take the budget from: httpx times each phase
         self._session_timeout = None if client is not None else timeout
+        self._stateless: AsyncClient | None = None
+        self._new_client = partial(
+            self._build_client, timeout, verify, proxy, trust_env=trust_env, max_connections=max_connections
+        )
+        self._borrowed = client is not None
         if client is not None:
             self._client = cast("AsyncClient", client)
             return
 
+        self._client = self._new_client()
+
+    def _build_client(self, timeout, verify, proxy, trust_env, max_connections, *, cookies=None) -> "AsyncClient":
         limits = self._binding.limits(max_connections=max_connections, max_keepalive_connections=20)
         if isinstance(proxy, dict):
             # a mounted transport takes none of the client's settings
@@ -323,7 +332,8 @@ class BaseHttpxSession(BaseSession):
 
         # Pinned to the Request default so both backends follow the same number of
         # redirects; httpx would otherwise use its own default of 20.
-        self._client = self._binding.async_client(
+        return self._binding.async_client(
+            **({"cookies": cookies} if cookies is not None else {}),
             timeout=timeout,
             verify=verify,
             proxy=proxy,
@@ -333,6 +343,24 @@ class BaseHttpxSession(BaseSession):
             max_redirects=DEFAULT_MAX_REDIRECTS,
         )
 
+    def _without_cookies(self) -> "AsyncClient":
+        if self._borrowed:
+            if (
+                not isinstance(self._client.cookies.jar, NoCookies)
+                or self._client.auth is not None
+                or self._client.params
+                or any(name in self._client.headers for name in ("Authorization", "Cookie", "Host"))
+            ):
+                raise UnsupportedRequestOption(
+                    self._binding.backend,
+                    "stateless",
+                    "Supply a cookie-free client with cookies=NoCookies() and no default credentials or query.",
+                )
+            return self._client
+        if self._stateless is None:
+            self._stateless = self._new_client(cookies=NoCookies())
+        return self._stateless
+
     async def _after_request_hooks(self, request):
         signal = request.extensions.get("recadero.signals")
         previous = request.extensions.get("trace")
@@ -340,7 +368,7 @@ class BaseHttpxSession(BaseSession):
             request.extensions["trace"] = _Trace(signal, previous)
 
     def watch(self, ctx, before_write, sent, feedback):
-        hooks = self._client.event_hooks["request"]
+        hooks = ctx._client.event_hooks["request"]
         if hooks and self._after_request_hooks not in hooks:
             hooks.append(self._after_request_hooks)
         ctx.signal = TransportSignals(before_write, sent, feedback)
@@ -349,6 +377,8 @@ class BaseHttpxSession(BaseSession):
         hooks = self._client.event_hooks["request"]
         if self._after_request_hooks in hooks:
             hooks.remove(self._after_request_hooks)
+        if self._stateless is not None:
+            await self._stateless.aclose()
         await super().close()
 
     def make_request(self, request: Request) -> BaseHttpxRequestContextManager:
@@ -361,7 +391,8 @@ class BaseHttpxSession(BaseSession):
             UnsupportedRequestOption: The request sets an option httpx cannot honor per request.
         """
         _check_supported(request, self._binding.backend, self._client.max_redirects)
-        return self._context_manager(request, self._client, self._max_body_size, self._session_timeout)
+        client = self._without_cookies() if request.stateless else self._client
+        return self._context_manager(request, client, self._max_body_size, self._session_timeout)
 
     async def _close_client(self):
         await self._client.aclose()

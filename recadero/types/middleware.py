@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 from typing import Callable, Protocol
 
-from .session import Request, Response
+from . import session as _session
 
 
 class RequestHandler(Protocol):
@@ -11,7 +13,7 @@ class RequestHandler(Protocol):
     errback unless the retry policy takes the request back first.
     """
 
-    async def __call__(self, request: Request) -> Response | None: ...
+    async def __call__(self, request: _session.Request) -> _session.Response | None: ...
 
 
 class RequestMiddleware(Protocol):
@@ -25,8 +27,8 @@ class RequestMiddleware(Protocol):
     async def __call__(
         self,
         call_next: RequestHandler,
-        request: Request,
-    ) -> Response | None: ...
+        request: _session.Request,
+    ) -> _session.Response | None: ...
 
 
 RequestMiddlewareFactory = Callable[..., RequestMiddleware]
