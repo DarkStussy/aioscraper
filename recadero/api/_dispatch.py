@@ -25,7 +25,7 @@ from recadero.exceptions import (
 )
 from recadero.types import RequestHandler
 
-from ._errors import Secrets, error_field
+from ._errors import Secrets, error_body, error_field
 from ._models import ApiError, DecodeError, Problem, Reply
 from ._parameters import _FORBID
 from ._service import Service
@@ -78,8 +78,15 @@ class _Attempt:
             )
             await safe.read()
         except HTTPException as raw:
-            error: Exception = self.http_error(raw)
-            cause = self.secrets.cause(raw)
+            error: Exception
+            cause: Exception
+            try:
+                error, cause = self.http_error(raw)
+            except Exception:
+                # The original exception contains the transport URL. Never let a
+                # malformed body or a failing sanitizer expose it via __context__.
+                error = failure(self.name, self.verb, raw.status_code, Problem(), Secrets(), "[redacted]")
+                cause = HTTPException(self.public_url, self.verb, raw.status_code, {}, "[redacted]")
         except UnsupportedRequestOption:
             raise
         except ClientException as exc:
@@ -94,17 +101,21 @@ class _Attempt:
             return safe
         raise error from cause
 
-    def http_error(self, raw: HTTPException) -> ApiError:
+    def http_error(self, raw: HTTPException) -> tuple[ApiError, HTTPException]:
         problem = Problem()
-        try:
-            data = json.loads(raw.message)
-        except ValueError:
-            data = raw.message
-        else:
-            if self.spec.error:
-                with suppress(Exception):
-                    problem = self.spec.error(raw.status_code, data)
-        return failure(self.name, self.verb, raw.status_code, problem, self.secrets, data, raw.headers)
+        data, is_json = error_body(raw.message)
+        if is_json and self.spec.error is not None:
+            # Give the hook its own copy. A mutating hook must not erase the
+            # credentials needed to sanitize the original body and error code.
+            with suppress(Exception):
+                candidate = self.spec.error(raw.status_code, error_body(raw.message)[0])
+                if isinstance(candidate, Problem):
+                    problem = candidate
+        secrets = self.secrets.with_payload(data)
+        error = failure(self.name, self.verb, raw.status_code, problem, secrets, data, raw.headers)
+        message = json.dumps(error.body) if is_json else error.body
+        cause = HTTPException(secrets.text(raw.url), raw.method, raw.status_code, secrets.headers(raw.headers), message)
+        return error, cause
 
 
 def failure(
@@ -128,8 +139,11 @@ def failure(
         else:
             if math.isfinite(seconds) and seconds >= 0:
                 headers["Retry-After"] = str(seconds)
-    if "Retry-After" not in headers and type(problem.retry_after) is int and problem.retry_after > 0:
-        headers["Retry-After"] = str(problem.retry_after)
+    retry_after = secrets.clean(problem.retry_after)
+    if type(retry_after) is not int:
+        retry_after = None
+    if "Retry-After" not in headers and retry_after is not None and retry_after > 0:
+        headers["Retry-After"] = str(retry_after)
     code = problem.code
     if code is None and isinstance(body, dict):
         code = body.get("code", body.get("error_code"))
@@ -142,7 +156,7 @@ def failure(
     err = ApiError(name, verb, status, headers, message if isinstance(message, str) and message else "API error")
     err.code = code
     err.body = body
-    err.problem = Problem(code, problem.retry_after)
+    err.problem = Problem(code, retry_after)
     return err
 
 
@@ -176,11 +190,17 @@ async def parse_response(
                 value = payload
             else:
                 data = await response.json()
-                value = spec.loader.load(spec.unwrap(data) if spec.unwrap else data, inner)
+                value = spec.loader.load(spec.unwrap(data) if spec.unwrap is not None else data, inner)
         except Problem as e:
+            # Hooks may have mutated the decoded object. The response is
+            # already buffered, so recover the original only after failure.
+            data = await response.json()
+            secrets = secrets.with_payload(data)
             error = failure(name, verb, status, e, secrets, data, response.headers)
-            cause = secrets.cause(e)
+            cause = error.problem
         except Exception as exc:
+            if data is not None:
+                data = await response.json()
             secrets = secrets.with_payload(data)
             error = DecodeError(name, secrets.text(error_field(exc)))
             cause = secrets.cause(exc)

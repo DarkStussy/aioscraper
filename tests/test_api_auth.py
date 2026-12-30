@@ -140,42 +140,42 @@ def test_invalid_declarations():
 
 
 def test_limits():
-    t = Credentials()
-    assert Mixed.public(t, "a").request.limit == (quota.by("ip:egress"),)
+    credentials = Credentials()
+    assert Mixed.public(credentials, "a").request.limit == (quota.by("ip:egress"),)
     assert Mixed.read(None, "a").request.limit == (quota.by("ip:egress"),)
-    assert t.reads == 0
-    assert Mixed.read(t, "a").request.limit == (quota.by("user:7"),)
-    assert Mixed.write(t, "a").request.limit == (quota.by("user:7"),)
+    assert credentials.reads == 0
+    assert Mixed.read(credentials, "a").request.limit == (quota.by("user:7"),)
+    assert Mixed.write(credentials, "a").request.limit == (quota.by("user:7"),)
 
 
 async def test_guest(net):
     local, log, settings = net
     async with Client(config=settings) as client:
-        g = local(client, None)
+        guest = local(client, None)
         with pytest.raises(TypeError, match=r"Local\.write: auth"):
-            await g.write("denied")
+            await guest.write("denied")
         with pytest.raises(TypeError, match=r"Local\.private: auth"):
             await client.fetch(local.private, None, "denied")
         assert not log
-        assert await g.read("open") == b"ok"
-        assert await g.public("open") == b"ok"
+        assert await guest.read("open") == b"ok"
+        assert await guest.public("open") == b"ok"
     assert log == [("/read/open", None, None), ("/public/open", None, None)]
 
 
 async def test_public_and_optional_401(net):
     local, log, settings = net
-    t = Credentials()
+    credentials = Credentials()
     async with Client(config=settings) as client:
-        member = local(client, t)
+        member = local(client, credentials)
         with pytest.raises(api.ApiError):
             await member.public.options(timeout=2)("deny")
         with pytest.raises(api.ApiError):
             await local(client, None).read("deny")
-        assert (t.reads, t.renewals) == (0, 0)
+        assert (credentials.reads, credentials.renewals) == (0, 0)
         assert log == [("/public/deny", None, None), ("/read/deny", None, None)]
         with pytest.raises(api.ApiError):
             await member.read("deny")
-        assert t.renewals == 1
+        assert credentials.renewals == 1
         assert log[2:] == [
             ("/key-old/read/deny", "Bearer old", "old"),
             ("/key-new/read/deny", "Bearer new", "new"),
@@ -184,9 +184,9 @@ async def test_public_and_optional_401(net):
 
 async def test_refresh_and_isolation(net):
     local, log, settings = net
-    t = Credentials()
+    credentials = Credentials()
     async with Client(config=settings) as client:
-        member = local(client, t)
+        member = local(client, credentials)
         other = local(client, Credentials("other"))
         guest = local(client, None)
         calls = [(member.read if i % 2 else member.write)(f"race{i}") for i in range(20)]
@@ -194,7 +194,7 @@ async def test_refresh_and_isolation(net):
             asyncio.gather(*calls, member.public("open"), guest.read("open"), other.read("open")), 20
         )
     assert results == [b"ok"] * 23
-    assert t.renewals == 1
+    assert credentials.renewals == 1
     assert Counter((auth, key) for _, auth, key in log) == {
         ("Bearer old", "old"): 20,
         ("Bearer new", "new"): 20,

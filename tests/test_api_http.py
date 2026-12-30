@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -111,6 +112,9 @@ async def test_cancelled_waiter_does_not_cancel_refresh():
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        del task
+        await asyncio.sleep(0)
+        gc.collect()  # No waiter retains the in-progress refresh now.
         other = asyncio.create_task(store.delete())
         await wait_for(lambda: len(session.sent) == 2)
         resume.set()

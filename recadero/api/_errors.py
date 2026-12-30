@@ -13,9 +13,18 @@ from yarl import URL
 
 from recadero.exceptions import HTTPException
 
-from ._models import Auth
-
 _MIN_SUBSTRING_LENGTH = 4
+
+
+def error_body(message: str) -> tuple[Any, bool]:
+    text = message.lstrip("\ufeff \r\n\t")
+    try:
+        return json.loads(text), True
+    except (ValueError, RecursionError):
+        # A partial JSON document cannot be sanitized by field name.
+        if text.endswith(" [truncated]") or text.startswith(("{", "[", '"')):
+            return "[redacted]", False
+        return message, False
 
 
 def secret_key(key: str) -> bool:
@@ -33,13 +42,21 @@ def secret_key(key: str) -> bool:
     }
 
 
+def credential_cause(exc: Exception) -> Exception:
+    # A hook can fail before it discloses its secrets to the layer. Its arbitrary
+    # message, nested errors and traceback cannot be inspected safely.
+    message = f"{type(exc).__name__} in credential hook"
+    if isinstance(exc, OSError):
+        return OSError(message)
+    if isinstance(exc, TypeError):
+        return TypeError(message)
+    return ValueError(message)
+
+
 def tokens(data: Any) -> Iterable[str]:
-    credentials = isinstance(data, Auth)
-    # The mapper may fail before it produces JSON. Include input fields
-    # without following arbitrary links between objects.
-    if is_dataclass(data) and not isinstance(data, type):
-        data = {f.name: getattr(data, f.name, None) for f in fields(data)}
-    elif not isinstance(data, (Mapping, list)):
+    # The mapper may fail before it produces JSON. Walk input models only
+    # on the error path, without following arbitrary links between objects.
+    if not isinstance(data, (Mapping, list, tuple)) and not is_dataclass(data):
         data = getattr(data, "__dict__", {})
     seen: set[int] = set()
     pending = [data]
@@ -48,16 +65,21 @@ def tokens(data: Any) -> Iterable[str]:
         if id(item) in seen:
             continue
         seen.add(id(item))
-        if isinstance(item, Mapping):
-            for key, value in item.items():
-                # Hooks may fail before they return an authorization header or segment.
-                auth_field = credentials and item is data and key in ("key", "value")
-                if (auth_field or secret_key(str(key))) and value is not None:
-                    yield str(value)
-                elif isinstance(value, (Mapping, list)):
-                    pending.append(value)
-        elif isinstance(item, list):
+        entries: Iterable[tuple[Any, Any]]
+        if is_dataclass(item) and not isinstance(item, type):
+            entries = ((f.name, getattr(item, f.name, None)) for f in fields(item))
+        elif isinstance(item, Mapping):
+            entries = item.items()
+        elif isinstance(item, (list, tuple)):
             pending.extend(item)
+            continue
+        else:
+            continue
+        for key, value in entries:
+            if isinstance(value, (Mapping, list, tuple)) or is_dataclass(value):
+                pending.append(value)
+            elif secret_key(str(key)) and value is not None:
+                yield str(value)
 
 
 @dataclass(frozen=True, repr=False)
@@ -76,14 +98,38 @@ class Secrets:
         # Only diagnostics need a traversal. Reuse it for the body, headers and cause.
         values = {self.segment, self.segment.partition(":")[-1]}
         for key, value in self.auth.items():
-            if secret_key(key) or "token" in key.lower() or "key" in key.lower():
-                values.update((value, value.partition(" ")[-1]))
+            # A provider may use any name for its credentials. Only standard
+            # representation and version metadata are public here.
+            if key.lower() in {
+                "accept",
+                "accept-language",
+                "accept-encoding",
+                "user-agent",
+                "content-type",
+                "x-version",
+                "x-github-api-version",
+            }:
+                continue
+            values.add(value)
+            if " " in value and (secret_key(key) or value.lower().startswith(("bearer ", "basic ", "token "))):
+                values.add(value.split(" ", 1)[1].strip())
         for _, v in self.hidden:
             # yarl normalizes an already quoted query before the backend sends it.
             values.update((str(v), URL().with_query(x=str(v)).raw_query_string.removeprefix("x=")))
         for payload in self.payloads:
             values.update(tokens(payload))
-        encoded = {item for value in values if value for item in (value, quote(value, safe=""), quote_plus(value))}
+        # JSON may contain isolated UTF-16 surrogates. Never let quoting
+        # failures expose the original exception while trying to clean it.
+        encoded = {
+            item
+            for value in values
+            if value
+            for item in (
+                value,
+                quote(value, safe="", errors="surrogatepass"),
+                quote_plus(value, errors="surrogatepass"),
+            )
+        }
         return tuple(sorted(encoded, key=len, reverse=True))
 
     def with_payload(self, data: Any) -> "Secrets":
@@ -109,6 +155,8 @@ class Secrets:
             return [self.clean(item) for item in value]
         if isinstance(value, str):
             return self.text(value)
+        if type(value) in (int, float) and str(value) in self.values:
+            return "[redacted]"
         return value
 
     def headers(self, headers: Mapping[str, str]) -> CIMultiDict[str]:
@@ -122,6 +170,8 @@ class Secrets:
             if id(current) in seen:
                 continue
             seen.add(id(current))
+            if isinstance(current, (json.JSONDecodeError, UnicodeError, HTTPException)):
+                return True
             parts = (str(current), repr(current), *getattr(current, "__notes__", ()))
             if any(self.text(str(part)) != str(part) for part in parts):
                 return True
@@ -134,19 +184,18 @@ class Secrets:
     def cause(self, exc: Exception) -> Exception:
         # Keep the original exception and traceback when safe. A provider exception may
         # also store credentials in its URL, input data, attributes or nested causes.
+        if isinstance(exc, json.JSONDecodeError):
+            return ValueError(f"invalid JSON at line {exc.lineno}, column {exc.colno}")
         if isinstance(exc, HTTPException):
-            try:
-                payload = json.loads(exc.message)
-            except ValueError:
-                message = self.text(exc.message)
-            else:
-                clean = self.clean(payload)
-                message = exc.message if clean == payload else json.dumps(clean)
-            url, headers = self.text(exc.url), self.headers(exc.headers)
-            if url != exc.url or message != exc.message or headers != exc.headers:
-                return HTTPException(url, exc.method, exc.status_code, headers, message)
+            data, is_json = error_body(exc.message)
+            secrets = self.with_payload(data)
+            clean = secrets.clean(data)
+            message = json.dumps(clean) if is_json else clean
+            return HTTPException(
+                secrets.text(exc.url), exc.method, exc.status_code, secrets.headers(exc.headers), message
+            )
         if self._sensitive_chain(exc):
-            return ValueError(f"{type(exc).__name__}: {self.text(str(exc))}")
+            return ValueError(f"{type(exc).__name__}: sensitive exception details removed")
         return exc
 
 

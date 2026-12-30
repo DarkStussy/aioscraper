@@ -60,7 +60,7 @@ async def test_error_retains_public_fields_and_sanitizes_cause(caplog):
     assert failure.body["details"][0]["field"] == "scope"
     assert "cannot process" in str(failure)
     assert isinstance(failure.__cause__, HTTPException)
-    diagnostic = repr(vars(failure)) + repr(vars(failure.__cause__)) + caplog.text
+    diagnostic = _diagnostic(failure) + caplog.text
     for secret in ("access-123", "abc/def", "abc%2Fdef", "grant-123", "bot-segment", "returned-123"):
         assert secret not in diagnostic
 
@@ -375,3 +375,198 @@ def test_credential_error_before_auth_headers_are_available():
         Seller.get(Broken("private-key"), "shop")
     assert err.value.__cause__ is not None
     assert "private-key" not in repr(err.value.__cause__)
+
+
+@pytest.mark.parametrize("stage", ["headers", "auth_segment"])
+def test_wrapped_credentials_are_not_in_hook_errors(stage):
+    class Wrapped(api.Auth):
+        def __init__(self):
+            self.value = {"access_token": "private-value"}
+
+        def headers(self) -> dict[str, str]:
+            if stage == "headers":
+                raise ValueError(f"unusable {self.value['access_token']}")
+            return {"Authorization": f"Bearer {self.value['access_token']}"}
+
+        def auth_segment(self) -> str:
+            raise ValueError(f"invalid {self.value['access_token']}")
+
+    @service(API)
+    class Shop(api.Api[Wrapped]):
+        @api.get("x")
+        async def read(self) -> int:
+            raise NotImplementedError
+
+    with pytest.raises(ValueError, match=f"Shop.read: {stage}") as err:
+        Shop.read(Wrapped())
+    assert isinstance(err.value.__cause__, ValueError)
+    assert "private-value" not in repr(err.value.__cause__)
+
+
+async def test_custom_credential_header_and_numeric_query_in_errors():
+    class Session(MemorySession):
+        def _answer(self, request):
+            body = b'{"code":321400,"details":{"input":321400,"count":3},"message":"expired demo-credential"}'
+            return make_response(body, status=409, url=request.url, headers={"X-Echo": "demo-credential"})
+
+    class Token(Account):
+        def headers(self):
+            return {"X-Session": self.key}
+
+    class Shop(Seller):
+        @api.get("item")
+        async def item(self, pin: Annotated[int, api.Query(secret=True)]) -> bytes:
+            raise NotImplementedError
+
+    async with Client(sessionmaker_factory=lambda _: Session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Shop(client, Token("demo-credential")).item(321400)
+    assert err.value.body["details"] == {"input": "[redacted]", "count": 3}
+    assert isinstance(err.value.__cause__, HTTPException)
+    diagnostic = _diagnostic(err.value)
+    for secret in ("demo-credential", "321400"):
+        assert secret not in diagnostic
+
+
+def _diagnostic(error: api.ApiError) -> str:
+    cause = error.__cause__
+    assert cause is not None
+    return repr((error, vars(error), vars(error.problem), cause, vars(cause)))
+
+
+@pytest.mark.parametrize("pop", [False, True])
+async def test_envelope_redacts_problem_fields_and_cause(pop):
+    def unwrap(data):
+        code = data.pop("access_token") if pop else data["access_token"]
+        raise api.Problem(code=code, retry_after=code)
+
+    @service(API, unwrap=unwrap)
+    class Shop(Shops):
+        pass
+
+    call = Shop.get(Account("test"), "item")
+    with pytest.raises(api.ApiError) as err:
+        await call.parse(make_response(b'{"access_token":321400,"title":"hello"}'))
+    assert err.value.body == {"access_token": "[redacted]", "title": "hello"}
+    assert "321400" not in _diagnostic(err.value)
+    assert err.value.problem.retry_after is None
+    assert "Retry-After" not in err.value.headers
+
+
+async def test_falsey_error_hook_can_mutate_its_input_without_exposing_secrets():
+    class Handler:
+        def __bool__(self):
+            return False
+
+        def __call__(self, status, data):
+            return api.Problem(code=data.pop("access_token"), retry_after=3)
+
+    @service(API, error=Handler())
+    class Shop(Shops):
+        pass
+
+    session = MemorySession(body=b'{"access_token":"sensitive"}', statuses={"shops/x": [409]})
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Shop(client, Account("key")).get("x")
+    assert err.value.problem.retry_after == 3
+    assert err.value.body == {"access_token": "[redacted]"}
+    assert "sensitive" not in _diagnostic(err.value)
+
+
+@pytest.mark.parametrize(
+    ("payload", "limit"),
+    [
+        (b'{"access_token":"sensitive","message":"too long"}', 32),
+        (b'{"token":"\\udc00","message":"expired demo-credential"}', 100),
+        (b'{"message":"invalid header-value"}', 100),
+        (b'\xef\xbb\xbf{"access_token":"sensitive"}', 100),
+        (b"[" * 1040 + b'"private-cursor"' + b"]" * 1040, 3000),
+    ],
+)
+async def test_untrusted_http_error_body(payload, limit):
+    from recadero.config import Config, SessionConfig
+
+    class Session(MemorySession):
+        def _answer(self, request):
+            return make_response(payload, status=409, url=request.url)
+
+    class Shop(Seller):
+        @api.get("shops")
+        async def read(
+            self,
+            cursor: Annotated[str, api.Query(secret=True)],
+            key: Annotated[str, api.Header("X-Api-Key")],
+        ) -> bytes:
+            raise NotImplementedError
+
+    settings = Config(session=SessionConfig(max_error_body_size=limit))
+    async with Client(config=settings, sessionmaker_factory=lambda _: Session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Shop(client, Account("demo-credential")).read("private-cursor", "header-value")
+    assert err.value.status_code == 409
+    assert err.value.__context__ is None
+    diagnostic = _diagnostic(err.value)
+    for value in ("sensitive", "demo-credential", "private-cursor", "header-value"):
+        assert value not in diagnostic
+
+
+async def test_metadata_headers_do_not_hide_public_values():
+    class Metadata(Account):
+        def headers(self):
+            return {"Authorization": self.key, "User-Agent": "test-client 42", "Accept-Language": "en"}
+
+    payload = b'{"code":42,"count":42,"lang":"en"}'
+    session = MemorySession(body=payload, statuses={"shops/x": [409]})
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(api.ApiError) as err:
+            await Seller(client, Metadata("demo-credential")).get("x")
+    assert err.value.code == 42
+    assert err.value.body == json.loads(payload)
+
+
+async def test_decode_cause_never_keeps_a_malformed_document():
+    call = Seller.get(Account("test"), "item")
+    with pytest.raises(api.DecodeError) as err:
+        await call.parse(make_response(b'{"token":"private-token",'))
+    assert isinstance(err.value.__cause__, ValueError)
+    assert not hasattr(err.value.__cause__, "doc")
+    assert "private-token" not in repr(err.value.__cause__)
+
+
+async def test_error_from_loader_sanitizes_credentials_in_exception_attributes():
+    def unwrap(data):
+        raise HTTPException(API, "GET", 409, {"Authorization": "private-token"}, "bad")
+
+    @service(API, unwrap=unwrap)
+    class Shop(Shops):
+        pass
+
+    with pytest.raises(api.DecodeError) as err:
+        await Shop.get(Account("private-token"), "item").parse(make_response(b"{}"))
+    cause = err.value.__cause__
+    assert isinstance(cause, HTTPException)
+    assert cause.headers["Authorization"] == "[redacted]"
+    assert cause.message == "bad"
+
+
+def test_dump_error_redacts_nested_dataclass_in_tuple():
+    from dataclasses import dataclass
+
+    @dataclass
+    class Grant:
+        access_token: str
+
+    class Broken(Codec):
+        def dump(self, data: Any, tp: Any) -> Any:
+            raise ValueError(f"invalid grant {data}")
+
+    @api.ServiceBuilder(Broken())(API)
+    class Exchange(api.PublicApi):
+        @api.post("exchange")
+        async def submit(self, grants: api.Body[tuple[Grant]]) -> int:
+            raise NotImplementedError
+
+    with pytest.raises(ValueError, match=r"Exchange\.submit: grants") as err:
+        Exchange.submit(None, (Grant("private-value"),))
+    assert "private-value" not in repr(err.value.__cause__)

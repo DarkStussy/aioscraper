@@ -1,7 +1,8 @@
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import Enum
-from typing import Annotated, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 from uuid import UUID
 
 import pytest
@@ -86,7 +87,7 @@ def test_scalar_paths_lists_alias_and_header():
     assert not Paths.values(*args, []).request.params
     with pytest.raises(ValueError, match="page"):
         Paths.values(*args, unchecked([True]))
-    with pytest.raises(ValueError, match="headers"):
+    with pytest.raises(ValueError, match=r"Paths\.values: tag: invalid header value"):
         Paths.values(*args, [], "value\r\nAuthorization: leak")
 
 
@@ -372,4 +373,69 @@ def test_declaration_errors_for_ambiguous_signatures():
         class BadBody(Seller):
             @api.get("shops")
             async def read(self, payload: api.Body[Fields]) -> int:
+                raise NotImplementedError
+
+
+def test_invalid_file_default():
+    invalid = File("item", "text")
+    with pytest.raises(TypeError, match=r"Invalid.upload: file: invalid default, expected a File"):
+
+        class Invalid(Seller):
+            @api.post("upload")
+            async def upload(self, file: File = invalid) -> bytes:
+                raise NotImplementedError
+
+
+if TYPE_CHECKING:
+
+    class MissingModel:
+        pass
+elif sys.version_info < (3, 14):
+    MissingModel = "UnavailableModel"
+
+
+def test_unknown_annotation_names_argument():
+    with pytest.raises(TypeError, match=r"Unknown.read: item: cannot resolve type annotation"):
+
+        class Unknown(Seller):
+            Alias = str
+
+            @api.get("item")
+            async def read(self, alias: Annotated[Alias, api.Query("MissingModel")], item: MissingModel) -> bytes:
+                raise NotImplementedError
+
+
+def test_private_endpoint_names():
+    class Private(Seller):
+        @api.get("bind")
+        async def _bind(self) -> bytes:
+            raise NotImplementedError
+
+        @api.get("definition")
+        async def _api_definition(self) -> bytes:
+            raise NotImplementedError
+
+    account = Account("ok")
+    assert Private._bind(account).request.url == API + "/bind"
+    assert isinstance(Private(Client(), account)._api_definition, api.Bound)
+
+
+def test_invalid_header_default():
+    with pytest.raises(TypeError, match=r"Invalid.read: version: invalid default, invalid header value"):
+
+        class Invalid(Seller):
+            @api.get("read")
+            async def read(self, version: Annotated[str, api.Header("X-Version")] = "v1\r\n") -> bytes:
+                raise NotImplementedError
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="deferred annotation expressions")
+def test_invalid_marker_after_class_local_alias():
+    with pytest.raises(TypeError, match=r"Invalid.read: second: cannot resolve type annotation"):
+
+        class Invalid(Seller):
+            Alias = int
+
+            @api.get("read")
+            async def read(self, first: Alias, second: Annotated[str, unchecked(api.Query)(bad=True)]) -> bytes:
                 raise NotImplementedError

@@ -26,6 +26,7 @@ from multidict import MultiDict
 
 from recadero import File
 
+from ._errors import secret_key
 from ._models import Dumper, Header, Loader, Query, Reply, _Body, _Form
 from ._service import ServiceBuilder
 
@@ -75,7 +76,16 @@ def wire_value(raw: Any) -> str | int | float:
     raise ArgumentError("dumper.dump must return a scalar")
 
 
+def _check_header(value: Any) -> None:
+    if value is not None and not re.fullmatch(r"[ -~]*", str(value)):
+        raise ArgumentError("invalid header value")
+
+
 def check_value(value: Any, tp: Any) -> None:
+    if tp is File:
+        if not isinstance(value, File) or type(value.value) is not bytes:
+            raise ArgumentError("expected a File with a bytes payload")
+        return
     expected = optional_type(tp)
     if value is None and expected is not tp:
         return
@@ -144,11 +154,13 @@ class _Parts:
         self.form = {a: str(wire_value(b)) for a, b in data.items() if b is not None}
 
     def file(self, f: _Field, value: Any) -> None:
-        if not isinstance(value, File) or type(value.value) is not bytes:
-            raise ArgumentError("expected a File with a bytes payload")
+        check_value(value, File)
         self.files[f.name] = value
 
     def header(self, f: _Field, value: Any) -> None:
+        _check_header(value)
+        if secret_key(f.wire):
+            self.secret_items.append((f.wire, value))
         self.headers[f.wire] = str(value)
 
     def query(self, f: _Field, value: Any) -> None:
@@ -212,7 +224,7 @@ def _validate_field(
             k,
             k,
             tp,
-            builder.mapper if builder.path_dumper is None else builder.path_dumper,
+            builder._dumper(builder.path_dumper),
             _Parts.segment,
             is_scalar=False,
         )
@@ -225,7 +237,7 @@ def _validate_field(
             k,
             k,
             tp,
-            builder.mapper if builder.body_dumper is None else builder.body_dumper,
+            builder._dumper(builder.body_dumper),
             _Parts.json,
             is_scalar=False,
         )
@@ -236,7 +248,7 @@ def _validate_field(
             k,
             k,
             tp,
-            builder.mapper if builder.form_dumper is None else builder.form_dumper,
+            builder._dumper(builder.form_dumper),
             _Parts.form_fields,
             is_scalar=False,
         )
@@ -268,7 +280,7 @@ def _scalar_field(name: str, k: str, tp: Any, mark: Any, builder: ServiceBuilder
         k,
         wire,
         tp,
-        builder.mapper if builder.query_dumper is None else builder.query_dumper,
+        builder._dumper(builder.query_dumper),
         _Parts.query,
         is_scalar=True,
         query=mark,
@@ -310,9 +322,11 @@ def compile_fields(
                 raise TypeError(f"{name}: {p.name}: only one Form parameter is allowed")
             if kind != "file":
                 prepare(name, p.name, plan.dumper, plan.tp)
-        elif p.default is not p.empty:
+        if kind not in {"form", "json"} and p.default is not p.empty:
             try:
                 check_value(p.default, plan.tp)
+                if kind == "header":
+                    _check_header(p.default)
             except ArgumentError as exc:
                 raise TypeError(f"{name}: {p.name}: invalid default, {exc}") from exc
         if kind in {"path", "query"}:

@@ -233,7 +233,9 @@ delay. For an error in a successful JSON envelope, raise ``api.Problem`` from
 ``unwrap(data)``. Both paths produce ``api.ApiError`` with ``status_code``,
 ``headers``, ``problem``, ``code`` and ``body``. Without a custom code,
 the layer looks for ``code``, ``error_code`` or ``error.code``. The body
-contains parsed JSON, or text for a non-JSON or truncated HTTP error.
+contains parsed JSON or the text of a non-JSON error. Truncated bodies
+and malformed JSON documents are hidden because the layer cannot reliably
+identify their secret fields.
 The session's ``max_error_body_size`` still bounds HTTP error reads.
 Only credentials and secret query values are redacted. Treat business data
 in these exceptions as sensitive.
@@ -243,7 +245,14 @@ from a missing key, the first located error in a nested exception group,
 a validation error location or the loader exception's
 ``field`` attribute. A nested list item can produce
 ``rows.1.count``. The fallback is ``response``. Exceptions retain a
-cause, sanitized when it contains credentials. A body-provided retry delay
+cause, sanitized when it contains credentials. A credential hook can
+fail before the layer learns the token. For these failures the chained
+exception identifies the original exception type and omits the hook's text
+and traceback. Keep public metadata in ordinary headers. Values from
+``Auth.headers()`` are treated as secrets in diagnostics, except for
+``Accept``, ``Accept-Encoding``, ``Accept-Language``, ``User-Agent``,
+``Content-Type``, ``X-Version`` and ``X-GitHub-Api-Version``.
+A body-provided retry delay
 affects this call only. The scheduler applies a shared pause from HTTP
 headers. Reading errors retain transport timeout and size-limit semantics.
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
@@ -24,10 +26,19 @@ Mode = Literal["required", "optional", "none"]
 
 def _validate_hook(label: str, fn: Any, count: int, *, asynchronous: bool = False) -> None:
     try:
-        inspect.signature(fn).bind(*([None] * count))
+        if sys.version_info >= (3, 14):
+            from annotationlib import Format
+
+            signature = inspect.signature(fn, annotation_format=Format.STRING)
+        else:
+            signature = inspect.signature(fn)
+        signature.bind(*([None] * count))
     except (TypeError, ValueError) as exc:
         raise TypeError(f"{label}: expected a callable accepting {count} positional arguments") from exc
-    if inspect.iscoroutinefunction(fn) != asynchronous:
+    while isinstance(fn, partial):
+        fn = fn.func
+    is_async = inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__)
+    if is_async != asynchronous or inspect.isasyncgenfunction(fn) or inspect.isasyncgenfunction(type(fn).__call__):
         expected = "an async" if asynchronous else "a synchronous"
         raise TypeError(f"{label}: expected {expected} function")
 
@@ -36,6 +47,31 @@ def _validate_converter(name: str, converter: object, method: str) -> None:
     _validate_hook(f"{name}.{method}", getattr(converter, method, None), 2)
     if (prepare := getattr(converter, "prepare", None)) is not None:
         _validate_hook(f"{name}.prepare", prepare, 1)
+
+
+def _validate_response_hooks(prefix: str, unwrap: Unwrap | None, error: ErrorHandler | None) -> None:
+    if unwrap is not None:
+        _validate_hook(f"{prefix}unwrap", unwrap, 1)
+    if error is not None:
+        _validate_hook(f"{prefix}error", error, 2)
+
+
+def _validate_limit(name: str, limit: Limit | None) -> None:
+    if limit is not None and not isinstance(limit, Limit):
+        raise TypeError(f"{name}: limit: expected a Limit")
+
+
+def _validate_auth(name: str, context: type[Auth], base: type[Auth] = Auth) -> None:
+    if context.headers is Auth.headers and context.auth_segment is Auth.auth_segment:
+        raise TypeError(f"{name}: {context.__name__}: implement headers or auth_segment")
+    for hook in ("headers", "auth_segment", "limit_key", "renew"):
+        fn = inspect.getattr_static(context, hook)
+        if fn is inspect.getattr_static(base, hook):
+            continue
+        label = f"{name}: {context.__name__}.{hook}"
+        if isinstance(fn, (classmethod, staticmethod)) or fn is getattr(Auth, hook):
+            raise TypeError(f"{label}: expected an instance method")
+        _validate_hook(label, fn, 2 if hook == "renew" else 1, asynchronous=hook == "renew")
 
 
 @dataclass(frozen=True, repr=False)
@@ -61,10 +97,10 @@ class ServiceBuilder:
                 _validate_converter(role, converter, "dump")
         if self.response_loader is not None:
             _validate_converter("response_loader", self.response_loader, "load")
-        if self.unwrap is not None:
-            _validate_hook("unwrap", self.unwrap, 1)
-        if self.error is not None:
-            _validate_hook("error", self.error, 2)
+        _validate_response_hooks("", self.unwrap, self.error)
+
+    def _dumper(self, override: Dumper | None) -> Dumper:
+        return self.mapper if override is None else override
 
     def __call__(
         self,
@@ -76,10 +112,21 @@ class ServiceBuilder:
         error: ErrorHandler | None = None,
     ) -> Callable[[type[S]], type[S]]:
         """Configure a class without replacing it or changing its constructor."""
-        from ._endpoints import configure
+        from ._endpoints import configure, service_context
 
         def decorate(cls: type[S]) -> type[S]:
-            configure(cls, self, base_url, limit, anonymous_key, unwrap, error)
+            context, guest = service_context(cls)
+            spec = Service(
+                builder=self,
+                base_url=base_url,
+                context=context,
+                guest=guest,
+                limit=limit,
+                anonymous_key=anonymous_key,
+                unwrap=self.unwrap if unwrap is None else unwrap,
+                error=self.error if error is None else error,
+            )
+            configure(cls, spec)
             return cls
 
         return decorate
@@ -104,6 +151,20 @@ def validate_url(name: str, base_url: str) -> None:
         raise TypeError(f"{name}: base_url: expected an HTTP(S) URL without credentials, query or fragment")
 
 
+@dataclass(frozen=True)
+class AuthPolicy:
+    mode: Mode
+    account_type: Any
+    headers: bool
+    segment: bool
+    renewable: bool
+
+    def credentials(self, name: str, account: Auth | None) -> Auth | None:
+        if account is None and self.mode == "required":
+            raise TypeError(f"{name}: auth: credentials required")
+        return None if self.mode == "none" else account
+
+
 @dataclass(frozen=True, repr=False)
 class Service:
     builder: ServiceBuilder
@@ -122,37 +183,25 @@ class Service:
 
     def validate(self, name: str) -> None:
         validate_url(name, self.base_url)
-        if self.unwrap is not None:
-            _validate_hook(f"{name}: unwrap", self.unwrap, 1)
-        if self.error is not None:
-            _validate_hook(f"{name}: error", self.error, 2)
-        if self.limit is not None and not isinstance(self.limit, Limit):
-            raise TypeError(f"{name}: limit: expected a Limit")
+        _validate_response_hooks(f"{name}: ", self.unwrap, self.error)
+        _validate_limit(name, self.limit)
         key = self.anonymous_key
         if key is not None and (type(key) not in (int, str) or not str(key).strip()):
             raise TypeError(f"{name}: anonymous_key: expected a nonempty string or integer")
-        context = self.context
-        if context is None:
-            return
-        if context.headers is Auth.headers and context.auth_segment is Auth.auth_segment:
-            raise TypeError(f"{name}: {context.__name__}: implement headers or auth_segment")
-        for hook in ("headers", "auth_segment", "limit_key", "renew"):
-            fn = inspect.getattr_static(context, hook)
-            if fn is getattr(Auth, hook):
-                continue
-            label = f"{name}: {context.__name__}.{hook}"
-            if isinstance(fn, (classmethod, staticmethod)):
-                raise TypeError(f"{label}: expected an instance method")
-            _validate_hook(label, fn, 2 if hook == "renew" else 1, asynchronous=hook == "renew")
+        if self.context is not None:
+            _validate_auth(name, self.context)
 
-    def check_context(self, account: object, name: str) -> None:
+    def check_context(self, account: Auth | None, name: str) -> None:
         if account is None and (self.guest or self.context is None):
             return
         expected = self.context or type(None)
         if not isinstance(account, expected):
             raise TypeError(f"{name}: account: expected {expected.__name__}, got {type(account).__name__}")
 
-    def policy(self, name: str, auth: Mode | None, limit: Limit | None) -> Mode:
+        if self.context is not None and account is not None and type(account) is not self.context:
+            _validate_auth(name, type(account), self.context)
+
+    def policy(self, name: str, auth: Mode | None, limit: Limit | None) -> AuthPolicy:
         if auth is None:
             auth = "none" if self.context is None else "required"
         if auth not in ("required", "optional", "none"):
@@ -161,11 +210,20 @@ class Service:
             raise TypeError(f"{name}: auth: PublicApi has no credentials")
         if auth == "optional" and not self.guest:
             raise TypeError(f"{name}: auth: optional requires Api[Token | None]")
-        if limit is not None and not isinstance(limit, Limit):
-            raise TypeError(f"{name}: limit: expected a Limit")
+        _validate_limit(name, limit)
         if limit or self.limit:
             if auth != "required" and self.anonymous_key is None:
                 raise TypeError(f"{name}: limit: declare anonymous_key for anonymous requests")
             if auth != "none" and self.context and self.context.limit_key is Auth.limit_key:
                 raise TypeError(f"{name}: limit: implement limit_key on {self.context.__name__}")
-        return auth
+        context = self.context if auth != "none" else None
+        account_type: Any = self.context if self.context is not None else type(None)
+        if self.guest and auth != "required":
+            account_type = account_type | None
+        return AuthPolicy(
+            mode=auth,
+            account_type=account_type,
+            headers=context is not None and context.headers is not Auth.headers,
+            segment=context is not None and context.auth_segment is not Auth.auth_segment,
+            renewable=context is not None and context.renew is not Auth.renew,
+        )

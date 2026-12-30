@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError, dataclass, replace
 from datetime import date
+from functools import partial
 from typing import Annotated, Any, assert_type
 
 import pytest
@@ -261,3 +262,58 @@ def test_invalid_method_settings_name_method():
             @api.get("x", limit=unchecked("bad"))
             async def read(self) -> int:
                 raise NotImplementedError
+
+
+def test_async_callable_instance_cannot_be_a_synchronous_hook():
+    class Async:
+        async def __call__(self, value: Any, tp: Any = None) -> Any:
+            return value
+
+    class Lazy:
+        load = Async()
+        dump = Async()
+
+    class Wrapped:
+        def __init__(self):
+            self.load = partial(Async())
+
+    async def stream(value, tp):
+        yield value
+
+    with pytest.raises(TypeError, match=r"response_loader.load: expected a synchronous"):
+        api.ServiceBuilder(Codec(), response_loader=Wrapped())
+    with pytest.raises(TypeError, match=r"error: expected a synchronous"):
+        api.ServiceBuilder(Codec(), error=unchecked(stream))
+    with pytest.raises(TypeError, match=r"response_loader.load: expected a synchronous"):
+        api.ServiceBuilder(Codec(), response_loader=Lazy())
+    with pytest.raises(TypeError, match=r"body_dumper.dump: expected a synchronous"):
+        api.ServiceBuilder(Codec(), body_dumper=Lazy())
+    with pytest.raises(TypeError, match=r"unwrap: expected a synchronous"):
+        api.ServiceBuilder(Codec(), unwrap=Async())
+
+
+def test_auth_subclass_checked_on_construction_and_factory():
+    class Broken(Account):
+        headers = unchecked(lambda self, extra: {})
+
+    with pytest.raises(TypeError, match=r"Seller: Broken.headers"):
+        Seller(Client(), Broken("test"))
+    with pytest.raises(TypeError, match=r"Seller.get: Broken.headers"):
+        Seller.get(Broken("test"), "shop")
+
+
+async def test_falsey_hook_is_still_used():
+    class Unwrap:
+        def __bool__(self):
+            return False
+
+        def __call__(self, data):
+            return data["result"]
+
+    @service(API, unwrap=Unwrap())
+    class Open(api.PublicApi):
+        @api.get("x")
+        async def read(self) -> int:
+            raise NotImplementedError
+
+    assert await Open.read(None).parse(make_response(b'{"result":7}')) == 7

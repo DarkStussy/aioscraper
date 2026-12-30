@@ -8,11 +8,12 @@ from recadero import Client
 from ._models import Auth
 
 _flights: WeakValueDictionary[tuple[int, int], "Flight"] = WeakValueDictionary()
-_running: set[asyncio.Task[None]] = set()
+# Keep the generation alive even if every waiter is cancelled during renewal.
+_running: dict[asyncio.Task[None], "Flight"] = {}
 
 
 def _finished(task: asyncio.Task[None]) -> None:
-    _running.discard(task)
+    _running.pop(task)
     if not task.cancelled():
         task.exception()  # A cancelled caller may have been the last waiter.
 
@@ -28,15 +29,15 @@ class Flight:
 
             async def start() -> None:
                 # Publish before running user code, even under an eager task factory.
-                await asyncio.sleep(0)
                 try:
+                    await asyncio.sleep(0)
                     await account.renew(client)
                 finally:
                     # Later operations may try again even if the previous exchange failed.
                     _flights.pop((id(client), id(account)), None)
 
             self.task = asyncio.create_task(start())
-            _running.add(self.task)
+            _running[self.task] = self
             self.task.add_done_callback(_finished)
         await asyncio.shield(self.task)
 
