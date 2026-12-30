@@ -1,4 +1,4 @@
-"""A small typed GitHub client. Set GITHUB_TOKEN before running."""
+"""A small typed GitHub client. Set GITHUB_TOKEN to make authenticated calls."""
 
 import asyncio
 import os
@@ -9,9 +9,15 @@ from recadero import Client, Limit, api
 
 
 @dataclass
-class Account:
+class Account(api.Auth):
     name: str
     token: str = field(repr=False)
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def limit_key(self) -> str:
+        return self.name
 
 
 @dataclass
@@ -19,7 +25,7 @@ class Repository:
     full_name: str
 
 
-class Codec:
+class Mapper:
     def load(self, data: Any, tp: Any) -> Any:
         if tp == (Repository | None) and isinstance(data["full_name"], str):
             return Repository(data["full_name"])
@@ -29,20 +35,16 @@ class Codec:
         return data
 
 
-def headers(account: Account):
-    return {"Authorization": f"Bearer {account.token}"}
+service = api.ServiceBuilder(Mapper())
 
 
-class GitHub(api.Api[Account]):
-    __api__ = api.Settings(
-        "https://api.github.com",
-        Codec(),
-        headers=headers,
-        limit=Limit.concurrent("github.total", max_in_flight=8),
-        limit_by=lambda account: account.name,
-    )
-
-    @api.get("repos/{owner}/{repo}")
+@service(
+    "https://api.github.com",
+    limit=Limit.concurrent("github.total", max_in_flight=8),
+    anonymous_key="github:anonymous",
+)
+class GitHub(api.Api[Account | None]):
+    @api.get("repos/{owner}/{repo}", auth="optional")
     async def repo(
         self, owner: str, repo: str, *, etag: Annotated[str | None, api.Header("If-None-Match")] = None
     ) -> api.Reply[Repository | None]:
@@ -50,7 +52,8 @@ class GitHub(api.Api[Account]):
 
 
 async def main():
-    account = Account("reader", os.environ["GITHUB_TOKEN"])
+    token = os.environ.get("GITHUB_TOKEN")
+    account = Account("reader", token) if token else None
     async with Client() as client:
         github = GitHub(client, account)
         reply = await github.repo("python", "cpython")

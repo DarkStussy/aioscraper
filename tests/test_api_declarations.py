@@ -1,4 +1,4 @@
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import Enum
 from typing import Annotated, Any, Literal, TypeVar
@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 
 from recadero import Client, File, Limit, LimitError, api
-from tests.test_api import Account, Codec, Seller
+from tests.test_api import Account, Codec, Seller, Shops, service
 from tests.test_calls import API
 
 
@@ -28,9 +28,8 @@ class Upload(Codec):
         return data
 
 
-class Files(Seller):
-    __api__ = replace(Seller.__api__, codec=Upload())
-
+@api.ServiceBuilder(Upload())(API)
+class Files(Shops):
     @api.post("files")
     async def upload(self, file: File, data: api.Form[Fields]) -> bytes:
         raise NotImplementedError
@@ -103,9 +102,8 @@ def test_dump_is_used_for_paths_and_each_query_item():
                 return {}
             return f"converted-{data}"
 
-    class Shop(Seller):
-        __api__ = replace(Seller.__api__, codec=Custom())
-
+    @api.ServiceBuilder(Custom())(API)
+    class Shop(Shops):
         @api.get("shops/{shop}.json")
         async def read(self, shop: str, ids: list[int]) -> int:
             raise NotImplementedError
@@ -124,20 +122,16 @@ def test_account_subclasses_and_config_immutability():
     class Sub(Account):
         pass
 
-    class Local(Seller):
-        __api__ = replace(Seller.__api__, base_url="http://orders.example")
+    class Local(Seller, base_url="http://orders.example"):
+        pass
 
     assert Local.get(Sub("ok"), "shop").request.url == "http://orders.example/shops/shop"
     with pytest.raises(TypeError, match="account"):
         Local(Client(), unchecked(None))
-    instance = Local(Client(), Sub("ok"))
-    for obj in (instance, Local):
-        with pytest.raises(TypeError, match="__api__"):
-            obj.__api__ = Seller.__api__
-    with pytest.raises(TypeError, match="__api__"):
-        del unchecked(Local).__api__
-    unchecked(Local).extra = 3
-    del unchecked(Local).extra
+    with pytest.raises(TypeError, match="already configured"):
+        service("https://other.invalid")(Local)
+    assert Local.get(Sub("ok"), "shop").request.url == "http://orders.example/shops/shop"
+    assert Seller.get(Sub("ok"), "shop").request.url == API + "/shops/shop"
 
 
 @pytest.mark.parametrize(
@@ -149,45 +143,46 @@ def test_invalid_base_override(base):
 
 
 def test_invalid_settings():
-    def wrong(user: str):
-        return {"Authorization": user}
+    class Missing(api.PublicApi):
+        @api.get("a")
+        async def read(self) -> int:
+            raise NotImplementedError
 
-    async def async_headers(user):
-        return {}
-
-    with pytest.raises(TypeError, match="__api__"):
-
-        class Missing(api.PublicApi):
-            pass
-
-    with pytest.raises(TypeError, match="__api__"):
-
-        class Typo(Seller):
-            settings = Seller.__api__
+    with pytest.raises(TypeError, match="Missing: missing ServiceBuilder"):
+        Missing(Client())
+    with pytest.raises(TypeError, match="Missing: missing ServiceBuilder"):
+        Missing.read(None)
 
     with pytest.raises(TypeError, match="account"):
 
+        @service(API)
         class Unknown(api.Api[Any]):
-            __api__ = api.Settings(API, Codec())
+            pass
 
-    for change, key in [
-        ({"headers": wrong}, "headers"),
-        ({"headers": async_headers}, "headers"),
-        ({"codec": None}, "codec.load"),
-        ({"unwrap": lambda: None}, "unwrap"),
-        ({"limit": Limit.concurrent("api.total", max_in_flight=1)}, "limit"),
-    ]:
-        with pytest.raises(TypeError, match=key):
-            type("Wrong", (Seller,), {"__api__": replace(Seller.__api__, **change)})
+    with pytest.raises(TypeError, match=r"mapper\.load"):
+        api.ServiceBuilder(unchecked(None))
+    with pytest.raises(TypeError, match="unwrap"):
+        api.ServiceBuilder(Codec(), unwrap=unchecked(lambda: None))
+
+    class NoKey(api.Auth):
+        def headers(self):
+            return {"Authorization": "x"}
+
+    with pytest.raises(TypeError, match=r"NoLimitKey\.read: limit"):
+
+        @service(API, limit=Limit.concurrent("api.total", max_in_flight=1))
+        class NoLimitKey(api.Api[NoKey]):
+            @api.get("shops")
+            async def read(self) -> int:
+                raise NotImplementedError
 
 
 def test_limits_validate_ownership_and_consistency():
-    class Limited(Seller):
-        __api__ = replace(
-            Seller.__api__, limit=Limit.concurrent("api.total", max_in_flight=1), limit_by=lambda a: a.key
-        )
+    @service(API, limit=Limit.concurrent("api.total", max_in_flight=1))
+    class Limited(Shops):
+        pass
 
-    with pytest.raises(LimitError, match="limit_by"):
+    with pytest.raises(LimitError, match="limit_key"):
         Limited.get(Account(""), "shop")
     with pytest.raises(TypeError, match=r"Conflict\.read: limit"):
 
@@ -263,9 +258,8 @@ def test_prepare_validates_schema_at_import():
 
     with pytest.raises(TypeError, match=r"BadSchema\.create: body") as error:
 
-        class BadSchema(Seller):
-            __api__ = replace(Seller.__api__, codec=Strict())
-
+        @api.ServiceBuilder(Strict())(API)
+        class BadSchema(Shops):
             @api.post("a")
             async def create(self, body: api.Body[Fields]) -> None:
                 raise NotImplementedError
@@ -284,9 +278,8 @@ def test_literal_validation_and_conversion():
             dumped.append((data, tp))
             return data.upper()
 
-    class Shop(Seller):
-        __api__ = replace(Seller.__api__, codec=Upper())
-
+    @api.ServiceBuilder(Upper())(API)
+    class Shop(Shops):
         @api.get("shops/{state}.json")
         async def items(self, state: State, status: State = "open", extra: list[State] | None = None) -> int:
             raise NotImplementedError

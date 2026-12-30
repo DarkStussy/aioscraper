@@ -165,13 +165,13 @@ Exceptions
 .. autoclass:: recadero.exceptions.CLIError
 .. autoclass:: recadero.exceptions.ConfigValidationError
 
-Account-bound APIs
-------------------
+Typed API classes
+-----------------
 
 **Experimental.** The interface may change before version 1.0.
 
-The public names in ``recadero.api`` are ``Api``, ``PublicApi``, ``Settings``,
-``Codec``, ``get``, ``post``, ``put``, ``patch``, ``delete``, ``Endpoint``, ``Bound``, ``Query``,
+The public names in ``recadero.api`` are ``ServiceBuilder``, ``Api``, ``PublicApi``,
+``Auth``, ``Mapper``, ``Dumper``, ``Loader``, ``get``, ``post``, ``put``, ``patch``, ``delete``, ``Endpoint``, ``Bound``, ``Query``,
 ``Header``, ``Body``, ``Form``, ``Reply``, ``Problem``, ``ApiError``,
 ``DecodeError`` and ``NoCookies``.
 See :doc:`concepts/account-api` for declarations, error handling and session isolation.

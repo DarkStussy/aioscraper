@@ -26,8 +26,9 @@ from recadero.exceptions import (
 from recadero.types import RequestHandler
 
 from ._errors import Secrets, error_field
-from ._models import ApiError, DecodeError, Problem, Reply, Settings
+from ._models import ApiError, DecodeError, Problem, Reply
 from ._parameters import _FORBID
+from ._service import Service
 
 
 class SafeRequest(Request):
@@ -38,7 +39,7 @@ class SafeRequest(Request):
 @dataclass(frozen=True, repr=False)
 class _Attempt:
     name: str
-    spec: Settings[Any]
+    spec: Service
     auth: Mapping[str, str]
     public_url: str
     target: str
@@ -154,7 +155,7 @@ def clean_failure(name: str, verb: str, exc: ClientException) -> ClientException
 
 
 async def parse_response(
-    response: Response, name: str, verb: str, spec: Settings[Any], inner: Any, secrets: Secrets, *, with_meta: bool
+    response: Response, name: str, verb: str, spec: Service, inner: Any, secrets: Secrets, *, with_meta: bool
 ) -> Any:
     status = response.status
     if not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES and not (
@@ -175,7 +176,7 @@ async def parse_response(
                 value = payload
             else:
                 data = await response.json()
-                value = spec.codec.load(spec.unwrap(data) if spec.unwrap else data, inner)
+                value = spec.loader.load(spec.unwrap(data) if spec.unwrap else data, inner)
         except Problem as e:
             error = failure(name, verb, status, e, secrets, data, response.headers)
             cause = secrets.cause(e)

@@ -7,22 +7,29 @@ import pytest
 from recadero import Client, Request, api
 from recadero.exceptions import HTTPException, ResponseTooLarge, TransportTimeout
 from tests.mocks import make_response
-from tests.test_api import Account, Codec, Seller
-from tests.test_calls import MemorySession
+from tests.test_api import Account, Codec, Seller, Shops, service
+from tests.test_calls import API, MemorySession
 
 
-class Private(Seller):
-    __api__ = replace(
-        Seller.__api__,
-        headers=lambda a: {"Authorization": "Bearer " + a.key, "X-Version": "v1"},
-        auth_segment=lambda a: "bot-segment",
-    )
+class Bot(Account):
+    def headers(self):
+        return {"Authorization": "Bearer " + self.key, "X-Version": "v1"}
 
+    def auth_segment(self) -> str:
+        return "bot-segment"
+
+
+class BotMethods(api.Api[Bot]):
     @api.post("items")
     async def items(
         self, cursor: Annotated[str, api.Query("cursor", secret=True)], data: api.Body[dict[str, str]]
     ) -> int:
         raise NotImplementedError
+
+
+@service(API)
+class Private(BotMethods):
+    pass
 
 
 async def test_error_retains_public_fields_and_sanitizes_cause(caplog):
@@ -46,7 +53,7 @@ async def test_error_retains_public_fields_and_sanitizes_cause(caplog):
 
     async with Client(sessionmaker_factory=lambda _: Session) as client:
         with pytest.raises(api.ApiError) as err:
-            await Private(client, Account("access-123")).items("abc/def", {"refresh_token": "grant-123"})
+            await Private(client, Bot("access-123")).items("abc/def", {"refresh_token": "grant-123"})
     failure = err.value
     assert failure.code == failure.problem.code == "invalid_scope"
     assert failure.headers["ETag"] == failure.body["version"] == "v1"
@@ -85,8 +92,9 @@ async def test_error_hook_preserves_headers_and_retry_after(delay, expected):
         def _answer(self, request):
             return make_response(b'{"reason":"busy"}', status=409, headers={"Retry-After": delay})
 
-    class Service(Seller):
-        __api__ = replace(Seller.__api__, error=lambda status, data: api.Problem(data["reason"], 3))
+    @service(API, error=lambda status, data: api.Problem(data["reason"], 3))
+    class Service(Shops):
+        pass
 
     async with Client(sessionmaker_factory=lambda _: Session) as client:
         with pytest.raises(api.ApiError) as error:
@@ -101,9 +109,8 @@ async def test_envelope_and_reply():
             raise api.Problem("not_found", 1)
         return data["result"]
 
-    class Enveloped(Seller):
-        __api__ = replace(Seller.__api__, unwrap=unwrap)
-
+    @service(API, unwrap=unwrap)
+    class Enveloped(Shops):
         @api.get("body")
         async def body(self) -> api.Reply[int | None]:
             raise NotImplementedError
@@ -155,8 +162,9 @@ async def test_decode_error_keeps_field_and_original_cause(failure, field):
         def load(self, data: Any, tp: Any) -> Any:
             raise failure
 
-    class Shop(Seller):
-        __api__ = replace(Seller.__api__, codec=Broken())
+    @api.ServiceBuilder(Broken())(API)
+    class Shop(Shops):
+        pass
 
     with pytest.raises(api.DecodeError) as err:
         await Shop.get(Account("test"), "x").parse(make_response(b"{}"))
@@ -204,11 +212,12 @@ def test_secret_query_dump_error_does_not_expose_input():
         def dump(self, data: Any, tp: Any) -> Any:
             raise ValueError(f"unusable cursor {data}")
 
-    class Broken(Private):
-        __api__ = replace(Private.__api__, codec=Failing())
+    @api.ServiceBuilder(Failing())(API)
+    class Broken(BotMethods):
+        pass
 
     with pytest.raises(ValueError, match=r"Broken\.items: cursor") as err:
-        Broken.items(Account("test"), "secret-cursor", {})
+        Broken.items(Bot("test"), "secret-cursor", {})
     assert "secret-cursor" not in repr(err.value.__cause__)
 
 
@@ -220,8 +229,9 @@ async def test_decode_cause_with_nested_secrets():
             except ValueError as exc:
                 raise KeyError("user") from exc
 
-    class Broken(Seller):
-        __api__ = replace(Seller.__api__, codec=InvalidData())
+    @api.ServiceBuilder(InvalidData())(API)
+    class Broken(Shops):
+        pass
 
     with pytest.raises(api.DecodeError) as err:
         await Broken.get(Account("test"), "x").parse(make_response(b'{"items":[{"access_token":"sensitive"}]}'))
@@ -235,9 +245,8 @@ async def test_secret_csv_redacts_each_item_and_encoded_aliases():
         def dump(self, data, tp):
             return data.upper()
 
-    class Keys(Seller):
-        __api__ = replace(Seller.__api__, codec=Upper())
-
+    @api.ServiceBuilder(Upper())(API)
+    class Keys(Shops):
         @api.get("items")
         async def items(self, ids: Annotated[list[str], api.Query(secret=True, csv=True)]) -> int:
             raise NotImplementedError
@@ -269,9 +278,8 @@ def test_body_and_form_dump_failures_redact_input_tokens():
         def __repr__(self):
             return self.refresh_token
 
-    class OAuth(Seller):
-        __api__ = replace(Seller.__api__, codec=Failing())
-
+    @api.ServiceBuilder(Failing())(API)
+    class OAuth(Shops):
         @api.post("exchange")
         async def exchange(self, data: api.Form[Grant]) -> int:
             raise NotImplementedError
@@ -296,7 +304,7 @@ async def test_http_cause_redacts_normalized_secret_query():
 
     async with Client(sessionmaker_factory=lambda _: Session) as client:
         with pytest.raises(api.ApiError) as err:
-            await Private(client, Account("key")).items("abc/def=", {})
+            await Private(client, Bot("key")).items("abc/def=", {})
     assert isinstance(err.value.__cause__, HTTPException)
     assert "abc" not in repr(err.value.__cause__)
     assert "denied" in repr(err.value.__cause__)
@@ -323,8 +331,9 @@ async def test_nested_exception_groups_locate_first_invalid_field(missing):
         def load(self, data, tp):
             raise ValueError("load failed") from group
 
-    class Shop(Seller):
-        __api__ = replace(Seller.__api__, codec=Nested())
+    @api.ServiceBuilder(Nested())(API)
+    class Shop(Shops):
+        pass
 
     with pytest.raises(api.DecodeError, match=r"Shop\.get: rows\.1\.count") as err:
         await Shop.get(Account("test"), "x").parse(make_response(b"{}"))
@@ -355,3 +364,14 @@ async def test_body_is_scanned_only_on_failure_and_once_for_diagnostics():
         await call.parse(make_response(b'"bad"'))
     assert err.value.field == "response"
     assert len(scans) == len(payload)
+
+
+def test_credential_error_before_auth_headers_are_available():
+    class Broken(Account):
+        def headers(self) -> dict[str, str]:
+            raise ValueError(f"invalid key {self.key}")
+
+    with pytest.raises(ValueError, match=r"Seller.get: headers: credential hook failed") as err:
+        Seller.get(Broken("private-key"), "shop")
+    assert err.value.__cause__ is not None
+    assert "private-key" not in repr(err.value.__cause__)

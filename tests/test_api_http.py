@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated
 
 import pytest
@@ -12,8 +13,8 @@ from recadero.config import Config, HttpBackend, SchedulerConfig, SessionConfig
 from recadero.exceptions import ClientException
 from tests.conftest import HTTP_BACKENDS
 from tests.helpers import wait_for
-from tests.test_api import Account, Codec, Seller
-from tests.test_calls import NO_RETRIES, MemorySession
+from tests.test_api import Account, Seller, service
+from tests.test_calls import API, NO_RETRIES, MemorySession
 
 
 def config(backend, *, trust_env=False):
@@ -23,7 +24,20 @@ def config(backend, *, trust_env=False):
     )
 
 
-class Store(Seller):
+@dataclass(repr=False)
+class Refreshable(Account):
+    exchange: Callable[[Client, Account], Awaitable[None]]
+
+    async def renew(self, client: Client) -> None:
+        await self.exchange(client, self)
+
+
+@service(API)
+class OAuth(api.Api[Refreshable]):
+    @api.get("shops/{shop}")
+    async def get(self, shop: str) -> int:
+        raise NotImplementedError
+
     @api.post("shops")
     async def create(self) -> int:
         raise NotImplementedError
@@ -46,7 +60,6 @@ async def test_twenty_concurrent_401_share_one_renewal_across_instances_and_verb
     requests = Counter()
     renewals = []
     ready = asyncio.Event()
-    account = Account("expired")
 
     async def serve(request):
         token = request.headers["Authorization"]
@@ -62,8 +75,7 @@ async def test_twenty_concurrent_401_share_one_renewal_across_instances_and_verb
         renewals.append(user)
         user.key = "fresh"
 
-    class OAuth(Store):
-        __api__ = replace(Store.__api__, renew=renew)
+    account = Refreshable("expired", renew)
 
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", serve)
@@ -90,11 +102,8 @@ async def test_cancelled_waiter_does_not_cancel_refresh():
         await resume.wait()
         user.key = "fresh"
 
-    class OAuth(Store):
-        __api__ = replace(Store.__api__, renew=renew)
-
     session = MemorySession(body=b"7", statuses={"shops": [401, 401]})
-    account = Account("stale")
+    account = Refreshable("stale", renew)
     async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
         store = OAuth(client, account)
         task = asyncio.create_task(store.put())
@@ -117,25 +126,27 @@ async def test_refresh_failure_and_second_401_stop(fail):
             raise OSError("exchange failed")
         user.key = "fresh"
 
-    class OAuth(Store):
-        __api__ = replace(Store.__api__, renew=renew)
-
     session = MemorySession(body=b"7", statuses={"shops": [401, 401]})
     async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
         if fail:
             with pytest.raises(RuntimeError, match=r"OAuth\.patch") as error:
-                await OAuth(client, Account("old")).patch()
+                await OAuth(client, Refreshable("old", renew)).patch()
             assert isinstance(error.value.__cause__, OSError)
             assert session.tokens == ["old"]
         else:
             with pytest.raises(api.ApiError) as err:
-                await OAuth(client, Account("old")).patch()
+                await OAuth(client, Refreshable("old", renew)).patch()
             assert err.value.status_code == 401
             assert session.tokens == ["old", "fresh"]
 
 
 @pytest.mark.parametrize("backend", HTTP_BACKENDS)
 async def test_get_follows_only_same_origin(backend):
+    class Store(Seller):
+        @api.post("shops")
+        async def create(self) -> int:
+            raise NotImplementedError
+
     seen = []
 
     async def foreign(request):
@@ -175,9 +186,8 @@ async def test_get_follows_only_same_origin(backend):
     assert "foreign" not in seen
 
 
+@service("http://origin.invalid")
 class Public(api.PublicApi):
-    __api__ = api.Settings("http://origin.invalid", Codec())
-
     @api.get("public")
     async def read(self, token: Annotated[str, api.Query("key", secret=True)]) -> int:
         raise NotImplementedError

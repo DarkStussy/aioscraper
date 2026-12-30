@@ -13,6 +13,8 @@ from yarl import URL
 
 from recadero.exceptions import HTTPException
 
+from ._models import Auth
+
 _MIN_SUBSTRING_LENGTH = 4
 
 
@@ -32,8 +34,9 @@ def secret_key(key: str) -> bool:
 
 
 def tokens(data: Any) -> Iterable[str]:
-    # The codec may fail before it produces JSON. Include fields of the input
-    # model in that case, without following arbitrary links between objects.
+    credentials = isinstance(data, Auth)
+    # The mapper may fail before it produces JSON. Include input fields
+    # without following arbitrary links between objects.
     if is_dataclass(data) and not isinstance(data, type):
         data = {f.name: getattr(data, f.name, None) for f in fields(data)}
     elif not isinstance(data, (Mapping, list)):
@@ -47,7 +50,9 @@ def tokens(data: Any) -> Iterable[str]:
         seen.add(id(item))
         if isinstance(item, Mapping):
             for key, value in item.items():
-                if secret_key(str(key)) and value is not None:
+                # Hooks may fail before they return an authorization header or segment.
+                auth_field = credentials and item is data and key in ("key", "value")
+                if (auth_field or secret_key(str(key))) and value is not None:
                     yield str(value)
                 elif isinstance(value, (Mapping, list)):
                     pending.append(value)

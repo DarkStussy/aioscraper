@@ -26,7 +26,8 @@ from multidict import MultiDict
 
 from recadero import File
 
-from ._models import Codec, Header, Query, Reply, _Body, _Form
+from ._models import Dumper, Header, Loader, Query, Reply, _Body, _Form
+from ._service import ServiceBuilder
 
 _OPTIONAL_ARITY = 2
 _NAME = r"[A-Za-z_]\w*"
@@ -71,7 +72,7 @@ def wire_value(raw: Any) -> str | int | float:
         return str(raw)
     if isinstance(raw, (str, int, float)):
         return raw
-    raise ArgumentError("codec.dump must return a scalar")
+    raise ArgumentError("dumper.dump must return a scalar")
 
 
 def check_value(value: Any, tp: Any) -> None:
@@ -126,20 +127,20 @@ class _Parts:
         check_value(value, f.tp)
         if value in ("", ".", ".."):
             raise ArgumentError("path segment cannot be empty, '.' or '..'")
-        text = str(wire_value(f.codec.dump(value, f.tp)))
+        text = str(wire_value(f.dumper.dump(value, f.tp)))
         if text in ("", ".", ".."):
-            raise ArgumentError("codec.dump produced an empty or dot path segment")
+            raise ArgumentError("dumper.dump produced an empty or dot path segment")
         self.path[f.name] = quote(text, safe="")
 
     def json(self, f: _Field, value: Any) -> None:
-        self.body = f.codec.dump(value, f.tp)
+        self.body = f.dumper.dump(value, f.tp)
 
     def form_fields(self, f: _Field, value: Any) -> None:
-        data = f.codec.dump(value, f.tp)
+        data = f.dumper.dump(value, f.tp)
         if not isinstance(data, Mapping) or any(
             type(a) is not str or (b is not None and not scalar(type(b))) for a, b in data.items()
         ):
-            raise ArgumentError("codec.dump must return a flat mapping with string keys and scalar values")
+            raise ArgumentError("dumper.dump must return a flat mapping with string keys and scalar values")
         self.form = {a: str(wire_value(b)) for a, b in data.items() if b is not None}
 
     def file(self, f: _Field, value: Any) -> None:
@@ -155,7 +156,7 @@ class _Parts:
         values = value if isinstance(value, list) else [value]
         if f.query.secret:
             self.secret_items.extend((f.wire, v) for v in values)
-        items = [wire_value(f.codec.dump(v, value_type(f.tp))) for v in values]
+        items = [wire_value(f.dumper.dump(v, value_type(f.tp))) for v in values]
         if f.query.secret:
             self.secret_items.extend((f.wire, v) for v in items)
         if f.query.csv and items:
@@ -170,7 +171,7 @@ class _Field:
     name: str
     wire: str
     tp: Any
-    codec: Codec
+    dumper: Dumper
     write: Callable[[_Parts, _Field, Any], None]
     is_scalar: bool
     query: Query = field(default_factory=Query)
@@ -184,7 +185,7 @@ class _Field:
 
 
 def _validate_field(
-    name: str, p: inspect.Parameter, hints: dict[str, Any], path: set[str], codec: Codec
+    name: str, p: inspect.Parameter, hints: dict[str, Any], path: set[str], builder: ServiceBuilder
 ) -> tuple[str, _Field]:
     k = p.name
     if k not in hints:
@@ -207,28 +208,49 @@ def _validate_field(
             raise TypeError(f"{name}: {k}: path parameters require an unmarked, non-nullable scalar")
         if p.default in (None, "", ".", ".."):
             raise TypeError(f"{name}: {k}: invalid default for a path segment")
-        return "path", _Field(k, k, tp, codec, _Parts.segment, is_scalar=False)
+        return "path", _Field(
+            k,
+            k,
+            tp,
+            builder.mapper if builder.path_dumper is None else builder.path_dumper,
+            _Parts.segment,
+            is_scalar=False,
+        )
     if tp is File and not marks:
-        return "file", _Field(k, k, tp, codec, _Parts.file, is_scalar=False)
+        return "file", _Field(k, k, tp, builder.mapper, _Parts.file, is_scalar=False)
     if isinstance(mark, _Body):
         if tp in (File, Any):
             raise TypeError(f"{name}: {k}: Body requires a concrete JSON type")
-        return "json", _Field(k, k, tp, codec, _Parts.json, is_scalar=False)
+        return "json", _Field(
+            k,
+            k,
+            tp,
+            builder.mapper if builder.body_dumper is None else builder.body_dumper,
+            _Parts.json,
+            is_scalar=False,
+        )
     if isinstance(mark, _Form):
         if not flat_form(tp):
             raise TypeError(f"{name}: {k}: Form requires a flat model with annotated scalar fields")
-        return "form", _Field(k, k, tp, codec, _Parts.form_fields, is_scalar=False)
-    return _scalar_field(name, k, tp, mark, codec)
+        return "form", _Field(
+            k,
+            k,
+            tp,
+            builder.mapper if builder.form_dumper is None else builder.form_dumper,
+            _Parts.form_fields,
+            is_scalar=False,
+        )
+    return _scalar_field(name, k, tp, mark, builder)
 
 
-def _scalar_field(name: str, k: str, tp: Any, mark: Any, codec: Codec) -> tuple[str, _Field]:
+def _scalar_field(name: str, k: str, tp: Any, mark: Any, builder: ServiceBuilder) -> tuple[str, _Field]:
     if isinstance(mark, Header):
         wire = mark.name
         if optional_type(tp) not in (str, int):
             raise TypeError(f"{name}: {k}: a header requires str or int, optionally nullable")
         if not isinstance(wire, str) or not re.fullmatch("[a-zA-Z0-9-]+", wire) or wire.lower() in _FORBID:
             raise TypeError(f"{name}: {k}: invalid or reserved header name")
-        return "header", _Field(k, wire, tp, codec, _Parts.header, is_scalar=True)
+        return "header", _Field(k, wire, tp, builder.mapper, _Parts.header, is_scalar=True)
     if mark is None:
         mark = Query()
     if not isinstance(mark, Query):
@@ -242,7 +264,15 @@ def _scalar_field(name: str, k: str, tp: Any, mark: Any, codec: Codec) -> tuple[
     ):
         raise TypeError(f"{name}: {k}: Query expects a string name and boolean secret and csv flags")
     wire = k if mark.name is None else mark.name
-    return "query", _Field(k, wire, tp, codec, _Parts.query, is_scalar=True, query=mark)
+    return "query", _Field(
+        k,
+        wire,
+        tp,
+        builder.mapper if builder.query_dumper is None else builder.query_dumper,
+        _Parts.query,
+        is_scalar=True,
+        query=mark,
+    )
 
 
 def _check_path(name: str, template: str, params: list[inspect.Parameter]) -> set[str]:
@@ -263,14 +293,14 @@ def _check_path(name: str, template: str, params: list[inspect.Parameter]) -> se
 
 
 def compile_fields(
-    name: str, verb: str, template: str, params: list[inspect.Parameter], hints: dict[str, Any], codec: Codec
+    name: str, verb: str, template: str, params: list[inspect.Parameter], hints: dict[str, Any], builder: ServiceBuilder
 ) -> list[_Field]:
     path = _check_path(name, template, params)
     fields: list[_Field] = []
     prior: set[str] = set()
     seen: set[tuple[str, str]] = set()
     for p in params:
-        kind, plan = _validate_field(name, p, hints, path, codec)
+        kind, plan = _validate_field(name, p, hints, path, builder)
         if kind in {"file", "form", "json"}:
             if verb not in {"POST", "PUT", "PATCH"}:
                 raise TypeError(f"{name}: {p.name}: {verb} cannot send a body, form or file")
@@ -279,12 +309,14 @@ def compile_fields(
             if kind == "form" and "form" in prior:
                 raise TypeError(f"{name}: {p.name}: only one Form parameter is allowed")
             if kind != "file":
-                prepare(name, p.name, codec, plan.tp)
+                prepare(name, p.name, plan.dumper, plan.tp)
         elif p.default is not p.empty:
             try:
                 check_value(p.default, plan.tp)
             except ArgumentError as exc:
                 raise TypeError(f"{name}: {p.name}: invalid default, {exc}") from exc
+        if kind in {"path", "query"}:
+            prepare(name, p.name, plan.dumper, value_type(plan.tp))
         ident = (kind, plan.wire.lower() if kind == "header" else plan.wire)
         if ident in seen:
             raise TypeError(f"{name}: {p.name}: duplicate {kind} name")
@@ -294,21 +326,21 @@ def compile_fields(
     return fields
 
 
-def prepare(name: str, label: str, codec: Codec, tp: Any) -> None:
-    hook = getattr(codec, "prepare", None)
+def prepare(name: str, label: str, converter: Dumper | Loader, tp: Any) -> None:
+    hook = getattr(converter, "prepare", None)
     if hook is not None:
         try:
             hook(tp)
         except Exception as exc:
-            raise TypeError(f"{name}: {label}: codec.prepare rejected the declared type") from exc
+            raise TypeError(f"{name}: {label}: prepare rejected the declared type") from exc
 
 
-def result_type(name: str, hints: dict[str, Any], codec: Codec) -> tuple[Any, bool]:
+def result_type(name: str, hints: dict[str, Any], loader: Loader) -> tuple[Any, bool]:
     result = hints.get("return", Any)
     with_meta = get_origin(result) is Reply
     inner = get_args(result)[0] if with_meta else result
     if not concrete(inner) or inner in (Any, File, Reply) or get_origin(inner) in (Annotated, Reply):
         raise TypeError(f"{name}: return: expected a concrete result type or Reply[T]")
     if inner not in (bytes, type(None)):
-        prepare(name, "return", codec, inner)
+        prepare(name, "return", loader, inner)
     return inner, with_meta

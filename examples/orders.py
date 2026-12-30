@@ -25,7 +25,7 @@ class Change:
     count: int
 
 
-class Codec:
+class Mapper:
     def dump(self, value: Any, tp: Any) -> Any:
         return asdict(value) if tp is Change else value
 
@@ -35,12 +35,14 @@ class Codec:
         return value
 
 
-codec = Codec()
+mapper = Mapper()
 
 
+service = api.ServiceBuilder(mapper)
+
+
+@service(ROOT)
 class Orders(api.PublicApi):
-    __api__ = api.Settings(ROOT, codec)
-
     @api.get("orders/")
     async def find(self, since: date, states: list[State], size: Annotated[int, api.Query("page[size]")]) -> int:
         raise NotImplementedError
@@ -83,7 +85,7 @@ class Orders(api.PublicApi):
 
 
 async def number(response: Response) -> int:
-    return codec.load(await response.json(), int)
+    return mapper.load(await response.json(), int)
 
 
 async def nothing(response: Response) -> None:
@@ -121,7 +123,7 @@ class Calls:
         if form:
             request.data = {k: str(v) for k, v in asdict(data).items()}
         else:
-            request.json_data = codec.dump(data, Change)
+            request.json_data = mapper.dump(data, Change)
         return Call(request, number)
 
     def create(self, data: Change) -> Call[int]:

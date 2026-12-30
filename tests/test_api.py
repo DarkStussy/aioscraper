@@ -26,20 +26,45 @@ class Codec:
 
 
 @dataclass(repr=False)
-class Account:
+class Account(api.Auth):
     key: str
 
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": self.key}
 
-def authorization(account: Account):
-    return {"Authorization": account.key}
+    def limit_key(self) -> str:
+        return self.key
 
 
-class Seller(api.Api[Account]):
-    __api__ = api.Settings(API, Codec(), headers=authorization)
+service = api.ServiceBuilder(Codec())
 
+
+class Shops(api.Api[Account]):
     @api.get("shops/{shop}")
     async def get(self, shop: str, *, page: int = 1) -> int:
         raise NotImplementedError
+
+
+@service(API)
+class Seller(Shops):
+    pass
+
+
+async def test_endpoint_bodies_allow_ellipsis_and_pass() -> None:
+    class Items(Seller):
+        @api.get("items/{item_id}")
+        async def item(self, item_id: int) -> int: ...  # type: ignore[empty-body]
+
+        @api.delete("items/{item_id}")
+        async def remove(self, item_id: int) -> None:
+            pass
+
+    session = MemorySession(body=b"7")
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        items = Items(client, Account("one"))
+        assert assert_type(await items.item(7), int) == 7
+        await items.remove(8)
+    assert session.sent == [("items/7", "one"), ("items/8", "one")]
 
 
 async def test_custom_transport_receives_authenticated_http_requests_without_setup():
@@ -66,8 +91,8 @@ async def test_typed_requests_neither_send_nor_store_cookies(backend):
     async with TestServer(app) as server:
         root = str(server.make_url("/")).rstrip("/")
 
-        class Local(Seller):
-            __api__ = replace(Seller.__api__, base_url=root)
+        class Local(Seller, base_url=root):
+            pass
 
         def ordinary(user: str):
             return Call(Request(f"{root}/shops/{user}"), Response.read)
@@ -115,9 +140,8 @@ def test_checks_schemas_on_declaration():
 
     with pytest.raises(TypeError, match=r"Open\.read: limit"):
 
+        @service(API)
         class Open(api.PublicApi):
-            __api__ = api.Settings(API, Codec())
-
             @api.get("shops", limit=Limit.concurrent("shops.total", max_in_flight=2))
             async def read(self) -> int:
                 raise NotImplementedError
@@ -169,8 +193,15 @@ async def test_retry_rebuilds_headers_and_preserves_call_options():
 
 
 async def test_scheduled_methods_use_account_and_hide_token_from_response(caplog):
-    class Bots(Seller):
-        __api__ = replace(Seller.__api__, headers=None, auth_segment=lambda a: a.key)
+    class Bot(api.Auth):
+        def auth_segment(self) -> str:
+            return "private"
+
+    @service(API)
+    class Bots(api.Api[Bot]):
+        @api.get("shops/{shop}")
+        async def get(self, shop: str) -> int:
+            raise NotImplementedError
 
     session = MemorySession(body=b"7")
     app = Recadero(sessionmaker_factory=lambda _: lambda: session)
@@ -183,7 +214,7 @@ async def test_scheduled_methods_use_account_and_hide_token_from_response(caplog
 
     @app.entrypoint
     async def go(schedule: Schedule):
-        await schedule(Bots.get, Account("private"), "x")
+        await schedule(Bots.get, Bot(), "x")
 
     assert (await run(app)).ok
     assert session.paths == ["private/shops/x"]
@@ -203,14 +234,18 @@ async def test_decode_error_sanitizes_cause():
 async def test_refresh_releases_slot_and_shares_generation():
     count = 0
 
-    async def renew(client: Client, account: Account):
-        nonlocal count
-        count += 1
-        await client.fetch(Seller.get, Account("public"), "exchange")
-        account.key = "updated"
+    class Refreshable(Account):
+        async def renew(self, client: Client) -> None:
+            nonlocal count
+            count += 1
+            await client.fetch(Seller.get, Account("public"), "exchange")
+            self.key = "updated"
 
-    class OAuth(Seller):
-        __api__ = replace(Seller.__api__, renew=renew)
+    @service(API)
+    class OAuth(api.Api[Refreshable]):
+        @api.get("shops/{shop}")
+        async def get(self, shop: str) -> int:
+            raise NotImplementedError
 
     session = MemorySession(body=b"7", statuses={"shops/x": [401]})
     client = Client(
@@ -218,7 +253,7 @@ async def test_refresh_releases_slot_and_shares_generation():
         sessionmaker_factory=lambda _: lambda: session,
     )
     async with client:
-        assert await OAuth(client, Account("old")).get("x") == 7
+        assert await OAuth(client, Refreshable("old")).get("x") == 7
     assert count == 1
     assert session.tokens == ["old", "public", "updated"]
 
@@ -294,12 +329,9 @@ async def test_limited_api_on_borrowed_client(backend):
     async def serve(request):
         return web.json_response(7)
 
-    class Limited(Seller):
-        __api__ = replace(
-            Seller.__api__,
-            limit=Limit.concurrent("seller.total", max_in_flight=1),
-            limit_by=lambda account: account.key,
-        )
+    @service(API, limit=Limit.concurrent("seller.total", max_in_flight=1))
+    class Limited(Shops):
+        pass
 
     app = web.Application()
     app.router.add_get("/shops/x", serve)

@@ -1,13 +1,12 @@
 """One token exchange per account identity for overlapping operations on one client."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Any
 from weakref import WeakValueDictionary
 
 from recadero import Client
 
-Renew = Callable[[Client, Any], Awaitable[None]]
+from ._models import Auth
+
 _flights: WeakValueDictionary[tuple[int, int], "Flight"] = WeakValueDictionary()
 _running: set[asyncio.Task[None]] = set()
 
@@ -24,14 +23,14 @@ class Flight:
     def __init__(self) -> None:
         self.task: asyncio.Task[None] | None = None
 
-    async def refresh(self, client: Client, account: Any, renew: Renew) -> None:
+    async def refresh(self, client: Client, account: Auth) -> None:
         if self.task is None:
 
             async def start() -> None:
                 # Publish before running user code, even under an eager task factory.
                 await asyncio.sleep(0)
                 try:
-                    await renew(client, account)
+                    await account.renew(client)
                 finally:
                     # Later operations may try again even if the previous exchange failed.
                     _flights.pop((id(client), id(account)), None)
@@ -42,7 +41,7 @@ class Flight:
         await asyncio.shield(self.task)
 
 
-def flight(client: Client, account: Any) -> Flight:
+def flight(client: Client, account: Auth) -> Flight:
     # No account hashing, equality or weak-reference support is required.
     key = (id(client), id(account))
     current = _flights.get(key)
