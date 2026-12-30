@@ -13,7 +13,7 @@ from typing import Any, get_args
 
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from recadero import Request, Response
+from recadero import LimitError, Request, Response
 from recadero.exceptions import (
     ClientException,
     HTTPException,
@@ -87,13 +87,10 @@ class _Attempt:
                 # malformed body or a failing sanitizer expose it via __context__.
                 error = failure(self.name, self.verb, raw.status_code, Problem(), Secrets(), "[redacted]")
                 cause = HTTPException(self.public_url, self.verb, raw.status_code, {}, "[redacted]")
-        except UnsupportedRequestOption:
-            raise
-        except ClientException as exc:
-            error = clean_failure(self.name, request.method, exc)
-            cause = self.secrets.cause(exc)
-        except RecaderoError:
-            raise
+        except RecaderoError as exc:
+            error, cause = clean_failure(self.name, request.method, exc, self.secrets)
+            if error is exc:
+                raise
         except Exception as exc:
             error = ClientException(f"{self.name}: transport failed")
             cause = self.secrets.cause(exc)
@@ -160,12 +157,24 @@ def failure(
     return err
 
 
-def clean_failure(name: str, verb: str, exc: ClientException) -> ClientException:
+def clean_failure(name: str, verb: str, exc: RecaderoError, secrets: Secrets) -> tuple[RecaderoError, Exception]:
+    cause = secrets.cause(exc)
     if isinstance(exc, (TransportError, TooManyRedirects)):
-        return type(exc)(name, verb, "transport failed")
+        return type(exc)(name, verb, "transport failed"), cause
     if isinstance(exc, ResponseTooLarge):
-        return ResponseTooLarge(name, verb, exc.limit)
-    return ClientException(f"{name}: client failure")
+        return ResponseTooLarge(name, verb, exc.limit), cause
+    if isinstance(exc, UnsupportedRequestOption):
+        return UnsupportedRequestOption(
+            secrets.text(exc.backend), secrets.text(exc.option), secrets.text(exc.hint)
+        ), cause
+    if isinstance(exc, ClientException):
+        return ClientException(f"{name}: client failure"), cause
+    # Keep control exceptions and limit metadata when the original chain is safe.
+    if cause is exc:
+        return exc, cause
+    if isinstance(exc, LimitError):
+        return LimitError(f"{name}: limit failed"), cause
+    return RecaderoError(f"{name}: transport failed"), cause
 
 
 async def parse_response(
@@ -178,9 +187,11 @@ async def parse_response(
         raise failure(name, verb, status, Problem(), secrets, raw_headers=response.headers)
     try:
         payload = await response.read()
-    except ClientException as exc:
-        error: Exception = clean_failure(name, verb, exc)
-        cause = secrets.cause(exc)
+    except RecaderoError as exc:
+        error: Exception
+        error, cause = clean_failure(name, verb, exc, secrets)
+        if error is exc:
+            raise
     else:
         data: Any = None
         try:

@@ -8,7 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from recadero import Call, Client, Limit, Recadero, Schedule, api, run
+from recadero import Call, Client, Limit, LimitError, Recadero, Schedule, api, run
 from tests.conftest import HTTP_BACKENDS
 from tests.test_api import Account, Seller, service
 from tests.test_api_declarations import unchecked
@@ -237,6 +237,36 @@ def test_empty_headers_do_not_fall_back():
 
     with pytest.raises(ValueError, match="credentials produced no headers"):
         Seller.get(Empty(""), "org")
+
+
+def test_duplicate_auth_header_names_are_case_insensitive():
+    class Duplicate(Account):
+        def headers(self):
+            return {"Authorization": self.key, "authorization": self.key}
+
+    with pytest.raises(ValueError, match=r"Seller\.get: headers: .*duplicate") as err:
+        Seller.get(Duplicate("private-key"), "org")
+    assert "private-key" not in repr((err.value, err.value.__cause__))
+
+
+def test_missing_limit_key_does_not_use_anonymous_quota():
+    class MissingKey(Credentials):
+        def limit_key(self) -> str:
+            return unchecked(None)
+
+    with pytest.raises(LimitError, match=r"Mixed\.read: limit_key"):
+        Mixed.read(MissingKey(), "item")
+
+
+@pytest.mark.parametrize("segment", ["", ".", "..", "a/b", "a?key=private-key"])
+def test_invalid_auth_segment_is_rejected_before_dispatch(segment):
+    class Invalid(Credentials):
+        def auth_segment(self) -> str:
+            return segment
+
+    with pytest.raises(ValueError, match=r"Mixed\.read: auth_segment: expected one nonempty") as err:
+        Mixed.read(Invalid(), "item")
+    assert "private-key" not in repr((err.value, err.value.__cause__))
 
 
 async def test_redirect_is_part_of_authenticated_request(net):

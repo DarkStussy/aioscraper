@@ -1,11 +1,12 @@
 import json
+import traceback
 from dataclasses import replace
 from typing import Annotated, Any
 
 import pytest
 
-from recadero import Client, Request, api
-from recadero.exceptions import HTTPException, ResponseTooLarge, TransportTimeout
+from recadero import Client, LimitError, Request, Response, RetryAfterTooLong, api
+from recadero.exceptions import ClientException, HTTPException, RecaderoError, ResponseTooLarge, TransportTimeout
 from tests.mocks import make_response
 from tests.test_api import Account, Codec, Seller, Shops, service
 from tests.test_calls import API, MemorySession
@@ -188,6 +189,93 @@ async def test_read_limit_and_transport_keep_cause():
         with pytest.raises(TransportTimeout) as timeout:
             await Seller(client, Account("old")).get.options(retryable=False)("x")
     assert isinstance(timeout.value.__cause__, TransportTimeout)
+
+
+@pytest.mark.parametrize("failure", [RecaderoError, ClientException, LimitError])
+async def test_custom_transport_error_hides_credentials(failure):
+    class Broken(MemorySession):
+        def _answer(self, request):
+            assert request.headers is not None
+            raise failure(f"failed: {request.url} {request.headers['Authorization']}")
+
+    session = Broken()
+    bot = Bot("private-key")
+    cursor = "private/cursor"
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(failure) as err:
+            await Private(client, bot).items(cursor, {})
+
+    assert session.paths == ["bot-segment/items?cursor=private%2Fcursor"]
+    diagnostic = "".join(traceback.format_exception(err.value))
+    for secret in ("bot-segment", "private-key", "private%2Fcursor"):
+        assert secret not in diagnostic
+    assert "Private.items" in str(err.value)
+    assert err.value.__cause__ is not None
+    assert err.value.__context__ is None
+
+
+@pytest.mark.parametrize("sensitive", [True, False])
+async def test_stream_error_keeps_only_safe_diagnostics(sensitive):
+    account = Account("private-key")
+    failure = RecaderoError(account.key if sensitive else "connection closed")
+
+    async def stream(chunk_size):
+        yield b"{"
+        raise failure
+
+    raw = make_response()
+    response = Response(raw.url, raw.method, raw.status, raw.headers, raw.cookies, stream)
+    with pytest.raises(RecaderoError) as err:
+        await Seller.get(account, "shop").parse(response)
+    if sensitive:
+        assert "Seller.get" in str(err.value)
+        assert account.key not in "".join(traceback.format_exception(err.value))
+    else:
+        assert err.value is failure
+
+
+async def test_clean_limit_error_keeps_retry_metadata():
+    failure = RetryAfterTooLong(15, 12345)
+
+    class Blocked(MemorySession):
+        def _answer(self, request):
+            raise failure
+
+    async with Client(sessionmaker_factory=lambda _: Blocked) as client:
+        with pytest.raises(RetryAfterTooLong) as err:
+            await Private(client, Bot("token")).items("private", {})
+    assert err.value is failure
+
+
+@pytest.mark.parametrize("sensitive", [True, False])
+async def test_cyclic_payload_and_exception_chain(sensitive):
+    outer = ValueError("invalid response")
+    inner = ValueError("private-token" if sensitive else "public")
+    outer.__cause__ = inner
+    inner.__cause__ = outer
+
+    class Failing(Codec):
+        def load(self, data, tp):
+            raise outer
+
+    @api.ServiceBuilder(Failing())(API)
+    class Shop(api.PublicApi):
+        @api.post("items")
+        async def submit(self, body: api.Body[dict[str, Any]]) -> int:
+            raise NotImplementedError
+
+    body: dict[str, Any] = {"nested": {"access_token": "private-token"}}
+    body["loop"] = body
+    call = Shop.submit(None, body)
+    with pytest.raises(api.DecodeError) as err:
+        await call.parse(make_response(b"{}"))
+    cause = err.value.__cause__
+    if sensitive:
+        assert cause is not None
+        assert cause.__cause__ is None
+        assert "private-token" not in "".join(traceback.format_exception(err.value))
+    else:
+        assert cause is outer
 
 
 async def test_middleware_cannot_replace_auth():

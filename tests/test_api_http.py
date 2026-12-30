@@ -228,6 +228,27 @@ async def test_trust_env_uses_proxy_without_netrc(backend, monkeypatch, tmp_path
     assert seen == [("http://origin.invalid/public?key=abc", None, None)]
 
 
+async def test_aiohttp_trust_env_respects_no_proxy(monkeypatch):
+    visits = []
+
+    def app(name):
+        async def handler(request):
+            visits.append(name)
+            return web.json_response(7)
+
+        application = web.Application()
+        application.router.add_get("/{tail:.*}", handler)
+        return application
+
+    async with TestServer(app("origin")) as origin, TestServer(app("proxy")) as proxy:
+        monkeypatch.setenv("http_proxy", str(proxy.make_url("/")))
+        monkeypatch.setenv("no_proxy", origin.host)
+        monkeypatch.setenv("NO_PROXY", origin.host)
+        async with Client(config=config("aiohttp", trust_env=True)) as client:
+            assert await Public(client, base_url=str(origin.make_url("/"))).read("abc") == 7
+    assert visits == ["origin"]
+
+
 @pytest.mark.parametrize(
     ("target", "allowed"),
     [
