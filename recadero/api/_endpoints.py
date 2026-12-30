@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 from recadero import Call, Client, Limit, LimitError, Response
 
 from ._dispatch import SafeRequest, _Attempt, parse_response
-from ._errors import Secrets, credential_cause
+from ._errors import Secrets, credential_cause, renewal_cause
 from ._models import ApiError, Auth
 from ._parameters import _FORBID, ArgumentError, _Field, _Parts, compile_fields, optional_type, result_type
 from ._renew import Flight, flight
@@ -419,7 +419,7 @@ class Bound(Generic[P, T]):
         try:
             await shared.refresh(self._client, self._account)
         except Exception as exc:
-            cause = credential_cause(exc)
+            cause = renewal_cause(exc)
         else:
             return await self._client.fetch(build)
         raise RuntimeError(f"{self._factory.__qualname__}: token refresh failed") from cause

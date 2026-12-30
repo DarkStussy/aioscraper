@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -11,9 +12,10 @@ from aiohttp.test_utils import TestServer
 
 from recadero import Client, api
 from recadero.config import Config, HttpBackend, SchedulerConfig, SessionConfig
-from recadero.exceptions import ClientException
+from recadero.exceptions import ClientException, ConnectionFailed, DNSError, ProxyError, TransportTimeout
 from tests.conftest import HTTP_BACKENDS
 from tests.helpers import wait_for
+from tests.mocks import make_response
 from tests.test_api import Account, Seller, service
 from tests.test_calls import API, NO_RETRIES, MemorySession
 
@@ -142,6 +144,89 @@ async def test_refresh_failure_and_second_401_stop(fail):
                 await OAuth(client, Refreshable("old", renew)).patch()
             assert err.value.status_code == 401
             assert session.tokens == ["old", "fresh"]
+
+
+@service(API, error=lambda status, data: api.Problem(code=data["error"]))
+class Tokens(api.PublicApi):
+    @api.post("token")
+    async def exchange(self, data: api.Body[dict[str, str]]) -> str:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("failure", [api.ApiError, ConnectionFailed, DNSError, ProxyError, TransportTimeout])
+async def test_renew_keeps_typed_exchange_failure(failure):
+    class Session(MemorySession):
+        def _answer(self, request):
+            if request.url != f"{API}/token":
+                return super()._answer(request)
+            if failure is api.ApiError:
+                return make_response(
+                    b'{"error":"invalid_grant","refresh_token":"private-grant"}',
+                    status=400,
+                    url=request.url,
+                    method=request.method,
+                    headers={"X-Request-Id": "123", "Authorization": "private-grant"},
+                )
+            raise failure(request.url, request.method, "could not use private-grant")
+
+    async def renew(client: Client, user: Account):
+        try:
+            await Tokens(client).exchange({"refresh_token": "private-grant"})
+        except ClientException as exc:
+            exc.add_note("private-note")
+            if isinstance(exc, api.ApiError):
+                exc.body["error"] = "private-edit"
+            raise
+
+    session = Session(statuses={"shops": [401]})
+    async with Client(config=config("aiohttp"), sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(RuntimeError, match="token refresh failed") as err:
+            await OAuth(client, Refreshable("expired", renew)).create()
+
+    assert session.paths == ["shops", "token"]
+    cause = err.value.__cause__
+    assert isinstance(cause, (api.ApiError, ConnectionFailed, TransportTimeout))
+    assert type(cause) is failure
+    assert cause.url == "Tokens.exchange"
+    assert cause.method == "POST"
+    if isinstance(cause, api.ApiError):
+        assert cause.status_code == 400
+        assert cause.code == cause.problem.code == "invalid_grant"
+        assert cause.body == {"error": "invalid_grant", "refresh_token": "[redacted]"}
+        assert cause.headers["Authorization"] == "[redacted]"
+        assert cause.headers["X-Request-Id"] == "123"
+    assert cause.__traceback__ is None
+    assert cause.__cause__ is None
+    assert cause.__context__ is None
+    assert err.value.__context__ is None
+    assert "private-" not in "".join(traceback.format_exception(err.value))
+
+
+@pytest.mark.parametrize("failure", [api.ApiError, ConnectionFailed, TransportTimeout, ValueError])
+async def test_renew_hides_untrusted_exceptions_even_with_the_same_type(failure):
+    def exchange():
+        if failure is api.ApiError:
+            raise api.ApiError("private-url", "POST", 400, {}, "private-text")
+        if failure is ValueError:
+            raise ValueError("private-text")
+        raise failure("private-url", "POST", "private-text")
+
+    async def renew(client: Client, user: Account):
+        exchange()
+
+    session = MemorySession(statuses={"shops": [401]})
+    async with Client(sessionmaker_factory=lambda _: lambda: session) as client:
+        with pytest.raises(RuntimeError, match="token refresh failed") as err:
+            await OAuth(client, Refreshable("expired", renew)).create()
+    cause = err.value.__cause__
+    assert cause is not None
+    assert not isinstance(cause, ClientException)
+    assert failure.__name__ in str(cause)
+    assert "test_api_http.py:" in str(cause)
+    assert "in exchange" in str(cause)
+    assert cause.__traceback__ is None
+    assert err.value.__context__ is None
+    assert "private-" not in "".join(traceback.format_exception(err.value))
 
 
 @pytest.mark.parametrize("backend", HTTP_BACKENDS)

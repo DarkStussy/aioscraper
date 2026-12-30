@@ -1,4 +1,5 @@
 import asyncio
+import traceback
 from collections import Counter
 from dataclasses import dataclass
 from inspect import signature
@@ -237,6 +238,27 @@ def test_empty_headers_do_not_fall_back():
 
     with pytest.raises(ValueError, match="credentials produced no headers"):
         Seller.get(Empty(""), "org")
+
+
+@pytest.mark.parametrize("hook", ["headers", "auth_segment", "limit_key"])
+def test_hook_failure_names_the_innermost_location_without_source_or_values(hook):
+    def read_secret(self):
+        raise TypeError("private-text", self.value)
+
+    class Broken(Credentials):
+        pass
+
+    setattr(Broken, hook, read_secret)
+    credentials = Broken("private-key")
+    with pytest.raises(ValueError, match=rf"Mixed\.read: {hook}: credential hook failed") as err:
+        Mixed.read(credentials, "item")
+
+    cause = err.value.__cause__
+    assert isinstance(cause, TypeError)
+    assert f"test_api_auth.py:{read_secret.__code__.co_firstlineno + 1} in read_secret" in str(cause)
+    assert cause.__traceback__ is None
+    assert err.value.__context__ is None
+    assert "private-" not in "".join(traceback.format_exception(err.value))
 
 
 def test_duplicate_auth_header_names_are_case_insensitive():

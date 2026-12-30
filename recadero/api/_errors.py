@@ -3,17 +3,25 @@
 import json
 import re
 from collections.abc import Iterable, Mapping
+from copy import copy, deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import cached_property
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus
+from weakref import WeakKeyDictionary
 
 from multidict import CIMultiDict
 from yarl import URL
 
-from recadero.exceptions import HTTPException
+from recadero.exceptions import ConnectionFailed, DNSError, HTTPException, ProxyError, TransportTimeout
+
+from ._models import ApiError
 
 _MIN_SUBSTRING_LENGTH = 4
+_EXCHANGE_ERRORS = (ApiError, ConnectionFailed, DNSError, ProxyError, TransportTimeout)
+# Match the exact exception raised by dispatch without keeping it or its frames alive.
+_exchange_failures: WeakKeyDictionary[Exception, Exception] = WeakKeyDictionary()
 
 
 def error_body(message: str) -> tuple[Any, bool]:
@@ -42,10 +50,40 @@ def secret_key(key: str) -> bool:
     }
 
 
+def _detached(exc: Exception) -> Exception:
+    # Called before raising, so the copy has no traceback, cause or hook-added notes.
+    clean = copy(exc)
+    if isinstance(clean, ApiError):
+        clean.headers = CIMultiDict(clean.headers.items())
+        clean.body = deepcopy(clean.body)
+    return clean
+
+
+def remember_failure(exc: Exception) -> None:
+    # A hook can raise the same public exception types directly, or mutate an
+    # exchange error before re-raising it. Only dispatch can vouch for these fields.
+    if type(exc) in _EXCHANGE_ERRORS:
+        _exchange_failures[exc] = _detached(exc)
+
+
+def renewal_cause(exc: Exception) -> Exception:
+    if type(exc) in _EXCHANGE_ERRORS:
+        saved = _exchange_failures.get(exc)
+        if saved is not None:
+            return _detached(saved)
+    return credential_cause(exc)
+
+
 def credential_cause(exc: Exception) -> Exception:
-    # A hook can fail before it discloses its secrets to the layer. Its arbitrary
-    # message, nested errors and traceback cannot be inspected safely.
+    # A hook can fail before it discloses its secrets. Read only the innermost
+    # frame's coordinates, never the source line, local values or exception text.
     message = f"{type(exc).__name__} in credential hook"
+    tb = exc.__traceback__
+    if tb is not None:
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        code = tb.tb_frame.f_code
+        message += f" at {Path(code.co_filename).name}:{tb.tb_lineno} in {code.co_name}"
     if isinstance(exc, OSError):
         return OSError(message)
     if isinstance(exc, TypeError):

@@ -247,8 +247,9 @@ a validation error location or the loader exception's
 ``rows.1.count``. The fallback is ``response``. Exceptions retain a
 cause, sanitized when it contains credentials. A credential hook can
 fail before the layer learns the token. For these failures the chained
-exception identifies the original exception type and omits the hook's text
-and traceback. Keep public metadata in ordinary headers. Values from
+exception reports the type, file name, line number and function where the
+failure occurred. It omits the exception text, source line and local values.
+Keep public metadata in ordinary headers. Values from
 ``Auth.headers()`` are treated as secrets in diagnostics, except for
 ``Accept``, ``Accept-Encoding``, ``Accept-Language``, ``User-Agent``,
 ``Content-Type``, ``X-Version`` and ``X-GitHub-Api-Version``.
@@ -290,8 +291,11 @@ of custom transport retry statuses. No client hook, lock or token version
 is required. API instances sharing the same client and account object share
 one exchange. A late 401 from an earlier request observes that same result.
 Cancelling a waiter leaves the exchange running. Failure reaches each waiter
-as a chained exception. A second 401 ends the operation. Direct class-level
-fetch and scheduled calls expose 401 to the application.
+as a ``RuntimeError``. When the exchange uses a typed endpoint, its sanitized
+``ApiError``, ``ConnectionFailed`` or ``TransportTimeout`` is available as
+``__cause__``. For example, an ``ApiError`` with status 400 and code
+``invalid_grant`` identifies a rejected grant. A second 401 ends the operation.
+Direct class-level fetch and scheduled calls expose 401 to the application.
 
 Register handlers before loading accounts. The regular scheduler delivers
 the same decoded result or sanitized exception.

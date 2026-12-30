@@ -143,6 +143,18 @@ def test_invalid_base_override(base):
         Seller(Client(), Account("ok"), base_url=base)
 
 
+def test_service_requires_a_string_url_at_decoration_time():
+    decorator = unchecked(service)
+    with pytest.raises(TypeError, match=r"base_url.*string.*@service\("):
+
+        @decorator
+        class MissingUrl(api.PublicApi):
+            pass
+
+    with pytest.raises(TypeError, match=r"base_url.*string"):
+        service(unchecked(None))
+
+
 def test_invalid_settings():
     class Missing(api.PublicApi):
         @api.get("a")

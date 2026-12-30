@@ -114,6 +114,9 @@ class ServiceBuilder:
         """Configure a class without replacing it or changing its constructor."""
         from ._endpoints import configure, service_context
 
+        if not isinstance(base_url, str):
+            raise TypeError('ServiceBuilder: base_url must be a string. Use @service("https://api.example.com")')
+
         def decorate(cls: type[S]) -> type[S]:
             context, guest = service_context(cls)
             spec = Service(

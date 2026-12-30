@@ -25,7 +25,7 @@ from recadero.exceptions import (
 )
 from recadero.types import RequestHandler
 
-from ._errors import Secrets, error_body, error_field
+from ._errors import Secrets, error_body, error_field, remember_failure
 from ._models import ApiError, DecodeError, Problem, Reply
 from ._parameters import _FORBID
 from ._service import Service
@@ -154,13 +154,16 @@ def failure(
     err.code = code
     err.body = body
     err.problem = Problem(code, retry_after)
+    remember_failure(err)
     return err
 
 
 def clean_failure(name: str, verb: str, exc: RecaderoError, secrets: Secrets) -> tuple[RecaderoError, Exception]:
     cause = secrets.cause(exc)
     if isinstance(exc, (TransportError, TooManyRedirects)):
-        return type(exc)(name, verb, "transport failed"), cause
+        error = type(exc)(name, verb, "transport failed")
+        remember_failure(error)
+        return error, cause
     if isinstance(exc, ResponseTooLarge):
         return ResponseTooLarge(name, verb, exc.limit), cause
     if isinstance(exc, UnsupportedRequestOption):
