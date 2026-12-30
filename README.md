@@ -27,10 +27,12 @@ You can set limits for a host, an account or several methods with a common quota
 
 ## Installation
 
-Use Python 3.11 or later. The examples below require Recadero 0.20.0 or later.
+Use Python 3.11 or later. The examples below work with Recadero 0.20.0 or later.
+The experimental [typed API classes](https://recadero.readthedocs.io/en/latest/concepts/account-api.html)
+require 0.21.0 or later.
 
 ```bash
-python -m pip install "recadero[aiohttp]>=0.20.0"
+python -m pip install "recadero[aiohttp]>=0.21.0"
 ```
 
 To run this checkout, use `python -m pip install -e ".[aiohttp]"` from the project root.

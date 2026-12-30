@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 (2026-12-30)
 
-- Declare public and authenticated endpoints with the experimental `recadero.api.ServiceBuilder`. Use one mapper or override conversion by destination. Each method can require credentials, accept a guest or skip authentication. Bound calls support shared token renewal through `Auth.renew`. Class-level factories work with `fetch`, `schedule` and registered callbacks. The scheduler applies request-specific middleware on every attempt. Typed requests use cookie-free sessions and GET follows same-origin redirects.
-- [#14](https://github.com/DarkStussy/recadero/pull/14) Recadero sizes its connection pools to allow `SchedulerConfig.concurrent_requests` above 100 on all HTTP backends. A supplied `http_client` keeps its own pool limits, which can still cap concurrency.
+### Typed API classes
+
+- Declare endpoints as typed methods with [`recadero.api.ServiceBuilder`](https://recadero.readthedocs.io/en/latest/concepts/account-api.html). Await a method on an instance or pass the class-level method to `fetch`, `schedule` or `@app.on`. Existing `Call` endpoints keep working. **Experimental.** The `recadero.api` interface may change before 1.0. ([#15](https://github.com/DarkStussy/recadero/pull/15))
+- Share a mapper across services or override conversion for paths, queries, request bodies, forms and responses. Use `api.Reply[T]` to access the status and headers alongside the result.
+- Choose required, optional or no authentication per method. Concurrent calls for the same account on one client share a single `Auth.renew` after a 401. Typed API calls use cookie-free sessions and follow GET redirects only within the same origin.
+- `Request.middleware` runs on every attempt after client middleware and before the transport.
+
+### Fixed
+
+- Setting `SchedulerConfig.concurrent_requests` above 100 now increases the connection pool capacity on aiohttp, httpx and httpx2, including proxy transports and custom SSL connectors. If you supply an `http_client`, its own pool limits still apply and Recadero leaves them unchanged. ([#14](https://github.com/DarkStussy/recadero/pull/14))
 
 ## 0.20.0 (2026-12-29)
 
